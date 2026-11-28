@@ -71,7 +71,7 @@ def seeds():
     return rows
 
 
-DEFAULT_ID='SEED:Indian Stocks:NSE/BSE:CAPLIPOINT'
+DEFAULT_ID='SEED:Index:NSE:NIFTY'
 
 
 def supported(row):
@@ -92,7 +92,7 @@ class ChartRepository:
             db.execute('BEGIN IMMEDIATE')
             if db.execute('SELECT 1 FROM chart_v2_profiles WHERE account=?',(account,)).fetchone():return
             db.execute('INSERT INTO chart_v2_profiles VALUES (?,?)',(account,json.dumps(dict(
-                category='Indian Stocks',selected=DEFAULT_ID,timeframe='30minute',recent=[],indicators=True))))
+                category='Index',selected=DEFAULT_ID,timeframe='30minute',recent=[],indicators=True))))
             for index,row in enumerate(seeds()):
                 db.execute('INSERT OR IGNORE INTO chart_v2_watchlist(account,id,data,sort_order) VALUES (?,?,?,?)',
                            (account,row['id'],json.dumps(row),index))

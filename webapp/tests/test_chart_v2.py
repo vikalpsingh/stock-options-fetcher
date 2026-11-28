@@ -4,9 +4,11 @@ from zoneinfo import ZoneInfo
 import json
 import pytest
 
-from chart_registry import ChartRepository,seeds,DEFAULT_ID,CATEGORIES
+from chart_registry import ChartRepository,seeds,DEFAULT_ID as INITIAL_ID,CATEGORIES
 from chart_data import search,resolve,instrument,technical
 from chart_service import dispatch
+
+DEFAULT_ID='SEED:Indian Stocks:NSE/BSE:CAPLIPOINT'
 
 NOW=datetime(2026,11,27,14,tzinfo=ZoneInfo('Asia/Kolkata'))
 
@@ -30,7 +32,8 @@ def test_exact_seed_identity_counts():
 
 def test_seed_idempotence_removals_preferences_and_account_isolation(tmp_path):
     repo=ChartRepository(tmp_path/'charts.db');repo.initialize('a');repo.initialize('b')
-    state=repo.state('a');assert state['settings']['selected']==DEFAULT_ID
+    state=repo.state('a');assert state['settings']['selected']==INITIAL_ID
+    assert state['settings']['category']=='Index'
     assert state['settings']['timeframe']=='30minute'
     repo.update('a','favourite',{'id':DEFAULT_ID})
     repo.update('a','settings',dict(category='Indian Stocks',selected=DEFAULT_ID,timeframe='day',indicators=False))
@@ -64,7 +67,7 @@ def test_canonical_binding_preserves_favourite_and_removes_duplicate(tmp_path):
     row=instrument(master());repo.update('a','favourite',{'id':DEFAULT_ID})
     repo.update('a','add',row);repo.bind('a',DEFAULT_ID,row)
     state=repo.state('a');assert len(state['instruments'])==45
-    assert state['settings']['selected']==row['id']
+    assert state['settings']['selected']==INITIAL_ID
     assert repo.item('a',DEFAULT_ID)['id']==row['id']
     assert next(r for r in state['instruments'] if r['id']==row['id'])['favourite']
     assert repo.item('b',DEFAULT_ID) is None
@@ -107,7 +110,7 @@ def test_readonly_chart_service_uses_master_history_and_quote(tmp_path):
     assert result['last_price']==105
     assert result['day_change_pct']==pytest.approx(5)
     assert result['option_supported'] is False and result['wheel']['decision']=='WAIT'
-    assert repo.state('a')['settings']['selected'].startswith('KITE:')
+    assert repo.item('a',DEFAULT_ID)['id'].startswith('KITE:')
 
 
 def test_tampered_add_cannot_register_unverified_instrument(tmp_path):

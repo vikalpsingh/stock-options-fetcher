@@ -1509,6 +1509,7 @@ PROFILE_TAB_OPTIONS: tuple[tuple[str, str, str], ...] = (
     ("income", "INCOME", "Strategy"),
     ("nifty-income", "Nifty Income Legacy", "Strategy"),
     ("nifty-2", "NIFTY", "Strategy"),
+    ("nifty3", "NIFTY 3.0", "Strategy"),
     ("agentic-dhan", "AgenticDhan", "Strategy"),
     ("nifty-grow", "NIFTYGrow", "Strategy"),
     ("commodity", "Commodity", "Strategy"),
@@ -1525,6 +1526,7 @@ DEFAULT_PROFILE_VISIBLE_TABS: tuple[str, ...] = (
     "trade",
     "place",
     "order-management",
+    "nifty3",
 )
 ALWAYS_VISIBLE_PROFILE_TABS: tuple[str, ...] = ("home", "kite-setup")
 
@@ -36369,6 +36371,7 @@ def render_page(state: PageState) -> bytes:
             tab_button("positions", "Position", positions_tab_class, "primary-action"),
             tab_button("research", "Research", research_tab_class),
             tab_button("chart", "Chart", ""),
+            tab_button("nifty3", "NIFTY 3.0", ""),
             tab_button("trade", "TRADE", trade_tab_class, "primary-action"),
             tab_button("agentic-dhan", "AgenticDhan", ""),
             tab_button("place", "Trading", place_tab_class, "primary-action"),
@@ -44379,6 +44382,7 @@ def render_page(state: PageState) -> bytes:
           'nifty-2': '/nifty-2',
           'agentic-dhan': '/agentic-dhan',
           'chart': '/chart',
+          'nifty3': '/nifty3',
           'nifty-grow': '/nifty-grow',
           investing: '/investing',
           equity: '/equity',
@@ -47430,6 +47434,9 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 state.income_error = f"{friendly_external_error(exc, 'INCOME PE ranking')}\n\n{traceback.format_exc()}"
             self.send_page(state)
             return
+        if parsed_url.path == "/nifty3" or parsed_url.path.startswith("/nifty3/"):
+            self.send_nifty3(parse_qs(parsed_url.query, keep_blank_values=True), parsed_url.path)
+            return
         if parsed_url.path == "/chart" or parsed_url.path.startswith("/chart/"):
             self.send_chart(parse_qs(parsed_url.query, keep_blank_values=True), parsed_url.path)
             return
@@ -47797,6 +47804,9 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             return
         if not self.is_authenticated():
             self.send_login()
+            return
+        if request_path.startswith("/nifty3/"):
+            self.send_nifty3(form, request_path)
             return
         if request_path == "/chart/update":
             self.send_chart(form, request_path)
@@ -51718,6 +51728,59 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(content)))
         self.end_headers()
         self.wfile.write(content)
+
+    def send_nifty3(self, form=None, path="/nifty3") -> None:
+        from nifty3.repository import Repository
+        from nifty3.service import dispatch
+        from nifty3.ui import render
+        account = selected_kite_profile_name()
+        visible = set(kite_profile_visible_tabs(account))
+        if "nifty3" not in visible:
+            self.send_json({"error":"Enable NIFTY 3.0 in Kite Setup / Profile Tab Configuration."})
+            return
+        if path == "/nifty3":
+            content = render([(k,v) for k,v,_ in PROFILE_TAB_OPTIONS if k in visible])
+            self.send_response(200)
+            self.send_header("Content-Type","text/html; charset=utf-8")
+            self.send_header("Cache-Control","no-store")
+            self.send_header("Content-Length",str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+            return
+        try:
+            body = json.loads(first(form or {}, "payload") or "{}")
+            if not isinstance(body,dict):
+                raise ValueError("Invalid request")
+            client = None
+            def kite_factory():
+                nonlocal client
+                if client is None:
+                    from kiteconnect import KiteConnect
+                    profile = load_kite_profiles()[account]
+                    if not profile.get("KITE_API_KEY") or not profile.get("KITE_ACCESS_TOKEN"):
+                        raise PermissionError("Connect this profile in Kite Setup")
+                    client = KiteConnect(api_key=profile["KITE_API_KEY"])
+                    client.set_access_token(profile["KITE_ACCESS_TOKEN"])
+                return client
+            config = nifty_income_config()["nifty_income_v2"]
+            now = datetime.now(INDIA_TIME_ZONE)
+            def context_loader(selection, master):
+                from nifty_options_engine.service import load_market_context
+                return load_market_context(kite_factory(),account,APP_DB_PATH,selection,config,
+                    now,master,live_ack_enabled=False,cache=cached_value)
+            result = dispatch(Repository(APP_DB_PATH),account,path.rsplit("/",1)[-1],body,
+                now,kite_factory,lambda:cached_kite_instruments(kite_factory(),"NFO"),context_loader,config)
+            self.send_json(result)
+        except (ValueError,PermissionError) as exc:
+            # Only local module validation text is safe to expose. Provider
+            # errors can include request details and must remain redacted.
+            import traceback as _tb
+            frames = _tb.extract_tb(exc.__traceback__)
+            local = frames and "nifty3" in frames[-1].filename.replace("\\","/").split("/")
+            self.send_json({"error":str(exc) if local else "NIFTY 3.0 data could not be verified; check Kite Setup and refresh."})
+        except Exception as exc:
+            logger.warning("NIFTY3_REQUEST_FAILED type=%s",type(exc).__name__)
+            self.send_json({"error":"NIFTY 3.0 market data unavailable. No orders submitted."})
 
     def send_chart(self, form=None, path="/chart") -> None:
         from chart_registry import ChartRepository

@@ -607,7 +607,7 @@
       ]
     },
     "Shanti": {
-      "KITE_ACCESS_TOKEN": "eAJBV25AH9UX1e75KngJl5ABw0GVoinr",
+      "KITE_ACCESS_TOKEN": "kal0TCB6tgxjf07Y7xIyo7Iz6BG1cRUT",
       "KITE_API_KEY": "vr6yz47r650vum8p",
       "KITE_API_SECRET": "vgbk58nvcdmtjc68mbrwoebkbldmm4oj",
       "KITE_CONFIRM_LIVE_ORDER": "YES",
@@ -632,6 +632,7 @@
         "income-growth",
         "income",
         "nifty-2",
+        "nifty3",
         "agentic-dhan",
         "commodity",
         "gpt"

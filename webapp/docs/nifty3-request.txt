@@ -1,0 +1,1532 @@
+# IMPLEMENT NIFTY 3.0 — Production-Grade Basket Execution and Automated Risk Management
+
+## ROLE
+
+Act as a principal software engineer, senior Python/Flask developer, Zerodha Kite Connect integration specialist and derivatives trading risk architect.
+
+Implement a new NIFTY 3.0 strategy module inside my existing trading application.
+
+The primary objective is reliable execution of multi-leg NIFTY options strategies with single-click entry, single-click exit, automated combined P&L monitoring, profit booking, stop-loss execution and recovery from broker failures.
+
+Capital protection and execution reliability are more important than market prediction.
+
+Implement working functionality, database changes, UI changes, backend services, scheduler integration and automated tests.
+
+Do not stop after producing a design document.
+
+---
+
+# 1. Inspect the existing application
+
+Before modifying code, inspect the repository and identify:
+
+- Current NIFTY 1.0 and NIFTY 2.0 modules.
+- Existing navigation and HTML templates.
+- Python and Flask service structure.
+- Kite authentication and account management.
+- Existing market data and WebSocket feeds.
+- NFO instrument master functionality.
+- Existing order placement and order status utilities.
+- Position reconciliation functionality.
+- Database and migration framework.
+- Existing scheduler infrastructure.
+- Existing risk configuration and logging.
+- Existing automated test framework.
+
+Reuse these components wherever practical.
+
+Do not introduce another database, Redis instance, scheduler framework or microservice unless genuinely required.
+
+Keep NIFTY 2.0 unchanged, except for non-breaking shared infrastructure improvements.
+
+---
+
+# 2. Create a new NIFTY 3.0 page
+
+Add a new top-level navigation tab named NIFTY 3.0.
+
+Suggested route:
+
+GET /nifty3
+
+Adapt the route and template naming conventions to the existing application.
+
+Create the following sections:
+
+A. Market and system status
+
+B. Strategy configuration
+
+C. Generated option basket
+
+D. Margin and risk preview
+
+E. Execution controls
+
+F. Active basket monitoring
+
+G. Execution event history
+
+H. Completed basket history
+
+Use the existing application's UI styling.
+
+Make the page compact and suitable for desktop trading.
+
+Refresh active basket information automatically without reloading the full page.
+
+Do not make browser availability a requirement for backend monitoring.
+
+---
+
+# 3. Configuration
+
+Provide editable configuration fields:
+
+| Setting | Default |
+|---|---|
+| Strategy | IRON_CONDOR |
+| Alternative strategies | BULL_PUT_SPREAD, BEAR_CALL_SPREAD |
+| Underlying | NIFTY |
+| Expiry | User-selected actual listed expiry |
+| Preferred DTE | 28–35 |
+| Minimum DTE | 21 |
+| Maximum DTE | 45 |
+| OTM distance points | 1000 |
+| Minimum OTM percentage | 4 |
+| Hedge width points | 300 |
+| Allowed lots | 1, 2, 4, 6 |
+| Default lots | 1 |
+| Profit target INR | 1200 |
+| Loss trigger INR | 2450 |
+| Scaling mode | PER_SETUP |
+| Execution mode | PAPER |
+| Holding mode | INTRADAY |
+| Entry mode | MANUAL |
+| Auto entry enabled | false |
+| Auto exit enabled | true |
+| Risk evaluation interval | 60 seconds |
+| Entry start | 10:00 IST |
+| Entry end | 11:30 IST exclusive |
+| Hard intraday exit | 14:40 IST |
+| Maximum active baskets | 1 |
+| Maximum daily trades | 2 |
+| Maximum consecutive losses | 2 |
+| Auto re-entry | false |
+| Intraday overnight holding | false |
+
+Make OTM distance, hedge width, expiry, lot count, profit target and loss trigger configurable through the page.
+
+Preserve existing approved risk limits.
+
+Configuration changes apply to new baskets only unless the user explicitly authorizes a change to an existing basket's risk policy.
+
+Never silently increase an existing basket's approved risk.
+
+Persist configuration in the existing database or configuration framework.
+
+Use account-scoped settings.
+
+---
+
+# 4. Expiry and instrument selection
+
+Retrieve the latest NFO instrument master using the existing Kite integration.
+
+Populate an expiry dropdown containing actual available NIFTY option expiries.
+
+Display:
+
+- Expiry date.
+- Days to expiry.
+- Weekly/monthly classification when verified.
+- Lot size.
+- Eligible contract availability.
+
+Allow selection of a particular listed expiry week.
+
+Do not hardcode expiry weekdays, trading symbols or NIFTY lot size.
+
+Existing policy requires at least 21 calendar DTE. Shorter expiries may be displayed but must not be executable without a separately approved risk-policy change.
+
+All legs in the basket must have the same underlying, expiry and compatible lot size.
+
+Calculate calendar DTE using the exchange timezone and trusted application clock.
+
+---
+
+# 5. Dynamic strike generation
+
+Use latest verified NIFTY spot.
+
+Calculate:
+
+effective_distance = max(1000, configured_otm_points, spot * configured_min_otm_pct / 100, spot * 0.04)
+
+For PE spread:
+
+short_pe = eligible listed strike at or below spot minus effective_distance
+
+long_pe = eligible listed strike at or below short_pe minus hedge_width
+
+For CE spread:
+
+short_ce = eligible listed strike at or above spot plus effective_distance
+
+long_ce = eligible listed strike at or above short_ce plus hedge_width
+
+If exact configured strikes are unavailable, select an eligible outward strike only if permitted by the risk policy.
+
+Never move a short strike closer to spot to obtain higher premium.
+
+Use actual hedge width for payoff and margin calculations when strike rounding changes the width.
+
+Example with NIFTY spot 26000:
+
+- Effective OTM distance: 1040.
+- SELL 24900 PE.
+- BUY 24600 PE.
+- SELL 27100 CE.
+- BUY 27400 CE.
+
+These are illustrative calculations only.
+
+Resolve actual trading symbols and instrument tokens from the broker instrument master.
+
+Quantity = selected lots multiplied by actual verified instrument lot size.
+
+Do not hardcode the lot size.
+
+Revalidate strikes against fresh spot before order submission.
+
+---
+
+# 6. Basket preview and validation
+
+Provide buttons:
+
+- Generate Basket
+- Validate & Preview
+- Place Basket
+- Close Basket
+- Refresh Status
+
+Generate Basket and Validate & Preview must never submit an order.
+
+The preview should display:
+
+- Instrument trading symbol.
+- Strike.
+- Option type.
+- BUY/SELL action.
+- Expiry.
+- Lot count.
+- Actual quantity.
+- Best bid and ask.
+- LTP for reference.
+- Market depth and quote timestamp.
+- Estimated gross credit.
+- Estimated charges.
+- Estimated net credit.
+- Estimated margin.
+- Maximum theoretical loss.
+- Configured profit target.
+- Configured loss trigger.
+- Estimated target closing debit.
+- Available account margin.
+- Validation status.
+
+Calculate estimated executable entry credit using short bids minus long asks.
+
+For iron condor:
+
+gross_credit_points = short_pe_bid + short_ce_bid - long_pe_ask - long_ce_ask
+
+For a valid non-overlapping, matched-quantity, same-expiry iron condor:
+
+maximum_expiry_loss = (max(actual_pe_width, actual_ce_width) - gross_credit_points) * quantity
+
+Include expected costs and slippage in the approved risk calculation.
+
+For a single vertical spread, use its actual width minus credit.
+
+Do not treat the configured INR loss trigger as the maximum possible trade loss.
+
+Validate:
+
+- Current account authorization.
+- Broker authentication.
+- Quote freshness.
+- Eligible expiry.
+- Minimum strike distance.
+- Hedge protection.
+- Actual lot size.
+- Matching quantities.
+- Sufficient margin.
+- Full theoretical maximum loss.
+- Approved trading equity risk limits.
+- Existing VIX and market risk gates.
+- Required event coverage.
+- Existing daily and monthly loss limits.
+- Active basket limits.
+- Applicable trading window.
+- Adequate liquidity and market depth.
+- Minimum credit-to-width ratio.
+
+Use the existing approved minimum credit-to-width policy, with 8% as the current default where applicable.
+
+Reject an intraday basket if its maximum possible net profit is below its configured profit target.
+
+Preview must have a short configurable validity period.
+
+Revalidate all mandatory information immediately before execution.
+
+Return precise rejection reasons, not generic validation failed messages.
+
+---
+
+# 7. Implement persistent basket execution
+
+Create a Nifty3BasketExecutionService or extend an existing suitable execution component.
+
+Suggested public methods:
+
+preview_basket(account_id, configuration)
+
+place_basket(account_id, preview_id, idempotency_key)
+
+reconcile_basket(basket_id)
+
+request_exit(basket_id, exit_reason)
+
+execute_exit(basket_id)
+
+recover_active_baskets()
+
+The service must support both two-leg and four-leg baskets.
+
+Use durable basket-level state, account ownership and order-level persistence.
+
+Do not depend on the frontend to track execution.
+
+---
+
+# 8. CRITICAL: Single-click Place Basket
+
+When the user clicks Place Basket:
+
+1. Validate explicit user authorization and execution mode.
+
+2. Acquire an account-scoped entry lock.
+
+3. Verify the idempotency key.
+
+4. Verify that the preview is still valid.
+
+5. Revalidate margin, quotes, expiry, strikes, quantities and risk limits.
+
+6. Create a unique basket_id.
+
+7. Persist the configuration snapshot and all intended legs.
+
+8. Reserve the required approved risk capacity.
+
+9. Persist order submission intents.
+
+10. Start the basket entry execution state machine.
+
+Return a basket_id and execution status to the UI without requiring the browser request to remain open during broker execution.
+
+Use the existing reliable worker mechanism where available.
+
+Do not submit all four legs blindly in parallel.
+
+## Entry Stage A: Protective hedge execution
+
+For iron condor:
+
+Submit BUY PE hedge and BUY CE hedge.
+
+These protective orders may be submitted concurrently if supported by the existing execution service.
+
+Use appropriate executable limit prices derived from market depth.
+
+Use a bounded slippage allowance and configurable execution timeout.
+
+Track actual broker order IDs and actual fills.
+
+Do not assume an order acknowledgement means the order has executed.
+
+Wait until both intended hedge quantities have been verified as filled.
+
+For a two-leg spread, wait for the applicable protective hedge.
+
+## Entry Stage B: Short-leg execution
+
+Only after required hedge fills are confirmed:
+
+Submit SELL PE and SELL CE for the protected quantities.
+
+The two short orders may be submitted concurrently after protection and margin have been verified.
+
+Never submit a short quantity exceeding its confirmed and available hedge quantity.
+
+Revalidate that hedges are not already allocated to another basket.
+
+## Entry Stage C: Reconciliation
+
+Reconcile order history, trades and broker positions.
+
+Persist:
+
+- Actual filled quantity per leg.
+- Average fill price.
+- Order status.
+- Charges where available.
+- Actual gross entry credit.
+- Actual margin information.
+- Basket ownership and attribution.
+- Effective risk configuration.
+
+Only mark the basket OPEN when all intended legs are correctly established and reconciled.
+
+Record actual opening timestamp.
+
+Immediately begin risk monitoring.
+
+## Entry failure handling
+
+If a hedge is rejected:
+
+- Do not submit unprotected short orders.
+- Cancel remaining conflicting entry orders.
+- Safely unwind any unnecessary filled hedge.
+- Reconcile broker exposure.
+- Mark entry failed only after confirming exposure state.
+
+If a hedge partially fills:
+
+- Do not sell more than the available protected quantity.
+- Default to aborting an incomplete basket if the configured full quantity cannot be established safely.
+
+If one short fills but the other fails:
+
+- Mark PARTIAL_ENTRY.
+- Keep protective hedges.
+- Cancel outstanding conflicting orders.
+- Default to safely unwinding incomplete entry.
+- Close confirmed short exposure before releasing its hedge.
+
+If an API call times out:
+
+- Do not blindly resubmit.
+- Determine whether the original order was accepted.
+- Reconcile using persisted order intent, broker identifiers and order tags.
+- Escalate ambiguous execution rather than risking duplicate exposure.
+
+If quotes become stale or the entry time expires before completion:
+
+- Cancel remaining entry orders.
+- Reconcile actual fills.
+- Safely recover or unwind incomplete exposure.
+
+---
+
+# 9. Execution order lifecycle
+
+Maintain individual leg states:
+
+- INTENT_CREATED
+- SUBMISSION_PENDING
+- SUBMITTED
+- PARTIALLY_FILLED
+- FILLED
+- CANCEL_PENDING
+- CANCELLED
+- REJECTED
+- UNKNOWN
+- RECONCILED
+
+Persist the order intent before calling the broker.
+
+Handle broker order updates through existing WebSocket/postback facilities where available.
+
+Use REST reconciliation as a fallback.
+
+Deduplicate broker updates.
+
+Handle out-of-order events.
+
+Never infer a fill from an LTP change.
+
+Use actual fills and trade records as execution evidence.
+
+If broker state is uncertain, prevent duplicate order submissions and alert the user.
+
+---
+
+# 10. Combined basket P&L calculation
+
+Create a Nifty3BasketPnLService.
+
+P&L must represent the complete logical basket.
+
+Do not monitor individual PE or CE legs for independent profit-booking decisions.
+
+For remaining short quantity:
+
+short_unrealized_pnl = (entry_average_price - executable_close_ask) * remaining_quantity
+
+For remaining long quantity:
+
+long_unrealized_pnl = (executable_close_bid - entry_average_price) * remaining_quantity
+
+Calculate:
+
+estimated_net_pnl = realized_gross_pnl + sum(remaining_leg_unrealized_pnl) - incurred_charges - estimated_remaining_exit_costs - estimated_exit_slippage
+
+Use depth-weighted executable prices where top-of-book liquidity is insufficient.
+
+LTP-based P&L may be displayed separately for information, but should not be the primary execution trigger.
+
+Handle partial exits, multiple fills and changing remaining quantities.
+
+Do not double-count costs or realized P&L.
+
+If costs are estimated rather than confirmed, label the P&L accordingly.
+
+If quote freshness or position ownership is uncertain, display P&L as UNKNOWN or STALE rather than zero.
+
+Persist the latest successful P&L observation.
+
+---
+
+# 11. CRITICAL: Automated risk monitoring
+
+Create a Nifty3RiskMonitor service.
+
+Reuse the existing scheduler.
+
+Register a recurring job:
+
+monitor_nifty3_baskets
+
+Run every 60 seconds during applicable trading sessions.
+
+The scheduler must operate independently of:
+
+- Browser sessions.
+- NIFTYOptions plugin.
+- OpenAI API.
+- NIFTY 2.0 AI analysis.
+- Frontend polling.
+- User login to the dashboard.
+
+Use the application clock and exchange trading calendar.
+
+Support broker session requirements and authentication health checks.
+
+For every active basket:
+
+1. Load persisted basket configuration.
+
+2. Obtain basket-specific concurrency protection.
+
+3. Reconcile current orders and attributed positions.
+
+4. Check whether exit is already latched.
+
+5. If exit is already latched, continue exit recovery.
+
+6. Evaluate mandatory time and emergency risk conditions.
+
+7. Fetch fresh executable closing quotes.
+
+8. Calculate combined estimated net P&L.
+
+9. Evaluate profit target and loss trigger.
+
+10. Persist observation and triggered exit conditions.
+
+11. Request basket exit if required.
+
+12. Update heartbeat, monitoring status and audit events.
+
+Do not hold a database transaction open across unnecessary broker network calls.
+
+Use appropriate durable coordination to prevent concurrent execution workers.
+
+If market data or broker API fails for one basket, continue processing other baskets safely.
+
+Use the existing quote WebSocket to trigger additional risk checks when possible.
+
+Retain the 60-second scheduler as the safety and reconciliation fallback.
+
+---
+
+# 12. CRITICAL: Exit trigger evaluation
+
+Default configuration:
+
+profit_target_inr = 1200
+
+loss_trigger_inr = 2450
+
+hard_exit_ist = 14:40
+
+Conditions:
+
+A. PROFIT TARGET
+
+If combined estimated net P&L >= effective profit target:
+
+Request EXIT_TARGET.
+
+B. LOSS TRIGGER
+
+If combined estimated net P&L <= negative effective loss trigger:
+
+Request EXIT_STOP.
+
+C. MANDATORY INTRADAY EXIT
+
+If the basket holding mode is INTRADAY and current time >= effective hard exit time:
+
+Request EXIT_TIME.
+
+This must work even if P&L, quotes or AI services are unavailable.
+
+D. MANUAL EXIT
+
+When user clicks Close Basket:
+
+Request EXIT_MANUAL.
+
+E. EMERGENCY RISK EXIT
+
+When an approved emergency risk condition occurs:
+
+Request EXIT_RISK.
+
+Use the same request_exit method for every condition.
+
+If multiple automatic conditions occur together, record all and use deterministic priority:
+
+TIME > RISK > STOP > TARGET.
+
+Once any exit is requested, persist and latch the exit state.
+
+Never cancel or reverse a latched exit because:
+
+- P&L has changed.
+- The market has recovered.
+- AI gives a different recommendation.
+- The browser is closed.
+- The next scheduler evaluation no longer meets the initial trigger.
+
+Continue executing and reconciling until the basket is genuinely closed or manual intervention is required.
+
+---
+
+# 13. CRITICAL: Implement reliable Close Basket
+
+The close_basket workflow is the highest-priority component.
+
+It must safely close all attributable legs belonging to one basket.
+
+Manual and automatic exits must invoke the same execution engine.
+
+## Exit Stage A: Prepare and lock
+
+1. Acquire basket-specific execution lock.
+
+2. Verify account and basket ownership.
+
+3. If basket is already CLOSED, return idempotent success.
+
+4. Persist exit reason and exit latch.
+
+5. Transition to EXIT_PENDING.
+
+6. Cancel outstanding conflicting entry orders.
+
+7. Reconcile any fills received during cancellation.
+
+8. Determine actual remaining quantities.
+
+9. Transition to EXIT_IN_PROGRESS.
+
+## Exit Stage B: Close short positions first
+
+For iron condor:
+
+- BUY to close remaining SELL PE exposure.
+- BUY to close remaining SELL CE exposure.
+
+These short-closing orders may execute concurrently where safe.
+
+Use actual remaining quantities rather than original intended order quantity.
+
+Use current executable ask prices and bounded marketable limit orders.
+
+Do not generate a BUY order larger than the remaining short exposure.
+
+Monitor actual broker closing fills.
+
+Use configurable execution deadlines and bounded order repricing.
+
+## Exit Stage C: Release protective hedges
+
+Only after short exposure has been confirmed closed:
+
+- SELL the released PE hedge quantity.
+- SELL the released CE hedge quantity.
+
+If the full short quantity is closed, release the corresponding full hedge quantity.
+
+If a short order partially closes, release only the verified corresponding hedge quantity where safe.
+
+The default conservative policy should retain remaining hedges until the relevant short exposure is fully closed.
+
+Never remove a hedge that is still required to protect an existing short position.
+
+## Exit Stage D: Final reconciliation
+
+Retrieve updated broker orders, trades and positions.
+
+Verify:
+
+- Remaining attributable short exposure is zero.
+- Remaining attributable long exposure is zero.
+- No pending basket orders exist.
+- No late entry fills remain unaccounted for.
+- Actual broker exposure matches the expected post-exit state.
+
+Calculate realized gross and net P&L using actual fills and costs.
+
+Persist:
+
+- Exit reason.
+- Exit request timestamp.
+- First closing order timestamp.
+- Last fill timestamp.
+- Final reconciliation timestamp.
+- Total charges.
+- Realized gross P&L.
+- Realized net P&L.
+- Execution slippage.
+- Any recovery events.
+
+Only then mark basket CLOSED.
+
+## Exit failure handling
+
+If one short-closing order fails:
+
+- Retain its protective hedge.
+- Continue closing the other protected side where safe.
+- Mark PARTIALLY_CLOSED or EXIT_IN_PROGRESS.
+- Persist the failure.
+- Reconcile before retrying.
+
+If a closing order partially fills:
+
+- Recalculate remaining quantity.
+- Do not repeat the original full quantity.
+- Continue safely.
+
+If API connectivity fails:
+
+- Keep exit latched.
+- Alert immediately.
+- Retry reconciliation on connectivity recovery.
+
+If broker rejects an order repeatedly:
+
+- Escalate to MANUAL_INTERVENTION_REQUIRED.
+- Display exact remaining exposure.
+- Continue safe monitoring and recovery where possible.
+
+Never mark a basket CLOSED based only on order submission.
+
+---
+
+# 14. Exit pricing, retry and timeout policy
+
+Implement configurable execution controls.
+
+Suggested initial PAPER-mode defaults:
+
+- Order status polling interval: 2 seconds.
+- Initial fill wait before repricing: 5 seconds.
+- Maximum repricing attempts per order: 3.
+- Reconciliation retry interval: 5 seconds.
+- Escalation threshold for unresolved exit: 30 seconds.
+
+Treat these values as initial testing parameters, not verified live-market execution guarantees.
+
+Use broker rate limits and existing order execution constraints.
+
+For unfilled orders:
+
+- Retrieve current order status.
+- Reconcile filled quantity.
+- Modify existing order if allowed and appropriate.
+- Otherwise cancel and confirm cancellation before replacement.
+- Use only actual remaining quantity.
+- Apply configured slippage boundaries.
+
+After bounded automatic repricing attempts, escalate and continue reconciliation.
+
+Emergency risk reduction must not be abandoned merely because the normal repricing budget is exhausted.
+
+Apply a separately approved emergency execution policy.
+
+Do not automatically use unrestricted market orders in illiquid options.
+
+Record expected versus actual execution prices.
+
+Use broker-supported order protection and permitted order types where available.
+
+---
+
+# 15. Basket state machine
+
+Implement durable states:
+
+DRAFT
+
+VALIDATED
+
+ENTRY_PENDING
+
+HEDGES_PENDING
+
+SHORTS_PENDING
+
+PARTIAL_ENTRY
+
+ENTRY_RECOVERY
+
+OPEN
+
+EXIT_PENDING
+
+EXIT_IN_PROGRESS
+
+PARTIALLY_CLOSED
+
+EXIT_RECOVERY
+
+CLOSED
+
+ENTRY_FAILED
+
+MANUAL_INTERVENTION_REQUIRED
+
+Allowed normal transition:
+
+DRAFT -> VALIDATED -> ENTRY_PENDING -> HEDGES_PENDING -> SHORTS_PENDING -> OPEN -> EXIT_PENDING -> EXIT_IN_PROGRESS -> CLOSED
+
+Failures must transition into explicit recovery states.
+
+Do not allow invalid state transitions.
+
+Use version checks or equivalent concurrency controls to prevent conflicting updates.
+
+Persist every important state transition.
+
+Recovery states are active risk states and must continue to be monitored.
+
+ENTRY_FAILED and CLOSED are terminal only after confirming the corresponding actual exposure.
+
+---
+
+# 16. Persistent data model
+
+Reuse the existing database.
+
+Add dedicated NIFTY 3.0 tables or equivalent strategy-scoped models.
+
+## Table: nifty3_baskets
+
+Suggested fields:
+
+- basket_id
+- account_id
+- strategy
+- holding_mode
+- execution_mode
+- expiry
+- spot_at_entry
+- selected_lots
+- verified_lot_size
+- intended_quantity
+- configured_otm_points
+- effective_otm_distance
+- configured_hedge_width
+- scaling_mode
+- configured_profit_target_inr
+- configured_loss_trigger_inr
+- effective_profit_target_inr
+- effective_loss_trigger_inr
+- estimated_maximum_loss
+- estimated_margin
+- actual_entry_credit
+- current_estimated_net_pnl
+- realized_gross_pnl
+- realized_net_pnl
+- status
+- version
+- exit_reason
+- exit_latched_at
+- hard_exit_at
+- configuration_snapshot
+- idempotency_key
+- created_at
+- opened_at
+- updated_at
+- closed_at
+- last_monitored_at
+- last_reconciled_at
+- last_successful_quote_at
+
+## Table: nifty3_basket_legs
+
+- leg_id
+- basket_id
+- instrument_token
+- trading_symbol
+- exchange
+- expiry
+- strike
+- option_type
+- entry_side
+- hedge_leg_id
+- intended_quantity
+- entry_filled_quantity
+- exit_filled_quantity
+- remaining_quantity
+- average_entry_price
+- average_exit_price
+- status
+
+## Table: nifty3_basket_orders
+
+- internal_order_id
+- basket_id
+- leg_id
+- account_id
+- order_intent_id
+- broker_order_id
+- broker_order_tag
+- purpose
+- transaction_type
+- requested_quantity
+- filled_quantity
+- limit_price
+- average_fill_price
+- status
+- attempt_number
+- created_at
+- updated_at
+
+## Table: nifty3_basket_events
+
+- event_id
+- basket_id
+- event_type
+- previous_status
+- new_status
+- event_payload
+- severity
+- created_at
+
+## Table: nifty3_pnl_observations
+
+- basket_id
+- observed_at
+- estimated_gross_pnl
+- estimated_net_pnl
+- quote_quality
+- close_debit
+- incurred_charges
+- estimated_exit_cost
+- exit_conditions
+
+Apply appropriate retention policies to frequent P&L observations.
+
+Use foreign keys, uniqueness constraints and account-scoped indexes.
+
+Adapt the models to existing application conventions rather than duplicating equivalent shared tables.
+
+---
+
+# 17. Duplicate prevention and account isolation
+
+Implement:
+
+- Unique account-scoped entry idempotency keys.
+- Persistent order submission intents.
+- Basket-level execution locks.
+- Account-level risk reservation.
+- Scheduler overlap protection.
+- Exit idempotency.
+- Broker fill deduplication.
+- Account authorization for every route.
+
+Prevent concurrent Place Basket requests from exceeding maximum active basket limits.
+
+If NIFTY 2.0 or another strategy uses the same account and instruments, protect basket attribution.
+
+Broker positions may aggregate identical contracts across strategies.
+
+Do not assume symbol matching proves ownership.
+
+Use an internal allocation ledger based on actual basket order fills.
+
+Detect external manual trades that affect allocated exposure.
+
+If positions cannot be unambiguously attributed, block conflicting new entries and escalate reconciliation.
+
+Never close the entire broker account's positions when the user requests closing one NIFTY 3.0 basket.
+
+---
+
+# 18. Application restart and recovery
+
+During application startup:
+
+1. Retrieve all nonterminal NIFTY 3.0 baskets.
+
+2. Reconcile outstanding broker orders.
+
+3. Recover actual fill quantities.
+
+4. Recover exit latch and persisted exit reason.
+
+5. Restore monitoring.
+
+6. Resume incomplete entry recovery.
+
+7. Resume incomplete exit recovery.
+
+8. Evaluate whether hard exit time has already passed.
+
+9. Escalate uncertain or unattributed exposure.
+
+Never reset P&L thresholds or exit state after restart.
+
+Never recreate already submitted orders blindly.
+
+Ensure incomplete and active baskets are recovered before allowing conflicting new entries.
+
+---
+
+# 19. Lot scaling
+
+Support selected lots:
+
+1, 2, 4 and 6.
+
+PER_SETUP is the default.
+
+Under PER_SETUP:
+
+- Effective target remains Rs 1200.
+- Effective loss trigger remains Rs 2450.
+
+Under explicitly approved PER_LOT:
+
+- effective_target = configured_target * selected_lots
+- effective_loss_trigger = configured_loss_trigger * selected_lots
+
+Example:
+
+| Lots | Target | Loss trigger |
+|---|---:|---:|
+| 1 | 1200 | 2450 |
+| 2 | 2400 | 4900 |
+| 4 | 4800 | 9800 |
+| 6 | 7200 | 14700 |
+
+Persist effective thresholds at entry.
+
+Do not allow lot selection to override full theoretical loss and margin validation.
+
+No averaging down or adding unplanned quantities to an active basket.
+
+---
+
+# 20. REST APIs
+
+Use existing API conventions.
+
+Suggested endpoints:
+
+GET /api/nifty3/config
+
+POST /api/nifty3/config
+
+GET /api/nifty3/expiries
+
+POST /api/nifty3/basket/generate
+
+POST /api/nifty3/basket/preview
+
+POST /api/nifty3/basket/place
+
+POST /api/nifty3/basket/{basket_id}/close
+
+GET /api/nifty3/basket/{basket_id}
+
+GET /api/nifty3/baskets/active
+
+GET /api/nifty3/baskets/history
+
+GET /api/nifty3/basket/{basket_id}/events
+
+GET /api/nifty3/scheduler/status
+
+POST /api/nifty3/entry/disable
+
+Place endpoint example:
+
+{
+  "account_id": "authorized-account-id",
+  "preview_id": "validated-preview-id",
+  "execution_mode": "PAPER",
+  "idempotency_key": "unique-request-id",
+  "confirmation": true
+}
+
+Return:
+
+{
+  "basket_id": "generated-basket-id",
+  "status": "ENTRY_PENDING",
+  "execution_started": true
+}
+
+Do not return execution_started=true unless the execution workflow has actually been accepted and persisted.
+
+Close endpoint example:
+
+{
+  "reason": "EXIT_MANUAL",
+  "idempotency_key": "unique-close-request-id"
+}
+
+Return the actual persisted exit status.
+
+Client-provided account IDs, execution settings and confirmations must be validated server-side.
+
+Use authenticated, authorized and CSRF-protected operations as appropriate to the existing application.
+
+Do not expose broker credentials.
+
+---
+
+# 21. Active basket UI
+
+For each active basket, display:
+
+- Basket ID.
+- Strategy.
+- Holding mode.
+- Expiry and DTE.
+- Entry timestamp.
+- Lot count and actual quantity.
+- Current execution state.
+- Actual filled quantities.
+- Individual leg P&L.
+- Combined estimated net P&L.
+- Realized P&L.
+- Profit target.
+- Loss trigger.
+- Maximum theoretical expiry loss.
+- Actual margin.
+- Target closing debit where valid.
+- Last successful risk evaluation.
+- Last successful broker reconciliation.
+- Quote freshness.
+- Scheduler heartbeat.
+- Mandatory exit time.
+- Exit reason when triggered.
+- Remaining exposure.
+
+Provide a prominent Close Entire Basket button.
+
+The button should close only the selected basket.
+
+During entry, show progress:
+
+HEDGES PLACING -> HEDGES FILLED -> SHORTS PLACING -> OPEN
+
+During exit, show progress:
+
+EXIT REQUESTED -> SHORTS CLOSING -> HEDGES CLOSING -> RECONCILING -> CLOSED
+
+Update the dashboard using the application's existing real-time mechanism or lightweight polling.
+
+A browser refresh must restore the same execution state from the server.
+
+Disable duplicate execution actions in the UI, but also enforce idempotency on the backend.
+
+Display a prominent alert when:
+
+- Scheduler heartbeat is stale.
+- Broker authentication has expired.
+- Quotes are stale.
+- Entry is incomplete.
+- Exit is incomplete.
+- Exposure cannot be reconciled.
+- Mandatory exit is overdue.
+
+Do not display a green scheduler status unless supported by a recent actual heartbeat.
+
+---
+
+# 22. Trade execution history
+
+Add a completed basket history table.
+
+Columns:
+
+- Trade date.
+- Account.
+- Strategy.
+- Expiry.
+- Lots.
+- Entry time.
+- Exit time.
+- Holding duration.
+- Entry credit.
+- Exit debit.
+- Gross P&L.
+- Charges.
+- Net P&L.
+- Exit reason.
+- Maximum observed profit.
+- Maximum observed loss.
+- Exit trigger P&L.
+- Actual realized P&L.
+- Exit latency.
+- Execution slippage.
+- Recovery events.
+
+Include daily, weekly and monthly summaries.
+
+Track:
+
+- Win rate.
+- Average profit.
+- Average loss.
+- Profit factor.
+- Expectancy.
+- Maximum drawdown.
+- Target-hit frequency.
+- Stop-hit frequency.
+- Time-exit frequency.
+- Average execution latency.
+- Failed and partial-order frequency.
+
+Use actual observed completed trades.
+
+Separate PAPER and LIVE statistics.
+
+Do not present simulated fills as verified broker executions.
+
+---
+
+# 23. Safety controls
+
+Implement a Disable New Entries control.
+
+Disabling new entries must not disable:
+
+- Active basket monitoring.
+- Profit booking.
+- Loss exits.
+- Mandatory time exits.
+- Manual basket closure.
+- Reconciliation.
+- Recovery workflows.
+
+All entry vetoes must be independent of risk-reducing exit permission.
+
+Do not implement automatic entry in this release.
+
+Do not implement automatic re-entry.
+
+Do not implement automatic rolling.
+
+Do not convert failed intraday exits into intentional positional trades.
+
+Before the mandatory exit cutoff, prepare and validate the exit path.
+
+At the cutoff, initiate mandatory closure.
+
+If actual execution remains incomplete, continue recovery and send alerts.
+
+Never guarantee a flat position merely because the clock reached 14:40.
+
+---
+
+# 24. Logging and alerting
+
+Use existing notification infrastructure.
+
+Generate structured events for:
+
+- BASKET_CREATED
+- ENTRY_VALIDATED
+- HEDGE_ORDER_SUBMITTED
+- HEDGE_FILLED
+- SHORT_ORDER_SUBMITTED
+- SHORT_FILLED
+- BASKET_OPENED
+- ENTRY_RECOVERY_STARTED
+- TARGET_TRIGGERED
+- STOP_TRIGGERED
+- TIME_EXIT_TRIGGERED
+- MANUAL_EXIT_REQUESTED
+- SHORT_EXIT_SUBMITTED
+- SHORT_EXIT_FILLED
+- HEDGE_EXIT_SUBMITTED
+- HEDGE_EXIT_FILLED
+- EXIT_RECONCILIATION_COMPLETE
+- BASKET_CLOSED
+- BROKER_AUTH_FAILURE
+- QUOTE_STALE
+- SCHEDULER_FAILURE
+- MANUAL_INTERVENTION_REQUIRED
+
+Deduplicate notifications.
+
+For a profit-triggered exit notification, distinguish estimated trigger P&L from actual realized profit.
+
+Include basket ID, account, exposure and current state in actionable failure alerts.
+
+Never include broker credentials or authentication tokens in logs.
+
+---
+
+# 25. PAPER mode implementation
+
+PAPER mode must use the same basket state machine and risk monitor as LIVE.
+
+Use a broker adapter interface.
+
+Implement a simulated execution adapter supporting:
+
+- Full fills.
+- Partial fills.
+- Order rejection.
+- Delayed fills.
+- Cancellation.
+- API timeout.
+- Duplicate update events.
+- Repricing.
+- Market depth and slippage assumptions.
+
+Do not simulate every order as immediately filled at LTP.
+
+Make simulated fill assumptions explicit.
+
+No PAPER operation may call real broker order-placement endpoints.
+
+LIVE mode must require explicit authorization and successful safety validation.
+
+---
+
+# 26. Automated testing
+
+Implement tests using the existing test framework and mocked broker integration.
+
+Critical entry tests:
+
+1. Successful four-leg entry.
+2. Successful PE spread entry.
+3. Successful CE spread entry.
+4. First hedge rejected.
+5. Second hedge rejected.
+6. Partial hedge fill.
+7. Short order rejected after hedges fill.
+8. Partial short fill.
+9. API timeout after broker accepts order.
+10. Duplicate Place Basket requests.
+11. Entry window expires during execution.
+12. Insufficient margin.
+13. Stale quotes.
+14. Invalid expiry.
+15. Invalid hedge distance.
+16. Lot-size mismatch.
+
+Critical exit tests:
+
+17. Combined net P&L reaches exactly +1200.
+18. Combined net P&L exceeds +1200.
+19. Combined net P&L reaches exactly -2450.
+20. Combined net P&L exceeds approved loss threshold.
+21. Mandatory exit time reaches 14:40.
+22. Manual Close Basket.
+23. Target triggered but P&L subsequently falls.
+24. Stop triggered but P&L subsequently recovers.
+25. One short-closing order rejected.
+26. One short-closing order partially filled.
+27. Hedge closure rejected after shorts are closed.
+28. Broker API unavailable during exit.
+29. Manual exit and scheduler exit arrive simultaneously.
+30. Duplicate scheduler runs.
+31. Late entry fill during cancellation and exit.
+32. Closing order timeout after acceptance.
+33. Exit quotes unavailable at mandatory cutoff.
+34. Actual realized loss exceeds configured stop due to slippage.
+
+Recovery and isolation tests:
+
+35. Application restart during hedge entry.
+36. Application restart during short entry.
+37. Application restart during exit.
+38. Persisted exit latch survives restart.
+39. Broker position mismatch.
+40. Unrelated positions exist in same account.
+41. Identical instrument shared with another strategy.
+42. External manual trade affects basket quantity.
+43. NIFTY 2.0 functionality remains operational.
+44. OpenAI API unavailable.
+45. Browser closed during monitoring.
+46. Broker token expires while basket is open.
+47. PER_SETUP scaling with 6 lots.
+48. Explicit PER_LOT scaling with 6 lots.
+49. Positional basket unaffected by intraday cutoff.
+50. PAPER mode cannot submit LIVE broker orders.
+
+Use controlled test clocks rather than waiting for actual market times.
+
+Run automated tests before enabling the new page for LIVE execution.
+
+---
+
+# 27. Implementation priority
+
+Implement in the following order.
+
+Phase 1 — Foundation
+
+- New NIFTY 3.0 tab and route.
+- Configuration.
+- Instrument selection.
+- Strike generation.
+- Basket preview.
+- Persistent basket model.
+- PAPER broker adapter.
+
+Phase 2 — Execution engine
+
+- Hedge-first entry.
+- Actual fill tracking.
+- Short-first exit.
+- Partial-fill handling.
+- Idempotency.
+- Account and basket isolation.
+
+Phase 3 — Automated risk engine
+
+- Combined P&L.
+- Per-minute scheduler.
+- Profit target.
+- Loss trigger.
+- Mandatory time exit.
+- Latched exits.
+- Restart recovery.
+
+Phase 4 — Dashboard and observability
+
+- Active basket monitoring.
+- Execution progress.
+- History.
+- Scheduler status.
+- Alerts.
+- Trade statistics.
+
+Phase 5 — Verification
+
+- Automated tests.
+- Failure injection.
+- PAPER-mode lifecycle tests.
+- Existing NIFTY 2.0 regression tests.
+- Deployment documentation.
+
+Do not prioritize charts or AI enhancements ahead of execution reliability.
+
+---
+
+# 28. Final acceptance criteria
+
+NIFTY 3.0 is complete when:
+
+1. The new tab is accessible independently of NIFTY 2.0.
+
+2. I can select actual listed expiry, OTM distance, hedge width and lots.
+
+3. One Place Basket action initiates the entire protected execution workflow.
+
+4. No SELL leg is submitted without verified available protective hedge coverage.
+
+5. The application automatically monitors combined basket net P&L every minute.
+
+6. A profit target triggers closure of all attributable legs.
+
+7. A loss trigger initiates closure of all attributable legs.
+
+8. All intraday baskets initiate mandatory closure by the configured cutoff.
+
+9. Short exposure is closed before its protective hedge is released.
+
+10. Partial fills and broker failures are safely recovered.
+
+11. Duplicate requests cannot create duplicate positions.
+
+12. Application restart does not lose active basket monitoring or exit state.
+
+13. Manual closure and automatic closure use the same service.
+
+14. The application does not require AI or an open browser to manage risk.
+
+15. Closed status is based on actual reconciled exposure, not submitted orders.
+
+16. PAPER and LIVE modes remain strictly separated.
+
+17. Existing NIFTY 2.0 functionality continues working.
+
+18. Automated tests pass and unresolved limitations are documented.
+
+---
+
+# 29. Final delivery from Codex
+
+After making the changes, provide:
+
+- Implementation summary.
+- Repository files modified.
+- New files created.
+- Database migrations.
+- New API endpoints.
+- Execution state machine details.
+- Scheduler integration details.
+- Actual test results.
+- Existing functionality regression results.
+- Known limitations.
+- Deployment and rollback steps.
+- PAPER-mode verification instructions.
+- LIVE-mode readiness checklist.
+
+If a mandatory broker integration or risk configuration is missing, implement the available functionality and report the blocker.
+
+Do not claim successful LIVE execution without evidence.
+
+Do not place real orders during development or testing.
+
+Begin implementation by inspecting the existing codebase. Continue through the implementation phases, prioritizing the execution engine and reliable risk-triggered basket closure.

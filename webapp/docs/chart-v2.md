@@ -8,7 +8,7 @@ For profiles with an explicit saved tab list, enable Chart in Kite Setup →
 Profile Tab Configuration. Existing tab choices are not overwritten.
 
 Two categories are seeded once per profile: NSE Index 3 and Indian Stocks 42.
-Previously saved foreign markets are hidden without deleting their records. CAPLIPOINT / 30 minutes is the initial selection. Favourites,
+Previously saved foreign markets are hidden without deleting their records. NIFTY / 30 minutes is the initial selection. Opening the Chart page selects NIFTY for existing profiles too when it is present; in-page selections remain available. Favourites,
 recent instruments, category selections, timeframe, EMA visibility and ordering
 persist. Removal is a watchlist soft-delete, not deletion of trading records.
 
