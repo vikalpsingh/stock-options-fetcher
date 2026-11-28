@@ -33,8 +33,8 @@ def test_missing_bid_and_depth_cannot_win(market):
 
 def test_combined_uses_shared_max_width_payoff(market):
     selection,ctx,cfg=market
-    selection.update(include_ce=True,short_ce='NIFTY23400CE',hedge_ce='NIFTY23700CE')
-    for strike,price in ((23400,60),(23700,20)):
+    selection.update(include_ce=True,short_ce='NIFTY24300CE',hedge_ce='NIFTY24600CE')
+    for strike,price in ((24300,60),(24600,20)):
         row=dict(ctx['instruments'][0],tradingsymbol=f'NIFTY{strike}CE',strike=strike,instrument_type='CE',instrument_token=strike)
         ctx['instruments'].append(row)
         q=deepcopy(ctx['quotes']['NFO:NIFTY22300PE' if price==60 else 'NFO:NIFTY22000PE'])

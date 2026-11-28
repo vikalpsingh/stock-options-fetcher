@@ -59,7 +59,10 @@ def load_market_context(kite, account, db_path, selection, config, now, instrume
         for pair in pairs:
             symbols.update(row['tradingsymbol'] for row in pair)
     from .optimizer import candidate_quote_keys
-    symbols.update(key.removeprefix("NFO:") for key in candidate_quote_keys(selection, instruments, config['default_hedge_width_points']))
+    # Fetch spot first so quote acquisition and optimizer use the same OTM universe.
+    anchor_quote = kite.quote(["NSE:NIFTY 50"]).get("NSE:NIFTY 50") or {}
+    symbols.update(key.removeprefix("NFO:") for key in candidate_quote_keys(selection, instruments,
+        config['default_hedge_width_points'], spot=anchor_quote.get('last_price'), now=now))
     keys = ["NFO:" + symbol for symbol in symbols if symbol] + ["NSE:NIFTY 50", "NSE:INDIA VIX"]
     quotes = kite.quote(keys)
     spot_quote = quotes.get("NSE:NIFTY 50") or {}

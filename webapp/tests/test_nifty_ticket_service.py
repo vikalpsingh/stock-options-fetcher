@@ -25,7 +25,7 @@ def market():
               for row, price in zip(instruments, (20, 60))}
     context = dict(now=now, instruments=instruments, quotes=quotes, positions=[], allocations=[],
                    orders=[], monthly=dict(risk_state='GREEN', hard_locked=False), margin=50000,
-                   funds=100000, spot=23000, market_open=True, live_ack_enabled=False)
+                   funds=100000, spot=23300, market_open=True, live_ack_enabled=False)
     # Explicit mocked directional evidence keeps baseline execution tests independent of Kite history.
     context['dtv'] = dict(ce_status='ALLOW', pe_status='ALLOW', calculated_at=now.isoformat(),
                           valid_until=(now+timedelta(minutes=2)).isoformat(), reasons={'CE':'Fixture', 'PE':'Fixture'})

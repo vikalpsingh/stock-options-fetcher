@@ -13,26 +13,44 @@ def generate_nifty_short_strike_candidates(base_strike, option_type, step=100):
             zip(("CLOSER_2","CLOSER_1","BASE","FARTHER_1","FARTHER_2"),(-2,-1,0,1,2))]
 
 
-def candidate_contracts(selection, instruments, width=300):
+def candidate_contracts(selection, instruments, width=300, *, spot=None, now=None):
+    from datetime import date
+    # Initial page context loads before page_data chooses an expiry. Do not
+    # guess contracts or fail the entire market dashboard during that pass.
+    try:
+        expiry = date.fromisoformat(str(selection.get('expiry') or ''))
+    except (ValueError, TypeError):
+        return {'PE': [], 'CE': []}
     result = {}
     for side in ("PE", "CE"):
         master = [r for r in instruments if r.get("name")=="NIFTY" and r.get("instrument_type")==side
                   and str(r.get("expiry"))[:10]==selection.get("expiry") and is_hundred_strike(r)]
         base = next((r for r in master if r["tradingsymbol"]==(selection.get("base_"+side.lower()) or selection.get("short_"+side.lower()))), None)
         result[side] = []
-        if not base:
-            continue
-        for row in generate_nifty_short_strike_candidates(base["strike"],side):
-            short = next((r for r in master if float(r["strike"])==row["strike"]),None)
-            target = row["strike"] + (-width if side=="PE" else width)
-            hedges = [r for r in master if float(r["strike"])<=target] if side=="PE" else [r for r in master if float(r["strike"])>=target]
-            hedge = min(hedges,key=lambda r:abs(float(r["strike"])-target)) if hedges else None
-            result[side].append(dict(row, short=short, hedge=hedge))
+        if spot and now and math.isfinite(float(spot)) and float(spot)>0:
+            dte=(expiry-now.date()).days
+            distance=max(float(spot)*.02,1000 if dte>=21 else 0)
+            target=float(spot)+(-distance if side=='PE' else distance)
+            eligible=[r for r in master if (float(r['strike'])<=target if side=='PE' else float(r['strike'])>=target)]
+            shorts=sorted(eligible,key=lambda r:abs(float(r['strike'])-target))[:9]
+        else:
+            shorts=[r for r in master if base and float(r['strike']) in
+                    {x['strike'] for x in generate_nifty_short_strike_candidates(base['strike'],side)}]
+        for short in shorts:
+            strike=float(short['strike'])
+            target=strike+(-width if side=='PE' else width)
+            hedges=[r for r in master if (float(r['strike'])<=target if side=='PE' else float(r['strike'])>=target)]
+            # Bounded width alternatives avoid an unlimited distant-hedge search.
+            hedges=sorted((r for r in hedges if abs(float(r['strike'])-strike)<=width+200),
+                          key=lambda r:abs(float(r['strike'])-target))[:3]
+            for index,hedge in enumerate(hedges or [None]):
+                label='BASE' if base and short['tradingsymbol']==base['tradingsymbol'] and index==0 else 'OTM '+str(int(strike))+' / '+str(index+1)
+                result[side].append(dict(label=label,strike=strike,short=short,hedge=hedge))
     return result
 
 
-def candidate_quote_keys(selection, instruments, width):
-    return sorted({"NFO:"+r[leg]["tradingsymbol"] for rows in candidate_contracts(selection,instruments,width).values()
+def candidate_quote_keys(selection, instruments, width, *, spot=None, now=None):
+    return sorted({"NFO:"+r[leg]["tradingsymbol"] for rows in candidate_contracts(selection,instruments,width,spot=spot,now=now).values()
                    for r in rows for leg in ("short","hedge") if r[leg]})
 
 
@@ -43,7 +61,7 @@ def rank_nifty_spread_candidates(candidates, market_state=None, config=None):
 
 
 def optimize_spreads(selection, context, config):
-    tables = candidate_contracts(selection,context["instruments"],config["default_hedge_width_points"])
+    tables = candidate_contracts(selection,context["instruments"],config["default_hedge_width_points"],spot=context.get("spot"),now=context["now"])
     spot = float(context.get("spot") or 0)
     for side, rows in tables.items():
         for row in rows:
@@ -95,8 +113,8 @@ def optimize_spreads(selection, context, config):
     chosen = {side:(rows[0] if rows else None) for side,rows in ranked.items()}
     combinations = []
     if selection.get("include_pe") and selection.get("include_ce"):
-        for pe in ranked["PE"]:
-            for ce in ranked["CE"]:
+        for pe in ranked["PE"][:5]:
+            for ce in ranked["CE"][:5]:
                 if pe["strike"]>=ce["strike"]:
                     continue
                 proposed = dict(selection)
@@ -122,6 +140,8 @@ def maximum_credit_preview(rows):
         if not ticket or not row.get('short') or not row.get('hedge'):
             continue
         if row.get('otm') is None or row['otm'] <= 0:
+            continue
+        if any(c['name']=='Minimum long-dated OTM distance' and c['status']=='BLOCK' for c in ticket.get('checks', [])):
             continue
         legs = ticket.get('legs') or []
         if len(legs) != 2 or not all(leg.get('bid') and leg.get('ask') and

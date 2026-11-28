@@ -96,6 +96,11 @@ def build_ticket(selection, context, config, *, for_execution=True):
     from .directional_trend import entry_checks
     directional_checks = entry_checks(selection, context, config)
     checks.extend(directional_checks)
+    if selection.get('direct_trade'):
+        from .direct_trade import allowed
+        direct_side = selection['direct_trade']
+        check('TRADE directional permission', selected_sides == [direct_side] and allowed(context, direct_side),
+              'TRADE requires fresh ALLOW for the selected side; a manual advice override cannot bypass this gate.')
     check("Protected structure", bool(selected_sides), "Select PE, CE, or both for a protected iron condor.")
     try:
         lots = int(selection.get("lots", 2))
@@ -121,6 +126,11 @@ def build_ticket(selection, context, config, *, for_execution=True):
                 continue
             check(f"{action} {side} strike grid", is_hundred_strike(instrument),
                   "Choose a listed 100-point strike and create a fresh review.")
+            if action == "SELL" and dte >= 21:
+                spot = number(context.get("spot"))
+                distance = ((spot-float(instrument["strike"])) if side=="PE" else (float(instrument["strike"])-spot)) if spot else None
+                check("Minimum long-dated OTM distance", distance is not None and distance >= 1000,
+                      "For expiries 21+ calendar days away, select a short at least 1,000 points OTM; hedge remains further OTM.")
             lot = int(instrument.get("lot_size") or 0)
             qty = lot * lots
             quote = quote_values(context["quotes"].get("NFO:" + symbol) or {})

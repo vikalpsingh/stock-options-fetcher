@@ -1,0 +1,7 @@
+symbol,exchange,transaction_type,lots,price_markup_percent,product,order_type,price,validity,tag
+BAJFINANCE26DEC1100CE,NFO,SELL,1,0,NRML,LIMIT,0,DAY,monthly_income
+TITAN26DEC4200CE,NFO,SELL,1,0,NRML,LIMIT,0,DAY,monthly_income
+HAVELLS26DEC1900CE,NFO,SELL,1,0,NRML,LIMIT,0,DAY,monthly_income
+UNITDSPR26DEC1700CE,NFO,SELL,1,0,NRML,LIMIT,0,DAY,monthly_income
+PFC26DEC550CE,NFO,SELL,1,0,NRML,LIMIT,0,DAY,monthly_income
+TATACONSUM26DEC950PE,NFO,SELL,1,0,NRML,LIMIT,0,DAY,monthly_income

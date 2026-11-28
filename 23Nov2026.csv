@@ -1,0 +1,2 @@
+symbol,exchange,transaction_type,lots,price_markup_percent,product,order_type,price,validity,tag
+PFC26DEC355CE,NFO,SELL,1,0,NRML,LIMIT,3.05,DAY,covered_call_pfc_dec355

@@ -292,9 +292,9 @@ def spread_comparison(side, rows, selection, context):
     return result+'</tbody></table></div>'+f'<button type="button" data-pair-toggle="pair-table-{e(side)}" aria-controls="pair-table-{e(side)}" aria-expanded="false">Show more · all {e(side)} options</button>'
 
 
-def desk_header(account, tabs):
+def desk_header(account, tabs, active_tab="nifty-2"):
     routes = {'place':'/', 'order-management':'/orders', 'nifty-income':'/nifty-income/legacy'}
-    links = ''.join(f'<a class="desk-tab {"active" if key=="nifty-2" else ""}" data-tab="{e(key)}" href="{e(routes.get(key,"/"+key))}"'+(' aria-current="page"' if key=='nifty-2' else '')+f'>{e(label)}</a>' for key,label in tabs)
+    links = ''.join(f'<a class="desk-tab {"active" if key==active_tab else ""}" data-tab="{e(key)}" href="{e(routes.get(key,"/"+key))}"'+(' aria-current="page"' if key==active_tab else '')+f'>{e(label)}</a>' for key,label in tabs)
     return ('<header class="desk-header"><div class="desk-header-inner"><div class="desk-brand"><div class="desk-mark">विकल्प</div><div><h1>Income Desk</h1><p>Wheel income, positions, ETF actions, and calm execution.</p><div class="desk-profile">Kite profile: <strong>'+e(account)+'</strong></div></div></div><div class="desk-blessing">ॐ | Jai Sri Ram | Jai Laxmi Mata</div><p class="desk-quote">&quot;Trade money for time, not time for money. You’re going to run out of time first.&quot; <strong>— Naval</strong></p></div></header><main><nav class="desk-tabs" aria-label="Income Desk tabs">'+links+'</nav>')
 
 
@@ -304,6 +304,11 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
     body = ''
     if data:
         selection, ticket, context = data['selection'], data['ticket'], data['context']
+        if data.get('intraday'):
+            from .intraday_ui import render as render_intraday
+            from .market_session import get_nse_market_session
+            body += render_intraday(data['intraday'], context['now'],
+                get_nse_market_session(context['now']), data['config']['maximum_lots_per_new_trade'])
         body += '<form method="post" action="/nifty-2/preview" class="actions" aria-label="Refresh NIFTY market data">'
         refresh_fields = {key: value for key, value in selection.items() if key not in {'include_pe','include_ce','auto_best'}}
         refresh_fields.update(structure='BOTH' if selection.get('include_pe') and selection.get('include_ce') else 'CE' if selection.get('include_ce') else 'PE', auto_best='no', refresh_market='yes')
@@ -311,13 +316,13 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
             body += f'<input type="hidden" name="{e(key)}" value="{e(value)}">'
         body += '<button type="submit">Refresh market data</button><small>Reload quotes, positions and trend history. Selected contracts are preserved; no orders are submitted.</small></form>'
 
-        body += '<form method="post" action="/nifty-2/loss-cap" class="fields"><label>Portfolio loss cap (₹)<input type="number" name="loss_cap" min="1" step="1" required value="'+e(data['config']['max_total_nifty_defined_loss_inr'])+'"></label><button type="submit">Save loss cap</button><small>Shared NIFTY setting · default ₹1,00,000. Saving requires fresh entry reviews. Monthly-loss and hedge checks remain active.</small></form>'
+        loss_cap_form = '<form method="post" action="/nifty-2/loss-cap" class="loss-cap-compact"><label>Portfolio loss cap (₹)<input type="number" name="loss_cap" min="1" step="1" required value="'+e(data['config']['max_total_nifty_defined_loss_inr'])+'"></label><button type="submit">Save loss cap</button><small>Shared NIFTY setting · default ₹1,00,000. Saving requires fresh entry reviews. Monthly-loss and hedge checks remain active.</small></form>'
         risk, analytics = data['risk'], data['analytics']
         from .readiness import monthly_view, entry_readiness
         monthly_display = monthly_view(context.get('monthly'))
         def card(label, value):
             return f'<div class="metric"><small>{e(label)}</small><strong>{e(value)}</strong></div>'
-        body += '<section id="market-risk"><h2>Market &amp; risk</h2><div class="metrics">'
+        body += '<section id="market-risk"><div class="market-risk-header"><h2>Market &amp; risk</h2>'+loss_cap_form+'</div><style>.market-risk-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.loss-cap-compact{display:flex;align-items:end;gap:8px;flex-wrap:wrap}.loss-cap-compact label{font-size:12px}.loss-cap-compact input{width:140px;padding:7px}.loss-cap-compact button{padding:9px 12px}.loss-cap-compact small{display:none}#market-risk{padding:12px 16px}#market-risk h2{margin:0 0 10px}#market-risk .metrics{grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:7px}#market-risk .metric{padding:9px;min-height:0}#market-risk .metric strong{font-size:17px;overflow-wrap:anywhere}#market-risk .metrics>details{font-size:12px}@media(max-width:600px){.loss-cap-compact{width:100%}#market-risk .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}</style><div class="metrics">'
         for label, value in [('NIFTY spot', context.get('spot')), ('India VIX', context.get('vix')),
                              ('Portfolio max loss', money(risk['current_defined_max_loss'])),
                              ('Available new-trade risk capacity', money(risk['risk_remaining'])),
@@ -346,6 +351,8 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
         body += '</div><div class="nifty-sentiment-grid"><div class="mmi-focus" id="nifty-mmi-panel" data-mood="unknown" aria-label="Market Mood Index decision context"><div class="mmi-heading"><div><span class="mmi-eyebrow">MARKET SENTIMENT</span><h3>Market Mood Index</h3></div><span id="nifty-mmi-zone">Checking sentiment</span></div><div class="mmi-content"><div class="mmi-reading"><strong id="nifty-mmi-value" aria-live="polite">Loading…</strong><span> / 100</span></div><div class="mmi-decision"><small>Current strategy signal</small><strong id="nifty-mmi-signal" aria-live="polite">Checking…</strong><span>Sentiment context · confirm with price action and risk checks</span></div><div class="mmi-scale-wrap"><div class="mmi-scale" role="meter" aria-label="Market Mood Index from fear to greed" aria-valuemin="0" aria-valuemax="100" id="nifty-mmi-meter"><span id="nifty-mmi-marker" hidden></span></div><div class="mmi-scale-labels"><span>0 · Fear</span><span>50</span><span>Greed · 100</span></div></div></div>'
         body += '</div>' + render_directional_panel(context.get('dtv'), data['config']) + '</div><div class="nifty-discipline">' + render_discipline_cards() + '</div>'
         body += f'<p class="snapshot-meta">Data refreshed {e(__import__('app_time').to_ist(context["now"]).strftime('%d %b %Y %H:%M:%S IST'))}. Mode: <b>{e(selection["mode"])}</b>.</p></section>'
+        from .ai_ui import render as render_ai_advisor
+        body += render_ai_advisor(selection)
         body += active_positions_section(data)
         body += '<section><h2>New protected trade</h2><p>Choose contracts, refresh the preview, then save a review. Changing a ticket requires a new review.</p><form method="post" action="/nifty-2/preview"><div class="fields">'
         def select(name, label, choices, value):
@@ -368,6 +375,7 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
                 body += '<p class="block">'+side+(': Maximum quoted net-credit fallback selected for preview. Review all blocking checks before execution.' if (data.get('optimizer') or {}).get('fallback',{}).get(side) else ': NO_ELIGIBLE_SPREAD')+'</p>'
         body += '<p>Last recalculated '+e(__import__('app_time').to_ist(context['now']).strftime('%H:%M:%S IST'))+'</p>'
         body += skip_strategy_control(selection)
+        body += '<p class="ticket-mindset">Market can go in any direction. Do not be overconfident or act out of fear.</p>'
         for kind in ('PE','CE'):
             body += f'<div class="spread-row"><h4>{kind} SELL + protective BUY</h4>'
             contracts = [row for row in data['instruments'] if row['instrument_type']==kind and str(row['expiry'])[:10]==selection['expiry']]
@@ -383,7 +391,8 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
                 border = contract_border_class(action, quote)
                 body += f'<div class="contract-card {border}">' + select(prefix+kind.lower(), label+' '+kind, choices, symbol)
                 body += contract_quote(quote) + '</div>'
-            body += f'<div class="actions" style="grid-column:1/-1"><button type="submit" formaction="/nifty-2/review" name="quick_pair" value="{kind}">Review {kind} pair at CMP</button><small>Both selected legs · selected lots · LIMIT at reviewed LTP. Review risk, wait 10 seconds, then confirm.</small></div>'
+            from .direct_trade import button as direct_trade_button
+            body += f'<div class="actions" style="grid-column:1/-1"><button type="submit" formaction="/nifty-2/review" name="quick_pair" value="{kind}">Review {kind} pair at CMP</button>{direct_trade_button(context, kind)}<small>Both selected legs · selected lots · LIMIT at reviewed LTP. Review risk, wait 10 seconds, then confirm.</small></div>'
             for candidate in (data.get('liquid_alternatives') or {}).get(kind, []):
                 body += f'<button type="button" data-liquid-side="{kind.lower()}" data-short="{e(candidate["short"])}" data-hedge="{e(candidate["hedge"])}">Review liquid pair: {e(candidate["short"])} + {e(candidate["hedge"])}</button>'
             body += '</div>'
@@ -575,7 +584,7 @@ const footerGo=document.getElementById('ticket-go'), footerReview=document.getEl
 ticketDialog.addEventListener('change',event=>{
  if(event.target.name!=='skip_strategy_validation')return;
  const article=event.target.closest('article');if(!article)return;
- article.dataset.reviewChanged='yes';footerGo.disabled=true;footerReview.disabled=true;
+ article.dataset.reviewChanged='yes';footerGo.disabled=true;footerReview.disabled=false;
  footerReview.textContent='Submit pair for a new review';
 });
 ticketDialog.addEventListener('click',event=>{
@@ -585,7 +594,7 @@ ticketDialog.addEventListener('click',event=>{
 
 document.getElementById('ticket-cancel').onclick=()=>ticketDialog.close();
 document.getElementById('ticket-refresh').onclick=()=>document.querySelector('#ticket-content .refresh-ticket')?.click();
-footerReview.onclick=()=>{clearInterval(reviewTimer);let left=10;footerGo.disabled=true;footerReview.disabled=true;footerReview.textContent='Review '+left+'s';reviewTimer=setInterval(()=>{left--;footerReview.textContent='Review '+left+'s';if(left<=0){left=0;const waiting=Boolean(document.querySelector('#ticket-content [data-countdown]')?.disabled ?? true);footerReview.textContent=waiting?'Waiting for review timer':'Review complete';if(!waiting){clearInterval(reviewTimer);footerGo.disabled=false;}}},1000);};
+footerReview.onclick=()=>{const changed=document.querySelector('#ticket-content article[data-review-changed="yes"]');if(changed){const side=changed.dataset.quickPair;const buttons=[...changed.querySelectorAll('button[name="quick_pair"]')];const submit=buttons.find(b=>b.value===side);if(submit){submit.form.requestSubmit(submit);}else{footerReview.textContent='Choose Review PE or CE pair above';}return;}clearInterval(reviewTimer);let left=10;footerGo.disabled=true;footerReview.disabled=true;footerReview.textContent='Review '+left+'s';reviewTimer=setInterval(()=>{left--;footerReview.textContent='Review '+left+'s';if(left<=0){left=0;const waiting=Boolean(document.querySelector('#ticket-content [data-countdown]')?.disabled ?? true);footerReview.textContent=waiting?'Waiting for review timer':'Review complete';if(!waiting){clearInterval(reviewTimer);footerGo.disabled=false;}}},1000);};
 footerGo.onclick=()=>{if(window.confirm('Confirm this reviewed pair order in the displayed PAPER/LIVE mode? BUY hedge is submitted first; SELL requires confirmed hedge fills.'))document.querySelector('#ticket-content [data-countdown]')?.click();};
 function openTicket(id){
   const article=document.getElementById('execution-'+id);

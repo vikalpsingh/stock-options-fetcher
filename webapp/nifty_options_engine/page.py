@@ -14,11 +14,14 @@ from trade_environment import require_test_safe_execution
 
 def selection_from_form(form):
     get = lambda key, default='': str((form.get(key) or [default])[0])
-    quick_pair = get('quick_pair')
+    direct_trade = get('direct_trade')
+    if direct_trade and direct_trade not in {'PE','CE'}:
+        raise ValueError('TRADE pair must be PE or CE.')
+    quick_pair = direct_trade or get('quick_pair')
     if quick_pair and quick_pair not in {'PE','CE'}:
         raise ValueError('Quick pair must be PE or CE.')
     structure = quick_pair or get('structure', 'PE')
-    return dict(skip_strategy_validation=get('skip_strategy_validation') == 'yes', quick_pair=quick_pair, include_pe=structure in {'PE', 'BOTH'},
+    return dict(ai_decision_id=get("ai_decision_id"), direct_trade=direct_trade, skip_strategy_validation=not direct_trade and get('skip_strategy_validation') == 'yes', quick_pair=quick_pair, include_pe=structure in {'PE', 'BOTH'},
                 include_ce=structure in {'CE', 'BOTH'}, lots=get('lots', '2'),
                 expiry=get('expiry'), short_pe=get('short_pe'), hedge_pe=get('hedge_pe'),
                 short_ce=get('short_ce'), hedge_ce=get('hedge_ce'), mode=get('mode', 'PAPER'),
@@ -30,6 +33,17 @@ def execute_action(path, form, account, db_path, config, context_loader, broker_
     get = lambda key, default='': str((form.get(key) or [default])[0])
     if path == '/nifty-2/review':
         selection = selection_from_form(form)
+        if selection.get('ai_decision_id'):
+            from .ai_advisor import AdvisorStore, public_result
+            import json
+            row = AdvisorStore(db_path).get(account, selection['ai_decision_id'])
+            decision = public_result(row, datetime.now(timezone.utc))['decision']
+            if not decision['execution_permitted']:
+                raise PermissionError('AI recommendation expired or blocked; analyze again.')
+            expected = json.loads(row['selections'])[decision['selected_candidate_id']]
+            if any(str(selection.get(key)) != str(expected.get(key)) for key in
+                   ('mode','lots','expiry','short_pe','hedge_pe','short_ce','hedge_ce','include_pe','include_ce')):
+                raise PermissionError('AI candidate changed; analyze the selected pair again.')
         context = context_loader(selection)
         invalidate_changed_lot_reviews(db_path, account, selection)
         ticket = build_ticket(selection, context, config, for_execution=False)
@@ -38,6 +52,8 @@ def execute_action(path, form, account, db_path, config, context_loader, broker_
         return persist_review(db_path, account, ticket), ticket
     repo = ProtectedExecutionRepository(db_path)
     record = repo.get(account, get('execution_id'))
+    if record.get('intraday_manual') and path in {'/nifty-2/start','/nifty-2/confirm-sell'}:
+        raise PermissionError('Use the Intraday Basket Manager to confirm or resume this registered basket.')
     if record.get('kind') != 'BASKET':
         raise PermissionError('This execution does not belong to NIFTY 2.0.')
     require_test_safe_execution(record['mode'], test_mode)
@@ -64,6 +80,11 @@ def execute_action(path, form, account, db_path, config, context_loader, broker_
         return approve_entry(current, context, config)
 
     if path == '/nifty-2/start':
+        if record['preview']['selection'].get('ai_decision_id'):
+            from .ai_advisor import AdvisorStore, public_result
+            suggestion = public_result(AdvisorStore(db_path).get(account, record['preview']['selection']['ai_decision_id']), datetime.now(timezone.utc))
+            if not suggestion['decision']['execution_permitted']:
+                raise PermissionError('AI recommendation expired. Analyze again before entry.')
         age = (datetime.now(timezone.utc) - datetime.fromisoformat(record['reviewed_at'])).total_seconds()
         if age > 120:
             raise PermissionError('Review expired after 2 minutes. Refresh details and restart the review.')
@@ -108,7 +129,7 @@ def invalidate_changed_lot_reviews(db_path, account, selection):
 def page_data(account, db_path, config, context_loader, form=None):
     form = form or {}
     selection = selection_from_form(form)
-    invalidate_changed_lot_reviews(db_path, account, selection)
+    # Viewing the page must not invalidate persisted, explicitly submitted reviews.
     context = context_loader(selection)
     master = [row for row in context['instruments'] if row.get('name') == 'NIFTY'
               and row.get('instrument_type') in {'PE', 'CE'}
@@ -129,7 +150,8 @@ def page_data(account, db_path, config, context_loader, form=None):
             if existing:
                 target = float(existing['strike'])
             elif prefix == 'short_':
-                target = spot * (.98 if kind=='PE' else 1.02)
+                distance = max(spot*.02, 1000 if (datetime.fromisoformat(selection['expiry']).date()-context['now'].date()).days >= 21 else 0)
+                target = spot + distance * (-1 if kind=='PE' else 1)
             else:
                 short = next((row for row in master if row['tradingsymbol']==selection['short_'+kind.lower()]), None)
                 if not short:
@@ -161,7 +183,6 @@ def page_data(account, db_path, config, context_loader, form=None):
             selection['short_'+side.lower()] = row['short']['tradingsymbol'] if row else ''
             selection['hedge_'+side.lower()] = row['hedge']['tradingsymbol'] if row else ''
         context = context_loader(selection)
-    invalidate_changed_lot_reviews(db_path, account, selection)
     ledger = NiftyStrategyRepository(db_path)
     ledger.ensure_schema()
     month = str((form.get('month') or [context['now'].strftime('%Y-%m')])[0])

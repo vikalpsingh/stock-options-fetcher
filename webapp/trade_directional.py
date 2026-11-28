@@ -38,7 +38,12 @@ def load_trade_trends(kite, account, symbol, now, *, cache, nse, nfo, config):
                     candles=completed_candles(historical(kite,token,now-timedelta(days=600),now,'day'),now,'day')
                     return candles,daily_indicators(candles,cfg)
                 candles,history=cache(prefix+key+':daily:'+str(day),daily_data,cfg['daily_cache_seconds'])
-                daily=history[-1]
+                daily=dict(history[-1])
+                from smart_reversal import snapshot as reversal_snapshot
+                daily['smart_reversal']=reversal_snapshot(candles,now,'Kite underlying daily OHLC')
+                for option_side in ('CE','PE'):
+                    if daily.get(option_side.lower()+'_status')=='BLOCK':
+                        daily['smart_reversal'][option_side.lower()]='BLOCK — DTV'
                 if (now.date()-candles[-1]['date'].date()).days>cfg['max_daily_age_days']:
                     raise DirectionalDataError('Completed daily history is stale.')
                 intraday=dict(continuation='Outside session; completed daily history',gap_pct=None,vwap=None)
@@ -142,4 +147,5 @@ def render_trend_panel(context):
     script=DTV_SCRIPT.replace("MMI: ", "Context: ").replace("' · NIFTY '","' · Close '").replace("'nifty2-dtv-","'trade-dtv-")
     shared=(DTV_STYLE+panel+script).replace('dtv-', 'trade-dtv-').replace('>NIFTY Trend<','>Price Trend<')
     content='<details class="trade-dtv-detail"><summary><strong>Trend Strength &amp; Directional Risk — '+escape(symbol)+'</strong></summary><p>'+escape(summary)+'</p><div class="trade-dtv-grid">'+shared+'</div></details>'
-    return content+'<style>.trade-dtv-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.trade-dtv-grid .trade-dtv-panel{grid-column:1;grid-row:1}.trade-dtv-grid .trade-dtv-charts{grid-column:2;grid-row:1}@media(max-width:900px){.trade-dtv-grid{grid-template-columns:1fr}.trade-dtv-grid .trade-dtv-charts{grid-column:1;grid-row:2}}</style>'
+    from smart_reversal_charts import render as reversal_charts
+    return content+reversal_charts(stock.get('smart_reversal'))+'<style>.trade-dtv-grid{display:grid;grid-template-columns:1fr 1fr;gap:12px}.trade-dtv-grid .trade-dtv-panel{grid-column:1;grid-row:1}.trade-dtv-grid .trade-dtv-charts{grid-column:2;grid-row:1}@media(max-width:900px){.trade-dtv-grid{grid-template-columns:1fr}.trade-dtv-grid .trade-dtv-charts{grid-column:1;grid-row:2}}</style>'

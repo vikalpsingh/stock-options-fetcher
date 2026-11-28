@@ -52,7 +52,7 @@ def test_nifty_handler_passes_aware_ist_clock_without_app_import():
     clocks = [call for call in calls if isinstance(call.func,ast.Attribute)
               and isinstance(call.func.value,ast.Name) and call.func.value.id=='datetime'
               and call.func.attr=='now']
-    assert len(clocks)==5
+    assert len(clocks)>=5  # Additional advisor timestamps must use the same aware clock.
     assert all(len(call.args)==1 and isinstance(call.args[0],ast.Name)
                and call.args[0].id=='INDIA_TIME_ZONE' for call in clocks)
 
@@ -60,8 +60,8 @@ def test_nifty_handler_passes_aware_ist_clock_without_app_import():
 def test_contract_daily_change_and_saved_ticket_details():
     from nifty_options_engine.ui import contract_quote, saved_ticket_details
     quote = contract_quote({'last_price':110,'ohlc':{'close':100},'timestamp':'2026-10-21 10:30'})
-    assert '+10.00 (+10.00%)' in quote and '2026-10-21 10:30' in quote
-    assert 'UNKNOWN' in contract_quote({'last_price':110})
+    assert '+10.00 (+10.00%)' in quote and '21 Oct 2026 10:30:00 IST' in quote
+    assert 'Today N/A' in contract_quote({'last_price':110})
     saved = dict(expiry='2026-11-24',spot=23000,selection={'lots':2},broker_margin=50000,
                  net_max_profit=5000,max_loss=34000,net_credit=5500,legs=[])
     html = saved_ticket_details(saved)

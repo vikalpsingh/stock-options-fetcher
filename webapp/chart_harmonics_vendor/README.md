@@ -1,0 +1,2 @@
+Source: https://github.com/djoffrey/HarmonicPatterns/blob/main/src/harmonic_patterns.py
+Copyright 2021 Joffrey, MIT (LICENSE retained). Adapted ratio definitions only; no external data, TA-Lib, plotting or order dependencies. App uses confirmed high/low pivots and continuous 3% ratio tolerance rather than upstream ZigZag/strict Fibonacci matching. Gartley CD/BC upper bound corrected to 1.618; AB=CD is not required. Bat CD/BC upper bound uses 2.618. No reees scoring/backtest equivalence is claimed.

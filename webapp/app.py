@@ -25,6 +25,7 @@ import json
 import logging
 import math
 import os
+import openai_credentials
 import re
 import secrets
 import sqlite3
@@ -1491,6 +1492,7 @@ PROFILE_TAB_OPTIONS: tuple[tuple[str, str, str], ...] = (
     ("kite-setup", "Kite Setup", "Core"),
     ("positions", "Position", "Core"),
     ("research", "Research", "Core"),
+    ("chart", "Chart", "Tools"),
     ("trade", "TRADE", "Core"),
     ("place", "Trading", "Core"),
     ("order-management", "Modify / Cancel", "Core"),
@@ -1507,6 +1509,7 @@ PROFILE_TAB_OPTIONS: tuple[tuple[str, str, str], ...] = (
     ("income", "INCOME", "Strategy"),
     ("nifty-income", "Nifty Income Legacy", "Strategy"),
     ("nifty-2", "NIFTY", "Strategy"),
+    ("agentic-dhan", "AgenticDhan", "Strategy"),
     ("nifty-grow", "NIFTYGrow", "Strategy"),
     ("commodity", "Commodity", "Strategy"),
     ("analytics", "Analytics", "Tools"),
@@ -1518,6 +1521,7 @@ DEFAULT_PROFILE_VISIBLE_TABS: tuple[str, ...] = (
     "kite-setup",
     "positions",
     "research",
+    "chart",
     "trade",
     "place",
     "order-management",
@@ -8209,9 +8213,10 @@ def set_kite_env(form: dict[str, list[str]]) -> None:
         if env_name == "KITE_API_KEY" and clean_value in BAD_KITE_API_KEYS:
             clean_value = DEFAULT_KITE_ENV["KITE_API_KEY"]
         os.environ[env_name] = clean_value
-    openai_api_key = first(form, "openai_api_key")
-    if openai_api_key:
-        os.environ["OPENAI_API_KEY"] = openai_api_key.strip()
+    from openai_credentials import replacement
+    openai_api_key = replacement(form)
+    if openai_api_key is not None:
+        os.environ["OPENAI_API_KEY"] = openai_api_key
 
 
 def kite_login_url(api_key: str | None = None) -> str:
@@ -13274,7 +13279,10 @@ def fetch_yahoo_moving_averages(symbol: str) -> dict[str, Any]:
             latest_timestamp = datetime.fromtimestamp(int(timestamps[-1]), INDIA_TIME_ZONE).isoformat(timespec="seconds")
         except (TypeError, ValueError, OSError):
             latest_timestamp = ""
+    from smart_reversal import yahoo_snapshot
+    reversal = yahoo_snapshot(result, app_now())
     return {
+        "smart_reversal": reversal,
         "dma_50": round(sum(closes[-50:]) / 50, 2) if len(closes) >= 50 else None,
         "dma_200": round(sum(closes[-200:]) / 200, 2) if len(closes) >= 200 else None,
         "history_count": len(closes),
@@ -17360,6 +17368,7 @@ def call_openai_responses_api(
     model: str,
     system_prompt: str,
     prompt: str,
+    *, schema=None, timeout=60, return_payload=False,
 ) -> tuple[str, str]:
     body = {
         "model": model.strip() or DEFAULT_OPENAI_MODEL,
@@ -17372,6 +17381,10 @@ def call_openai_responses_api(
         ],
         "max_output_tokens": 2500,
     }
+    if schema is not None:
+        body["text"] = {"format": {"type": "json_schema", "name": "nifty_decision", "schema": schema, "strict": True}}
+        body["max_output_tokens"] = 6000
+        body["store"] = False
     request = Request(
         "https://api.openai.com/v1/responses",
         data=json.dumps(body).encode("utf-8"),
@@ -17382,7 +17395,7 @@ def call_openai_responses_api(
         method="POST",
     )
     try:
-        with urlopen(request, timeout=60) as response:
+        with urlopen(request, timeout=timeout) as response:
             payload = json.loads(response.read().decode("utf-8"))
     except HTTPError as exc:
         detail = exc.read().decode("utf-8", errors="ignore")
@@ -17390,6 +17403,8 @@ def call_openai_responses_api(
     except URLError as exc:
         raise RuntimeError(f"OpenAI API network error: {exc}") from exc
 
+    if return_payload:
+        return payload
     output = response_output_text(payload)
     if not output:
         payload_preview = json.dumps(payload, indent=2)[:2000]
@@ -20290,9 +20305,129 @@ def run_intraday_position_close_job(
         INTRADAY_POSITION_CLOSE_SCHEDULER_LOCK.release()
 
 
+def run_agentic_dhan_monitors():
+    from agentic_dhan_repository import AgentRepository
+    from agentic_dhan_scheduler import monitor_account
+    from agentic_dhan_entry_worker import entry_tick
+    from agentic_dhan_trade_adapter import TradeAgentAdapter
+    from agentic_dhan_smart_risk import read_agent_monthly_snapshot
+    from agentic_dhan_entry_context import read_allocations
+    from agentic_dhan_config import policy as agent_policy
+    from trade_protected_execution import ProtectedExecutionRepository
+    from nifty_options_engine.market_session import get_nse_market_session
+    from kite_broker_adapter import KiteBrokerAdapter
+    from kiteconnect import KiteConnect
+    agents = AgentRepository(APP_DB_PATH)
+    now = app_now()
+    session = get_nse_market_session(now)
+    if not session["regular_session_open"]:
+        return
+    profiles = load_kite_profiles()
+    def broker_for(account):
+        profile = profiles[account]
+        client = KiteConnect(api_key=profile["KITE_API_KEY"])
+        client.set_access_token(profile["KITE_ACCESS_TOKEN"])
+        return KiteBrokerAdapter(kite=client, paper_trading=True, account_id=account)
+    def adapter_for(account):
+        broker = broker_for(account)
+        return TradeAgentAdapter(account, broker.kite, PageState,
+            scan_best_trade_candidates, sync_trade_watchlist, load_trade_terminal_state,
+            build_trade_review, approve_protected_short,
+            lambda preview: agent_policy(agents.config(account))["roundtrip_cost_reserve_inr"],
+            smart_risk_context=lambda owner, at: {
+                "config": agents.config(owner),
+                "monthly": read_agent_monthly_snapshot(APP_DB_PATH, owner, at),
+                "allocations": read_allocations(APP_DB_PATH, owner)})
+    for account in agents.monitor_accounts():
+        try:
+            entry_tick(agents, ProtectedExecutionRepository(APP_DB_PATH), account,
+                       adapter_for, broker_for, now, True, clock=app_now)
+        except Exception as exc:
+            logger.warning("AGENTIC_ENTRY_FAILED type=%s", type(exc).__name__)
+        owned = agents.positions(account, "PAPER")
+        opened = [datetime.fromisoformat(p['opened_at']).date() for p in owned if p['state'] != 'CLOSED']
+        if not opened:
+            continue
+        day = min(opened)
+        days = []
+        while day <= now.date():
+            probe = datetime.combine(day, datetime.min.time(), tzinfo=INDIA_TIME_ZONE).replace(hour=14, minute=25)
+            if get_nse_market_session(probe)['regular_session_open']:
+                days.append(day)
+            day += timedelta(days=1)
+        monitor_account(agents, ProtectedExecutionRepository(APP_DB_PATH), account,
+                        broker_for, now, True, days)
+
+
+def run_nifty_intraday_monitors(only_account=None, force=False, routine_enabled=True):
+    """Dry-run intents only: no broker order adapter and no order mutations."""
+    from nifty_options_engine.intraday_monitor import MonitorRepository, monitor_tick, SETTINGS_KEY
+    from nifty_options_engine.market_session import get_nse_market_session
+    from trade_protected_execution import ProtectedExecutionRepository
+    from execution_pair_analytics import pair_pnl
+    from kiteconnect import KiteConnect
+    repo = MonitorRepository(APP_DB_PATH)
+    repo.ensure_schema()
+    settings = load_app_settings()
+    if not routine_enabled:
+        # Global scheduler stop suppresses optional market reads, not cutoff alerts.
+        settings = {**settings, SETTINGS_KEY: {a: {**v, "monitor_enabled": False}
+            for a,v in (settings.get(SETTINGS_KEY) or {}).items()}}
+    now = datetime.now(INDIA_TIME_ZONE)
+    session = get_nse_market_session(now)
+    accounts = set(repo.accounts()) | {a for a,v in (settings.get(SETTINGS_KEY) or {}).items() if v.get("monitor_enabled")}
+    if only_account is not None:
+        accounts = {only_account}
+    profiles = load_kite_profiles()
+    clients = {}
+    def mark_loader(account, setup, at):
+        record = ProtectedExecutionRepository(APP_DB_PATH).get(account, setup["execution_id"])
+        if record.get("strategy_id") != setup["strategy_id"] or record["mode"] != setup["mode"]:
+            raise PermissionError("Intraday execution ownership mismatch")
+        # The next stage will reconcile partial workflows through the coordinator.
+        if record["state"] != "OPEN":
+            raise ValueError("Reconcile entry or exit before marking the setup")
+        if account not in clients:
+            profile = profiles[account]
+            if not profile.get("KITE_API_KEY") or not profile.get("KITE_ACCESS_TOKEN"):
+                raise PermissionError("Profile connection required")
+            client = KiteConnect(api_key=profile["KITE_API_KEY"])
+            client.set_access_token(profile["KITE_ACCESS_TOKEN"])
+            clients[account] = client
+        client = clients[account]
+        keys = ["NFO:"+leg["payload"]["tradingsymbol"] for leg in record["legs"]]
+        if setup["mode"] == "LIVE":
+            # Do not manufacture verified marks from stale saved fills after manual changes.
+            positions = client.positions().get("net", [])
+            orders = client.orders()
+            for leg in record["legs"]:
+                payload = leg["payload"]
+                same = lambda r: all(r.get(k) == payload.get(k) for k in ("tradingsymbol", "product", "exchange"))
+                actual = sum(int(r.get("quantity") or 0) for r in positions if same(r))
+                expected = int(leg["filled"]) * (1 if payload["transaction_type"] == "BUY" else -1)
+                if actual != expected or any(same(r) and r.get("status") not in {"COMPLETE", "CANCELLED", "REJECTED"} for r in orders):
+                    raise PermissionError("Broker quantities or pending orders require reconciliation")
+        mark = pair_pnl(record, client.quote(keys), at)
+        return {**mark, "verified": not mark["reasons"] and mark["estimated_total_net_pnl"] is not None}
+    results = {}
+    for account in sorted(accounts):
+        try:
+            results[account] = monitor_tick(repo, account, settings, now, session, mark_loader, force=force)
+        except Exception as exc:
+            logger.warning("NIFTY_INTRADAY_MONITOR_FAILED type=%s", type(exc).__name__)
+            results[account] = "ERROR_DRY_RUN"
+    return results
+
+
 def position_close_scheduler_loop(stop_event: threading.Event) -> None:
     while not stop_event.is_set():
         try:
+            # Independent cutoff alert, even when routine scheduler master is off.
+            # This stage records intents only and cannot submit any order.
+            try:
+                run_nifty_intraday_monitors(routine_enabled=scheduler_master_state().get("enabled", True))
+            except Exception as exc:
+                logger.warning("NIFTY_INTRADAY_TICK_FAILED type=%s", type(exc).__name__)
             # Local review housekeeping only; never submits/cancels broker orders.
             from trade_protected_execution import ProtectedExecutionRepository
             cleared = ProtectedExecutionRepository(APP_DB_PATH).clear_previous_session_reviews()
@@ -20301,6 +20436,10 @@ def position_close_scheduler_loop(stop_event: threading.Event) -> None:
             if not scheduler_master_state().get("enabled", True):
                 stop_event.wait(30)
                 continue
+            try:
+                run_agentic_dhan_monitors()
+            except Exception as exc:
+                logger.warning("AGENTIC_MONITOR_FAILED type=%s", type(exc).__name__)
             close_result = run_scheduled_position_close_job()
             if close_result:
                 print(
@@ -22009,12 +22148,15 @@ def dhan_stock_dma_context(symbol: str, row: dict[str, Any] | None = None) -> di
     """Classify DHAN stock direction using CMP versus 50/200 DMA."""
 
     source_row = dict(row or {})
+    reversal = source_row.get("smart_reversal") or {}
+    dma = {}
     cmp_value = _dhan_metric_float(source_row.get("cmp") or source_row.get("ltp") or source_row.get("last_price"))
     dma_50 = _dhan_metric_float(source_row.get("dma_50"))
     dma_200 = _dhan_metric_float(source_row.get("dma_200"))
-    if cmp_value > 0 and (dma_50 <= 0 or dma_200 <= 0):
+    if cmp_value > 0 and (dma_50 <= 0 or dma_200 <= 0 or not reversal):
         try:
             dma = stock_moving_averages(symbol)
+            reversal = dma.get("smart_reversal") or {}
             dma_50 = dma_50 or _dhan_metric_float(dma.get("dma_50"))
             dma_200 = dma_200 or _dhan_metric_float(dma.get("dma_200"))
         except Exception as exc:
@@ -22048,6 +22190,7 @@ def dhan_stock_dma_context(symbol: str, row: dict[str, Any] | None = None) -> di
         "dma_zone_class": zone_class,
         "dma_zone_reason": zone_reason,
         "preferred_action": preferred_action,
+        "smart_reversal": reversal,
         "dma_error": source_row.get("dma_error"),
     }
 
@@ -23202,7 +23345,21 @@ def build_dhan_opportunities_for_symbols(
         product_type=state.dhan_product_type,
         order_type=state.dhan_order_type,
     )
+    reversal_contexts = {}
     for row in rows:
+        # Only explicit DHAN evaluation fetches intraday history, never rendering.
+        try:
+            from dhan_reversal import collect as collect_dhan_reversal
+            underlying = str(row.get("symbol") or "").upper()
+            option_side = "PE" if row.get("strategy_type") == "BULL_PUT_SPREAD" else "CE" if row.get("strategy_type") == "BEAR_CALL_SPREAD" else ""
+            if underlying and option_side and live_adapter is not None:
+                if underlying not in reversal_contexts:
+                    client = live_adapter._client()
+                    reversal_contexts[underlying] = (client, load_trade_directional_context(client, state.kite_profile, underlying, fresh=True))
+                client, context = reversal_contexts[underlying]
+                row["intraday_reversal"] = collect_dhan_reversal(client, underlying, option_side, app_now(), cached_kite_instruments(client, "NSE"), context)
+        except Exception as exc:
+            logger.warning("DHAN_REVERSAL unavailable type=%s", type(exc).__name__)
         adjusted_row = apply_limit_controls_to_expiry_variants(row, lambda item: apply_dhan_limit_controls_to_preview(item, state))
         row.clear()
         row.update(adjusted_row)
@@ -23939,6 +24096,8 @@ def render_kite_spreads_panel(state: PageState) -> str:
             row_day_change = 0.0
         row_day_change_class = "pnl-positive" if row_day_change >= 0 else "pnl-negative"
         dma_ctx = dhan_stock_dma_context(str(row.get("symbol") or ""), row)
+        from smart_reversal import compact_html as reversal_html
+        reversal_cell = reversal_html(dma_ctx.get("smart_reversal"))
         zone_class = str(dma_ctx.get("dma_zone_class") or "neutral")
         preferred_action = str(dma_ctx.get("preferred_action") or "")
         if str(row.get("source") or "").upper() == "FNO_SHEET":
@@ -23980,7 +24139,7 @@ def render_kite_spreads_panel(state: PageState) -> str:
             f"<td class=\"dhan-watch-select-cell\"><label class=\"dhan-row-select\"><input type=\"checkbox\" name=\"dhan_watch_action\" value=\"{symbol_value}|{html.escape(selected_strategy, quote=True)}\"><span>{html.escape(selected_action_label)}</span></label></td>"
             f"<td class=\"dhan-symbol-cell\"><a class=\"dhan-symbol-screener-link\" href=\"{html.escape(screener_url, quote=True)}\" target=\"_blank\" rel=\"noopener\"><strong>{html.escape(text_value(row.get('symbol')))}</strong></a><small>{html.escape(company_name)}</small><small><a class=\"mini-link\" href=\"{html.escape(screener_url, quote=True)}\" target=\"_blank\" rel=\"noopener\">Open Screener</a></small></td>"
             f"<td class=\"dhan-cmp-day-cell\" data-sort-value=\"{html.escape(str(row_day_change), quote=True)}\"><strong>{money(row.get('cmp'))}</strong><small class=\"{row_day_change_class}\">{html.escape(text_value(row.get('day_change_pct')))}%</small></td>"
-            f"<td class=\"dhan-cmp-zone-cell\"><span class=\"ipo-badge {html.escape(zone_class)}\">{html.escape(text_value(dma_ctx.get('dma_zone')))}</span><small>50 DMA {money(dma_ctx.get('dma_50'))} | 200 DMA {money(dma_ctx.get('dma_200'))}</small><small>{html.escape(text_value(dma_ctx.get('dma_zone_reason'), ''))}</small></td>"
+            f"<td class=\"dhan-cmp-zone-cell\"><span class=\"ipo-badge {html.escape(zone_class)}\">{html.escape(text_value(dma_ctx.get('dma_zone')))}</span><small>50 DMA {money(dma_ctx.get('dma_50'))} | 200 DMA {money(dma_ctx.get('dma_200'))}</small><small>{html.escape(text_value(dma_ctx.get('dma_zone_reason'), ''))}</small>{reversal_cell}</td>"
             "<td class=\"dhan-action-cell\">"
             f"<button type=\"submit\" class=\"dhan-action-btn dhan-action-primary\" formaction=\"/kite-spreads/open-symbol\" name=\"dhan_open_symbol\" value=\"{symbol_value}\">Analyze</button>"
             f"<button type=\"submit\" class=\"{pe_button_class}\" formaction=\"/kite-spreads/evaluate-symbol\" name=\"dhan_eval\" value=\"{symbol_value}|BULL_PUT_SPREAD\">PE</button>"
@@ -24443,6 +24602,8 @@ def render_kite_spreads_panel(state: PageState) -> str:
             f'<small><span class="ipo-badge {result_date_badge}">{html.escape(text_value(selected.get("result_date_message"), "NO near by results date"))}</span></small>'
             f'</article>'
         )
+        from dhan_reversal import panel as dhan_reversal_panel
+        reversal_panel = dhan_reversal_panel(original_selected.get("intraday_reversal"), str(selected.get("symbol") or "").upper(), "PE" if selected.get("strategy_type") == "BULL_PUT_SPREAD" else "CE", app_now())
         selected_preview = f"""
         <div class="live-modal-backdrop visible" id="dhan-pair-order-modal">
           <div class="live-modal income-pe-order-modal-card nifty-pair-order-modal-card dhan-order-modal-card">
@@ -24455,6 +24616,7 @@ def render_kite_spreads_panel(state: PageState) -> str:
               </div>
               <span class="ipo-badge {risk_badge}">{html.escape(ticket_decision_label)}</span>
             </div>
+            {reversal_panel}
             <input type="hidden" name="dhan_selected_index" value="{html.escape(str(selected_idx), quote=True)}">
             <input type="hidden" name="dhan_selected_symbol" value="{html.escape(text_value(selected.get('symbol')), quote=True)}">
             <input type="hidden" name="dhan_popup_strategy" value="{html.escape(text_value(selected.get('strategy_type')), quote=True)}">
@@ -31036,7 +31198,11 @@ def build_trade_technical_checklist(kite: Any, instrument_token: int, spot: floa
         else f"Bearish thesis weakens above resistance {resistance:.2f}." if bearish > bullish and resistance
         else "Wait for a confirmed break of support or resistance."
     )
+    from smart_reversal import snapshot as reversal_snapshot
+    reversal = reversal_snapshot(candles, app_now(), "Kite underlying daily OHLC")
     return {
+        "smart_reversal": reversal,
+        "williams_r14": reversal.get("williams_r14"),
         "dma_20": round(dma_20, 2),
         "dma_50": round(dma_50, 2) if dma_50 is not None else None,
         "dma_200": round(dma_200, 2) if dma_200 is not None else None,
@@ -31211,11 +31377,11 @@ def load_trade_directional_context(kite, account, symbol, fresh=False):
                     sector=None,market=None,config=settings(config))
 
 
-def scan_best_trade_candidates(account_id: str, watchlist: list[dict[str, Any]]) -> dict[str, Any]:
+def scan_best_trade_candidates(account_id: str, watchlist: list[dict[str, Any]], *, kite_client=None) -> dict[str, Any]:
     """Rank configured stocks for advisory exploration without creating broker orders."""
     if kite_orders is None:
         raise RuntimeError(f"Could not import Kite order module: {IMPORT_ERROR}")
-    kite = kite_orders.kite_client()
+    kite = kite_client or kite_orders.kite_client()
     source_by_symbol = {
         str(row.get("symbol") or "").strip().upper(): str(row.get("source") or "MANUAL").strip().upper()
         for row in watchlist if str(row.get("symbol") or "").strip()
@@ -31552,7 +31718,7 @@ def load_trade_terminal_state(state: PageState) -> None:
         return
     if kite_orders is None:
         raise RuntimeError(f"Could not import Kite order module: {IMPORT_ERROR}")
-    kite = kite_orders.kite_client()
+    kite = getattr(state, '_agent_kite_client', None) or kite_orders.kite_client()
     symbol = state.trade_symbol.strip().upper()
     instruments = [
         dict(item)
@@ -31683,7 +31849,7 @@ def build_trade_review(state: PageState) -> tuple[dict[str, Any], list[dict[str,
     checks: list[dict[str, str]] = []
     if not matching:
         return {}, [trade_validation("Verified Kite contract", "BLOCK", "Select a current contract from Kite's NFO instrument master.")]
-    kite = kite_orders.kite_client()
+    kite = getattr(state, '_agent_kite_client', None) or kite_orders.kite_client()
     key = f"NFO:{matching.get('tradingsymbol')}"
     quote = cached_kite_quote(kite, [key], ttl_seconds=0).get(key, {}) or {}
     ltp = _dhan_metric_float(quote.get("last_price"))
@@ -32319,6 +32485,7 @@ def render_trade_panel(state: PageState) -> str:
     ) or '<tr><td colspan="9">Verified current/next expiry quotes are unavailable.</td></tr>'
     result_badge = "bad" if result_date.get("result_date_near") else "good" if result_date.get("next_result_date") else "neutral"
     technical_rows = [
+        ("Williams %R 14", f"{technical['williams_r14']:.2f}" if technical.get("williams_r14") is not None else "Unavailable", str((technical.get("smart_reversal") or {}).get("williams_zone") or "WAIT — daily context")),
         ("20 DMA", f"{_dhan_metric_float(technical.get('dma_20')):.2f}" if technical.get("dma_20") is not None else "Unavailable", "Above" if technical.get("dma_20") and _dhan_metric_float(market.get("cmp")) >= _dhan_metric_float(technical.get("dma_20")) else "Below"),
         ("50 DMA", f"{_dhan_metric_float(technical.get('dma_50')):.2f}" if technical.get("dma_50") is not None else "Unavailable", "Above" if technical.get("dma_50") and _dhan_metric_float(market.get("cmp")) >= _dhan_metric_float(technical.get("dma_50")) else "Below"),
         ("200 DMA", f"{_dhan_metric_float(technical.get('dma_200')):.2f}" if technical.get("dma_200") is not None else "Unavailable", "Above" if technical.get("dma_200") and _dhan_metric_float(market.get("cmp")) >= _dhan_metric_float(technical.get("dma_200")) else "Below"),
@@ -36045,6 +36212,13 @@ def render_market_topper(state: PageState) -> str:
     </section>"""
 
 
+def render_agentic_setup_configuration(account):
+    from agentic_dhan_repository import AgentRepository
+    from agentic_dhan_ui import setup_section
+    repository = AgentRepository(APP_DB_PATH)
+    return setup_section(account, {name: repository.config(name) for name in KITE_PROFILE_NAMES})
+
+
 def render_page(state: PageState) -> bytes:
     rows_payload = encode_rows(state.rows or []) if state.rows else ""
     position_orders_payload = encode_orders(state.position_orders or []) if state.position_orders else ""
@@ -36194,7 +36368,9 @@ def render_page(state: PageState) -> bytes:
             tab_button("home", "Home", home_tab_class, "utility-action home-tab"),
             tab_button("positions", "Position", positions_tab_class, "primary-action"),
             tab_button("research", "Research", research_tab_class),
+            tab_button("chart", "Chart", ""),
             tab_button("trade", "TRADE", trade_tab_class, "primary-action"),
+            tab_button("agentic-dhan", "AgenticDhan", ""),
             tab_button("place", "Trading", place_tab_class, "primary-action"),
             tab_button("order-management", "Modify / Cancel", order_management_tab_class),
             tab_button("investing", "Investing", investing_tab_class),
@@ -36311,9 +36487,9 @@ def render_page(state: PageState) -> bytes:
             <div class="setup-card-kicker">05</div>
             <div class="panel-title">OpenAI Setup</div>
             <p class="status">Used by the GPT tab to generate Kite-ready CSV from your strategy prompt.</p>
-            {render_input("openai_api_key", "OPENAI_API_KEY", state.openai_api_key or env_value("OPENAI_API_KEY"), "password")}
+            {openai_credentials.input_html()}
             {render_checkbox("show_credentials", "Show OPENAI_API_KEY", False, "Temporarily reveals the OpenAI key in this browser.")}
-            <p class="status">Saved to <code>.env</code> when you click Save Kite Setup.</p>
+            <p class="status">The existing OpenAI key is preserved unless you enter a new key and tick Replace OpenAI API key before saving.</p>
           </section>
           <section class="panel kite-setup-card ip-card">
             <div class="setup-card-kicker">06</div>
@@ -36326,6 +36502,7 @@ def render_page(state: PageState) -> bytes:
             {render_kite_ip_data(state.kite_ip_data)}
           </section>
         </div>
+        {render_agentic_setup_configuration(active_kite_profile)}
         {render_profile_tab_configuration(profile_visible_tabs)}"""
     env_hidden = env_hidden_fields_for_render()
     html_doc = f"""<!doctype html>
@@ -43755,7 +43932,7 @@ def render_page(state: PageState) -> bytes:
         <section class="panel gpt-card gpt-setup-card">
           <div class="panel-title">API Setup</div>
           <div class="compact-grid">
-            {render_input("openai_api_key", "OPENAI_API_KEY", state.openai_api_key or env_value("OPENAI_API_KEY"), "password")}
+            {openai_credentials.input_html()}
             {render_input("openai_model", "Model", state.openai_model)}
           </div>
           <div class="actions">
@@ -44200,6 +44377,8 @@ def render_page(state: PageState) -> bytes:
           income: '/income',
           'nifty-income': '/nifty-income/legacy',
           'nifty-2': '/nifty-2',
+          'agentic-dhan': '/agentic-dhan',
+          'chart': '/chart',
           'nifty-grow': '/nifty-grow',
           investing: '/investing',
           equity: '/equity',
@@ -47251,6 +47430,15 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 state.income_error = f"{friendly_external_error(exc, 'INCOME PE ranking')}\n\n{traceback.format_exc()}"
             self.send_page(state)
             return
+        if parsed_url.path == "/chart" or parsed_url.path.startswith("/chart/"):
+            self.send_chart(parse_qs(parsed_url.query, keep_blank_values=True), parsed_url.path)
+            return
+        if parsed_url.path == "/agentic-dhan":
+            self.send_agentic_dhan()
+            return
+        if parsed_url.path == "/nifty-2/gpt/decision/latest":
+            self.send_nifty_v2(parse_qs(parsed_url.query, keep_blank_values=True), parsed_url.path)
+            return
         if parsed_url.path in {"/nifty-2", "/nifty-income"}:
             self.send_nifty_v2(parse_qs(parsed_url.query, keep_blank_values=True))
             return
@@ -47610,6 +47798,12 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         if not self.is_authenticated():
             self.send_login()
             return
+        if request_path == "/chart/update":
+            self.send_chart(form, request_path)
+            return
+        if request_path in {"/agentic-dhan/save", "/agentic-dhan/monitor/start", "/agentic-dhan/monitor/stop", "/agentic-dhan/scheduler/start", "/agentic-dhan/scheduler/stop"}:
+            self.send_agentic_dhan(form, request_path)
+            return
         if request_path.startswith("/nifty-2/"):
             self.send_nifty_v2(form, request_path)
             return
@@ -47713,7 +47907,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             gpt_csv_text=first(form, "gpt_csv_text"),
             gpt_api_output=first(form, "gpt_api_output"),
             gpt_api_response_id=first(form, "gpt_api_response_id"),
-            openai_api_key=first(form, "openai_api_key"),
+            openai_api_key=openai_credentials.replacement(form) or "",
             openai_model=first(form, "openai_model", DEFAULT_OPENAI_MODEL),
             openai_system_prompt=first(form, "openai_system_prompt", read_openai_csv_system_prompt()),
             openai_prompt=first(form, "openai_prompt", DEFAULT_OPENAI_PROMPT),
@@ -48375,6 +48569,20 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                         raise ValueError("Choose NORMAL or TEST.")
                     save_app_settings({"TRADE_ENVIRONMENT": environment})
                 profile_name = selected_kite_profile_name(state.kite_profile)
+                if first(form, "agentic_settings_present") == "yes":
+                    from agentic_dhan_repository import AgentRepository
+                    agent_repository = AgentRepository(APP_DB_PATH)
+                    agent_enabled = first(form, "agentic_profile_enabled") == "yes"
+                    agent_capital = first(form, "agentic_capital_limit").strip()
+                    if agent_enabled or agent_capital:
+                        from agentic_dhan_config import form_policy
+                        agent_repository.save_config(profile_name, agent_capital, profile_enabled=agent_enabled, settings=form_policy(form))
+                    else:
+                        agent_saved = agent_repository.config(profile_name)
+                        if agent_saved.get("capital_limit"):
+                            agent_repository.save_config(profile_name, agent_saved["capital_limit"], profile_enabled=False)
+                    if agent_enabled and "agentic-dhan" not in state.profile_visible_tabs:
+                        state.profile_visible_tabs.append("agentic-dhan")
                 profile_values = kite_profile_values_from_state(state)
                 saved_profile_values = save_kite_profile(profile_name, profile_values)
                 apply_kite_profile_to_env(saved_profile_values)
@@ -48384,7 +48592,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                         "KITE_API_KEY": saved_profile_values.get("KITE_API_KEY", ""),
                         "KITE_API_SECRET": saved_profile_values.get("KITE_API_SECRET", ""),
                         "KITE_ACCESS_TOKEN": saved_profile_values.get("KITE_ACCESS_TOKEN", ""),
-                        "OPENAI_API_KEY": state.openai_api_key or env_value("OPENAI_API_KEY"),
+                        **({"OPENAI_API_KEY": state.openai_api_key} if state.openai_api_key else {}),
                     }
                 )
                 normalized_home_tickers = normalize_home_tickers(state.home_tickers)
@@ -51482,6 +51690,76 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(content)
 
+    def send_agentic_dhan(self, form=None, action=None) -> None:
+        from agentic_dhan_repository import AgentRepository
+        from agentic_dhan_ui import render_page as render_agent
+        account = selected_kite_profile_name()
+        repository = AgentRepository(APP_DB_PATH)
+        message = ""
+        if action in {"/agentic-dhan/scheduler/start", "/agentic-dhan/scheduler/stop"}:
+            try:
+                repository.set_scheduler(account, action.endswith("/start"), first(form or {}, "acknowledged") == "yes", now=app_now())
+                message = "Smart Entry research and existing PAPER exit monitor started. Enable Smart Entry in Kite Setup; new entry orders remain disabled." if action.endswith("/start") else "Scheduler stopped; pending orders are not cancelled."
+            except (ValueError, PermissionError) as exc:
+                message = str(exc)
+        elif action in {"/agentic-dhan/monitor/start", "/agentic-dhan/monitor/stop"}:
+            try:
+                repository.set_monitor(account, action.endswith("/start"), first(form or {}, "acknowledged") == "yes")
+                message = "PAPER closing monitor started." if action.endswith("/start") else "Monitor stopped. Existing orders are not cancelled."
+            except PermissionError as exc:
+                message = str(exc)
+        elif form is not None:
+            message = "Configuration has moved to Kite Setup. No settings changed."
+        visible = kite_profile_visible_tabs(account)
+        navigation = [(key, label) for key, label, _ in PROFILE_TAB_OPTIONS if key in visible]
+        content = render_agent(account, repository.config(account), message, navigation=navigation, monitor_status=repository.monitor_status(account), entry_status=repository.scan_status(account), positions=[{**p, "account": account, "mode": "PAPER"} for p in repository.positions(account, "PAPER")])
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(content)))
+        self.end_headers()
+        self.wfile.write(content)
+
+    def send_chart(self, form=None, path="/chart") -> None:
+        from chart_registry import ChartRepository
+        from chart_service import dispatch
+        from chart_ui import render as render_chart
+        account = selected_kite_profile_name()
+        if path == "/chart":
+            visible = set(kite_profile_visible_tabs(account)) | {"chart"}
+            navigation = [(key,label) for key,label,_ in PROFILE_TAB_OPTIONS if key in visible]
+            content = render_chart(navigation)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+            return
+        try:
+            client = None
+            def client_factory():
+                nonlocal client
+                if client is None:
+                    from kiteconnect import KiteConnect
+                    profile = load_kite_profiles()[account]
+                    if not profile.get("KITE_API_KEY") or not profile.get("KITE_ACCESS_TOKEN"):
+                        raise PermissionError("Connect Kite Setup for Indian market charts")
+                    client = KiteConnect(api_key=profile["KITE_API_KEY"])
+                    client.set_access_token(profile["KITE_ACCESS_TOKEN"])
+                return client
+            def master_loader():
+                kite = client_factory()
+                return [row for exchange in ("NSE", "BSE", "NFO") for row in cached_kite_instruments(kite, exchange)]
+            payload = dispatch(ChartRepository(APP_DB_PATH),account,path.rsplit("/",1)[-1],form or {},
+                datetime.now(INDIA_TIME_ZONE),master_loader,client_factory,cached_value)
+            self.send_json(payload)
+        except (ValueError, PermissionError) as exc:
+            # Provider exceptions may contain credentials; show only local error types.
+            self.send_json({"error":"Chart request unavailable ("+type(exc).__name__+"). Check symbol, timeframe and Kite Setup."})
+        except Exception as exc:
+            logger.warning("CHART_DATA_FAILED type=%s",type(exc).__name__)
+            self.send_json({"error":"Market data unavailable. Check provider connection and refresh."})
+
     def send_nifty_v2(self, form=None, action=None) -> None:
         from nifty_options_engine.page import page_data, execute_action
         from nifty_options_engine.diagnostics import loading_error
@@ -51491,6 +51769,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         form = form or {}
         data, error, message = None, "", ""
         account, stage = "", "profile setup"
+        ai_json = action in {"/nifty-2/gpt/analyze", "/nifty-2/gpt/decision/latest"}
         open_ticket = first(form, "open_ticket") == "yes"
         popup_id = first(form, "execution_id") if open_ticket else ""
         test_mode = test_environment_active(
@@ -51502,6 +51781,22 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 form = {**form, "mode": [saved_mode(load_app_settings(), account, datetime.now(INDIA_TIME_ZONE))]}
             if not kite_profile_nifty_income_enabled(account):
                 raise PermissionError("Enable Nifty Income for this profile in Kite Setup first.")
+            from nifty_options_engine.ai_advisor import AdvisorStore, NiftyOptionsAdvisor, public_result
+            ai_store = AdvisorStore(APP_DB_PATH)
+            if action == "/nifty-2/gpt/decision/latest":
+                self.send_json(public_result(ai_store.latest(account, first(form, "mode")), datetime.now(INDIA_TIME_ZONE)))
+                return
+            if action == "/nifty-2/gpt/preview":
+                ai_row = ai_store.get(account, first(form, "ai_decision_id"))
+                approved = public_result(ai_row, datetime.now(INDIA_TIME_ZONE))["decision"]
+                if not approved["execution_permitted"]:
+                    raise PermissionError("AI suggestion expired or blocked. Analyze again.")
+                selected = json.loads(ai_row["selections"])[approved["selected_candidate_id"]]
+                form = {key:[str(value)] for key,value in selected.items()}
+                form["ai_decision_id"] = [ai_row["id"]]
+                form["structure"] = ["BOTH" if selected.get("include_ce") and selected.get("include_pe") else "CE" if selected.get("include_ce") else "PE"]
+                action = "/nifty-2/review"
+                open_ticket = True
             from trade_protected_execution import ProtectedExecutionRepository
             reviews = ProtectedExecutionRepository(APP_DB_PATH)
             reviews.clear_previous_session_reviews()
@@ -51524,6 +51819,22 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             kite.set_access_token(profile["KITE_ACCESS_TOKEN"])
             stage = "NIFTY configuration"
             config = nifty_income_config()["nifty_income_v2"]
+            from nifty_options_engine.intraday_monitor import MonitorRepository, profile_settings, settings_update
+            intraday_repo = MonitorRepository(APP_DB_PATH)
+            intraday_repo.ensure_schema()
+            if action in {"/nifty-2/intraday/save", "/nifty-2/intraday/start", "/nifty-2/intraday/stop"}:
+                with SETTINGS_LOCK:
+                    update = settings_update(load_app_settings(), account, form, action.rsplit("/", 1)[-1])
+                    saved = profile_settings(update, account)
+                    if saved["config"]["default_lots"] > config["maximum_lots_per_new_trade"]:
+                        raise ValueError("Intraday lots exceed the existing NIFTY risk limit.")
+                    save_app_settings(update)
+                message = "Intraday dry-run settings saved for this profile. No orders are sent; 14:40 alerts remain active."
+                action = None
+            if action == "/nifty-2/intraday/check":
+                result = run_nifty_intraday_monitors(account, force=True)
+                message = "Intraday dry-run check: " + result.get(account, "UNKNOWN") + ". No orders sent."
+                action = None
             if action == "/nifty-2/loss-cap":
                 updated = income_v2_config({**config,
                     "max_total_nifty_defined_loss_inr": first(form, "loss_cap")})
@@ -51546,7 +51857,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             if action == "/nifty-2/review" and first(form, "quick_pair") in {"PE", "CE"}:
                 open_ticket = True
             directional_cache = cached_value
-            if action == "/nifty-2/preview" and first(form, "refresh_market") == "yes":
+            if action == "/nifty-2/gpt/analyze" or (action == "/nifty-2/preview" and first(form, "refresh_market") == "yes"):
                 from nifty_options_engine.directional_market import request_refresh_cache
                 directional_cache = request_refresh_cache()
             def context_loader(selection):
@@ -51562,6 +51873,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                     datetime.now(INDIA_TIME_ZONE), instruments,
                     live_ack_enabled=profile.get("KITE_CONFIRM_LIVE_ORDER") == "YES",
                     cache=directional_cache, mmi=mmi_direction)
+                context["mmi"] = {"value": mood_value, "signal": mmi_direction, "asof": mood.get("timestamp"), "source": "Existing MMI service"}
                 if selection.get("mode") == "LIVE":
                     # Reuse existing regime/event/confidence vetoes, refreshed at
                     # every entry approval. The bound client supplies account risk.
@@ -51573,7 +51885,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                     context["now"] = datetime.now(INDIA_TIME_ZONE)
                     context["market_open"] = context["market_open"] and (9, 15) <= (context["now"].hour, context["now"].minute) < (15, 30)
                 return context
-            if action and action != "/nifty-2/preview":
+            if action and action not in {"/nifty-2/preview", "/nifty-2/gpt/analyze"}:
                 try:
                     record, ticket = execute_action(action, form, account, APP_DB_PATH, config,
                         context_loader, lambda mode: KiteBrokerAdapter(kite=kite, paper_trading=mode == "PAPER", account_id=account), test_mode)
@@ -51591,6 +51903,15 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 except (PermissionError, ValueError) as exc:
                     error = str(exc)
             data = page_data(account, APP_DB_PATH, config, context_loader, form)
+            if action == "/nifty-2/gpt/analyze":
+                from nifty_options_engine.ai_snapshot import build_nifty_ai_snapshot, advisor_candidates
+                ttl = max(10, min(30, int(os.getenv("NIFTY_AI_DECISION_TTL_SECONDS", "30"))))
+                snapshot, ai_selections = build_nifty_ai_snapshot(advisor_candidates(data, kite), datetime.now(INDIA_TIME_ZONE), ttl, kite.basket_order_margins)
+                result = NiftyOptionsAdvisor(call_openai_responses_api).analyze(ai_store, account, snapshot, ai_selections, datetime.now(INDIA_TIME_ZONE))
+                self.send_json(result)
+                return
+            data["intraday"] = dict(settings=profile_settings(load_app_settings(), account),
+                heartbeat=intraday_repo.heartbeat(account), setups=intraday_repo.setups(account))
             data["open_ticket"] = open_ticket
             data["open_execution"] = popup_id
             data["saved_day_mode"] = saved_mode(load_app_settings(), account, datetime.now(INDIA_TIME_ZONE))
@@ -51599,6 +51920,10 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         except Exception as exc:
             error = loading_error(exc, stage)
             logger.warning("NIFTY_PAGE_LOAD_FAILED stage=%s type=%s", stage, type(exc).__name__)
+        if ai_json:
+            self.send_json({"status":"AI_UNAVAILABLE", "decision":None, "metadata":{},
+                "error":"AI unavailable — no new trade. Could not build verified market data; check Kite Setup and refresh."})
+            return
         visible_tabs = kite_profile_visible_tabs(account)
         navigation = [(key, label) for key, label, _ in PROFILE_TAB_OPTIONS if key in visible_tabs
             and (key not in {'nifty-income', 'nifty-2'} or kite_profile_nifty_income_enabled(account))

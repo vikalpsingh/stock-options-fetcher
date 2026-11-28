@@ -109,6 +109,17 @@ def load_directional_context(kite, account, now, instruments, spot_quote, config
             result = {**last, 'history':history, 'intraday':intraday,'future_symbol':future_symbol,
                       'data_asof':candles[-1]['date'].isoformat(), 'calculated_at':now.isoformat(),
                       'data_source':'Kite historical', 'valid_until':(now+timedelta(seconds=cfg['intraday_cache_seconds'])).isoformat()}
+            from smart_reversal import oscillator_series
+            result['rsi14'] = oscillator_series(candles)[-1]['rsi14']
+            result['daily_candles'] = [{**r, 'date':r['date'].isoformat()} for r in candles[-30:]]
+            result['candles_5m'] = [{**r, 'date':r['date'].isoformat()} for r in spot if r['date'].date()==now.date()]
+            result['candles_15m'] = []
+            today = [r for r in spot if r['date'].date()==now.date()]
+            for i in range(0,len(today)-2,3):
+                group=today[i:i+3]
+                if (group[-1]['date']-group[0]['date']).total_seconds()!=600:continue
+                result['candles_15m'].append(dict(date=group[0]['date'].isoformat(),open=group[0]['open'],
+                    high=max(r['high'] for r in group),low=min(r['low'] for r in group),close=group[-1]['close']))
             result['reasons'] = dict(last['reasons'])
             for side in ('CE','PE'):
                 if intraday.get(side.lower()+'_status')=='BLOCK':
@@ -140,6 +151,9 @@ def load_directional_context(kite, account, now, instruments, spot_quote, config
                 last = daily['history'][-1]
                 result.update({key:value for key,value in last.items()
                                if key not in {'ce_status','pe_status','reasons','market_regime'}})
+                from smart_reversal import oscillator_series
+                result['rsi14'] = oscillator_series(daily['candles'])[-1]['rsi14']
+                result['daily_candles'] = [{**r,'date':r['date'].isoformat()} for r in daily['candles'][-30:]]
                 result.update(history=daily['history'], data_asof=daily['candles'][-1]['date'].isoformat(),
                               data_source='Kite historical', market_regime=last['market_regime']+' / INTRADAY UNVERIFIED')
             if market_session:

@@ -1,3 +1,2 @@
-NO TRADE DAY
-
-- Low premium yield
+Approved trades: 1
+Rejected trades: 5
