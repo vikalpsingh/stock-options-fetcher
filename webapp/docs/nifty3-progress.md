@@ -250,3 +250,13 @@ No unattended entry worker was added. VOLATILITY_ADAPTIVE remains PAPER-only
 pending its out-of-sample activation requirements; normal eligible LIVE entry
 uses the existing Kite permissions/session/risk gates. Automated exits remain
 separate and unactivated. Runtime settings and databases were not modified.
+
+## Deployment error diagnostics — 29 November 2026
+Screenshot generic market-data error cannot establish underlying provider/code
+failure. Replaced catch-all response with credential-safe operation/type/source
+line diagnostics and matching server logging. Authentication failures direct to
+Kite Setup. Order-operation errors no longer falsely claim no orders submitted.
+Added nifty3/diagnostics.py and tests/test_nifty3_diagnostics.py; updated only
+send_nifty3 error handling in app.py. Three isolated tests passed; app.py AST
+parsed without importing. No broker calls. Actual deployment cause remains
+unresolved until the updated diagnostic or original server traceback is supplied.

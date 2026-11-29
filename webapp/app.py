@@ -51778,16 +51778,17 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             result = dispatch(Repository(APP_DB_PATH),account,path.rsplit("/",1)[-1],body,
                 now,kite_factory,lambda:cached_kite_instruments(kite_factory(),"NFO"),context_loader,config)
             self.send_json(result)
-        except (ValueError,PermissionError) as exc:
-            # Only local module validation text is safe to expose. Provider
-            # errors can include request details and must remain redacted.
+        except Exception as exc:
+            from nifty3.diagnostics import request_failure
+            failure = request_failure(exc, path.rsplit("/",1)[-1])
+            logger.warning("NIFTY3_REQUEST_FAILED diagnostic=%s", failure["diagnostic"])
+            # Keep actionable local validation messages; redact provider messages.
             import traceback as _tb
             frames = _tb.extract_tb(exc.__traceback__)
             local = frames and "nifty3" in frames[-1].filename.replace("\\","/").split("/")
-            self.send_json({"error":str(exc) if local else "NIFTY 3.0 data could not be verified; check Kite Setup and refresh."})
-        except Exception as exc:
-            logger.warning("NIFTY3_REQUEST_FAILED type=%s",type(exc).__name__)
-            self.send_json({"error":"NIFTY 3.0 market data unavailable. No orders submitted."})
+            if isinstance(exc, (ValueError, PermissionError)) and local:
+                failure["error"] = str(exc)
+            self.send_json(failure)
 
     def send_chart(self, form=None, path="/chart") -> None:
         from chart_registry import ChartRepository
