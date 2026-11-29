@@ -145,3 +145,17 @@ def test_generate_loads_combined_preview_after_hours_but_blocks_stale_open_spot(
     monkeypatch.setattr('nifty3.service.get_nse_market_session',lambda n:dict(status='MARKET_CLOSED'))
     result=dispatch(repo,'a','generate',body,NOW,ReadOnly,master,context_loader,{})
     assert len(called)==1 and result['maximum_profit']==123 and result['preview_id']
+
+@pytest.mark.parametrize('session',['MARKET_CLOSED','MARKET_OPEN'])
+def test_preview_refresh_has_new_id_and_exact_30_second_lifetime(tmp_path,session):
+    from nifty3.repository import Repository
+    from datetime import timedelta,datetime
+    repo=Repository(tmp_path/'refresh.db');repo.initialize('a')
+    payload={'market_session':{'status':session}}
+    first=repo.save_preview('a',payload,NOW)
+    fresh=repo.save_preview('a',payload,NOW+timedelta(seconds=31))
+    assert first['preview_id']!=fresh['preview_id']
+    assert datetime.fromisoformat(fresh['expires_at'])-datetime.fromisoformat(fresh['created_at'])==timedelta(seconds=30)
+    with pytest.raises(ValueError,match='expired'):
+        repo.get_preview('a',first['preview_id'],NOW+timedelta(seconds=30))
+    assert repo.get_preview('a',fresh['preview_id'],NOW+timedelta(seconds=32))['preview_id']==fresh['preview_id']

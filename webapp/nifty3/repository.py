@@ -59,9 +59,8 @@ class Repository:
         return config
     def save_preview(self,account,payload,now):
         key=uuid.uuid4().hex
-        # Historical previews have a longer reading window, never LIVE validity.
-        closed=payload.get('market_session',{}).get('status')=='MARKET_CLOSED'
-        expires=now+timedelta(seconds=300 if closed else 30)
+        # All review snapshots expire after 30 seconds; refresh creates a new ID.
+        expires=now+timedelta(seconds=30)
         data={**payload,'preview_id':key,'created_at':now.isoformat(),'expires_at':expires.isoformat()}
         with self.connect() as c:
             c.execute('INSERT INTO nifty3_previews VALUES (?,?,?,?,?)',(key,account,now.isoformat(),expires.isoformat(),json.dumps(data,allow_nan=False)))

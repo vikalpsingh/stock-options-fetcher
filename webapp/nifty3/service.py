@@ -5,6 +5,9 @@ from nifty_options_engine.market_session import get_nse_market_session
 
 
 def dispatch(repo,account,action,body,now,kite_factory,master_loader,context_loader,risk_config):
+    from time import monotonic
+    from datetime import timedelta
+    started=monotonic()
     repo.initialize(account)
     if action=='state':return repo.state(account)
     if action=='performance':
@@ -130,7 +133,7 @@ def dispatch(repo,account,action,body,now,kite_factory,master_loader,context_loa
             top_candidates=[dict(width=c['width'],net_credit=r['net_credit'],maximum_loss=r['maximum_loss'],
                 margin=r['margin'],short_deltas={l['option_type']:l['analytics']['forward_delta'] for l in c['legs'] if l['side']=='SELL'},
                 legs=[dict(symbol=l['symbol'],side=l['side'],strike=l['strike']) for l in c['legs']]) for r,_,c in accepted])
-        return repo.save_preview(account,result,now)
+        return repo.save_preview(account,result,now+timedelta(seconds=monotonic()-started))
     fresh=generate(config,master,context['spot'],context['now'],regime)
     if fresh['selection']!=basket['selection']:
         context={**context_loader(fresh['selection'],master),'market_session':session}
@@ -140,4 +143,4 @@ def dispatch(repo,account,action,body,now,kite_factory,master_loader,context_loa
     result['readiness']=calculate(kite,context,result,now,repo,account) if fresh['selection']!=basket['selection'] else original_readiness
     from .selection_policy import apply_policy
     apply_policy(result,original)
-    return repo.save_preview(account,result,now)
+    return repo.save_preview(account,result,now+timedelta(seconds=monotonic()-started))

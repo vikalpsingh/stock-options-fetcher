@@ -288,3 +288,15 @@ provider response bodies are not exposed. No live order calls during development
 Validation: 19 focused override/submission/execution tests passed. Rendered JS
 syntax check passed after correcting embedded newline escaping. Deploy/restart
 required; production not accessed. Automated exits remain outside this change.
+
+## Popup preview refresh — 29 November 2026
+Preview validity is exactly 30 seconds for all sessions, minted after calculation
+completes using elapsed monotonic request time, rather than consuming validity
+while analytics runs. Quote freshness still independently rechecked at submission.
+Popup Refresh all requests fresh preview with reviewed configuration, refreshes
+legs/quotes/risk, clears acknowledgements and resets countdown. Failed refresh
+invalidates old preview. For existing execution IDs, refresh is read-only broker
+status; it cannot create another basket. Countdown shows remaining preview time.
+Validation: 36 focused domain/repository/submission tests passed, including exact
+30-second expiry and new preview identity. Rendered JS syntax passed. No live
+broker calls. Browser interaction not exercised; deployment/restart required.
