@@ -97,3 +97,156 @@ Margin/risk now uses responsive compact metric cards. Detailed validation reason
 
 ## Basket review dialog
 Place Basket now opens a review after generation: actual selected contracts, quantities, LTP, quoted LIMIT, combined max profit/loss and model POP. Risk acknowledgement and monotonic 10-second countdown enable Submit while the 30-second preview remains valid. Closing/reopening or changing selections resets review. Submit calls the existing server-blocked place endpoint; no execution is activated. Order worker, server-side review timing enforcement, fill tracking and repricing are still required before activation. 18 tests and JS syntax passed; browser timing/visual validation outstanding.
+
+## Execution coordinator milestone
+Added nifty3/execution.py over the existing protected basket service: saved consent,
+server-side 10–30-second review age, both hedges verified before any short, fresh
+validator callback per SELL, status from reconciled fills, price-only modification
+of owned outstanding LIVE orders, tick/depth/1% band checks, persisted uncertain
+modification intent, confirmation of broker order price, and timeout no-retry.
+Modification calculation requires injected fresh portfolio-risk approval; no
+production caller for modification exists yet. Four-leg mocked tests cover partial
+hedge coverage, restart, duplicate advancement, account isolation, countdown and
+modification timeout. 20 NIFTY3 tests passed; JS syntax passed.
+
+POST /nifty3/execution-status is account/CSRF checked, reads a tagged NIFTY3 LIVE
+record through KiteBrokerAdapter and reconciles orders/trades. It cannot place or
+modify orders. Popup contains 10-second polling after receipt of an execution ID.
+Place remains blocked and therefore cannot currently produce that ID. The UI
+polling path is preparatory, not proof of live submission. Users can hide status;
+closing a browser cannot cancel orders or replace backend monitoring.
+
+NEXT: atomic preview-to-execution reservation and NIFTY strategy registration;
+production validator and explicit LIVE authorisation; account/order locks shared
+with schedulers; background entry continuation, recovery and risk-reducing exits;
+PAPER adapter with delayed actual simulated events; wire Place and modification
+routes only after those gates pass. Current shared PAPER reconciliation assumes
+instant fills and is not suitable as the requested simulator. No LIVE orders made.
+
+## Readiness and capital-control milestone — 2026-11-28
+Condor Readiness & Market Insight is located after Generated option basket per
+user request (overriding attachment location). Local 15m completed-candle ADX/DI,
+ATR, RSI, ER, EMA, Bollinger width/percentile use shared calculators; null score
+when mandatory evidence is missing, partial points and coverage shown separately.
+Directional ADX/DI and ER vetoes, market/session/history vetoes and unchanged
+basket target feasibility are included. Result is stored inside each preview.
+No GPT call is implemented: button explicitly says not integrated. Remaining:
+full daily/hourly/5m series, futures VWAP and basis, VIX trend, verified IV/Greeks,
+configurable thresholds, charts, independent scheduled/cached incremental refresh,
+GPT v0.5.0 structured interpretation and audit/cost controls. Historical requests
+currently run only on explicit generation/refresh, not periodically.
+
+NIFTY3-only capital policy reads freshly fetched Kite equity.net for available
+margin and equity.available.live_balance for available funds (enabled segment
+required). No cash/opening balance fallback or collateral double-counting. Basket
+margin <=50% available margin; maximum loss < available funds. Missing/nonfinite/
+nonpositive balances fail closed. Preview records and popup show all values and
+block countdown/submission when this policy fails. Existing NIFTY2 funds behaviour
+is unchanged: shared context only adds two new fields. No LIVE placement activated.
+Production entry and repricing integration must call assess again with fresh
+balances before each submission; saved preview approval alone is insufficient.
+
+47 focused tests passed including NIFTY2 ticket-service regressions, NIFTY3 preview,
+readiness, execution-coordinator and exact capital boundaries. JS syntax passed.
+No real broker orders or runtime databases touched. Browser visual validation and
+GPT integration are outstanding; do not call the full readiness request complete.
+
+## 2026-11-29 UI / closed-session test
+Navigation uses responsive light gradient tiles and active NIFTY3 state. Default expiry now strictly >28 DTE, preferring 29–35 then eligible 36–45, with explicit user selection still permitted. Verified closed-session previews remain readable for five minutes (not LIVE validity). Explicit closed-market rejection-test checkbox routes to account/CSRF/countdown-checked test-rejection; persists idempotent simulated first-hedge rejection, no fills/order IDs, withholds other legs. No Kite client is instantiated. This tests review/rejection UX, not broker execution/full-fill lifecycle. LIVE remains inactive. 19 focused tests and JS syntax passed; visual browser validation pending.
+
+## Readiness display repair — 2026-11-29
+Header now shows observed score out of 100 with explicit INCOMPLETE label (not renormalized). Added NO decision, supporting factors, veto summary, missing evidence and conditional strategy-review summary; execution remains unavailable. Bollinger row was hardcoded None despite calculated values: now wired with documented research thresholds, bottom-decile squeeze and >10% bar width expansion vetoes. Daily ATR utilization uses existing DTV daily history strictly before quote session date, with no look-ahead; unavailable provenance stays UNKNOWN. Futures/IV/Greeks integration still incomplete, not fabricated. 25 focused tests and JS syntax passed. No broker mutations.
+
+## Entry sequencing UI checkpoint — 29 November 2026
+
+Added BUY hedge / verified hedge / SELL / complete progress metadata and an explicit
+Revalidate & continue confirmed basket button. Existing 10-second polling remains
+read-only; continuation is a separate CSRF-protected POST for an already registered,
+consented NIFTY3 LIVE execution. It rechecks saved account fingerprint, LIVE permission,
+market session, entry enablement, capital and existing entry risk before advancing.
+Both hedge quantities must be fully filled before SELL submissions. Rejected or
+uncertain orders remain review states; no blind retry.
+
+Validation: 21 focused execution/preview tests passed, Node JavaScript syntax passed.
+All broker responses were synthetic; no live orders or runtime data changes.
+
+Still incomplete: initial /place registration/activation and production LIVE permission
+wiring (app context deliberately supplies live_ack_enabled=False). Thus a new basket
+cannot yet be placed from this page. No automatic background execution worker or exit
+scheduler was enabled. Do not describe this checkpoint as LIVE trading activation.
+
+## LIVE entry activation — 29 November 2026 (supersedes entry blockers above)
+
+Initial /nifty3/place is now wired to explicit LIVE configuration, Kite Setup
+permission, test-environment denial, 10-second server review age, fresh preview
+checks and the existing protected basket executor. It registers the strategy,
+smart-closer group and execution before the first broker call. Additive SQLite
+nifty3_submissions binds account + preview to exactly one execution; an abandoned
+registration claim blocks retry rather than creating another basket.
+
+BUY hedges are submitted first using reviewed executable-depth LIMIT prices.
+Only confirmed complete BUY fills release SELL submission. The open dialog polls
+read-only status every 10 seconds and advances unsent shorts through separately
+validated POST requests. Each continuation checks identity, LIVE permission,
+exchange session, 15-second quotes, capital controls and the shared risk engine.
+Saved execution buttons and browser-session recovery resume reconciliation.
+Uncertain broker responses are never blindly retried. Logs use execution IDs and
+exception types, never tokens or raw broker exceptions.
+
+LIVE defaults remain off. To activate: enable Kite Setup live permission, select
+LIVE on NIFTY3, type ENABLE LIVE and save. Generate/review during the permitted
+10:00–11:30 IST window, acknowledge risk and manual exit responsibility, type
+PLACE LIVE ORDERS and submit after the countdown. Existing controls can block.
+No MARKET orders are used. No runtime settings were enabled by implementation.
+
+Automated exits and the PAPER fill simulator remain unimplemented; the UI states
+this explicitly. Users must manage exits manually. Browser continuation requires
+the page open; restart recovery reconciles persisted records. Do not advertise
+this as an unattended backend execution/exit worker.
+
+Validation: 42 focused synthetic-broker/temporary-SQLite tests passed; route AST
+compiled without importing app.py; rendered JavaScript syntax checked. No live
+orders placed/modified/cancelled. Production market-hours verification not done.
+Rollback: disable new entries, reconcile all in-flight broker orders, then restore
+previous application files. Preserve runtime DB, especially execution/submission
+records; never roll back by deleting these tables or retrying an uncertain order.
+
+## OTM configuration update — 29 November 2026
+NIFTY3 minimum/default OTM is now both 500 points and 2% of spot. Generation uses
+max(configured points, spot * configured percentage / 100), choosing the nearest
+listed outward strike on both PE and CE sides. Higher saved settings remain intact;
+set 500 / 2 in Strategy configuration and save to use the new floor on an existing
+profile. Hedge width and all other entry risk checks remain unchanged. This
+user-authorized closer-strike policy increases exposure relative to 1000 / 4.
+Focused tests cover both sides, higher configured distances and hedge ordering.
+
+## Basket entry integration completion — 29 November 2026
+Plan: retain the existing review/acknowledgement and durable submission claim;
+reconcile before continuation validation; submit both protective BUYs; wait for
+actual complete hedge fills; freshly validate and submit SELLs; poll and persist
+confirmed fills until all four legs finish.
+
+Implemented this milestone:
+- Continuation now reconciles before fresh submission validation, preventing
+  pre-reconciliation state from incorrectly blocking the SELL transition.
+- Status polling syncs confirmed execution fills to the existing strategy ledger.
+- Recover a never-submitted second BUY after tag reconciliation resolves an
+  interrupted first BUY. Unknown, rejected and cancelled orders never authorize
+  blind retry. Persist SUBMITTING with optimistic version control before calls.
+- Popup polling/manual continuation can resume such unsent BUYs as well as SELLs.
+  Existing countdown, acknowledgement, ownership and risk gates remain active.
+
+Validation: 24 focused tests passed across test_nifty3_execution.py,
+test_nifty3_submission.py and test_nifty3_adaptive_execution.py. Added actual
+KiteBrokerAdapter with injected fake SDK sequencing, partial-fill/restart checks,
+accepted-vs-unresolved timeout recovery and status-route ledger-sync coverage.
+Python AST and rendered JavaScript syntax checks passed. No live broker calls,
+no app.py import, and temporary databases only in tests. Git status unavailable:
+Git reports it cannot change to C:/Coding/NSE/stock-options-fetcher.
+
+Limits: production execution was not exercised. The page polls every 10 seconds;
+keep it open for automatic continuation, or resume the saved basket after reload.
+No unattended entry worker was added. VOLATILITY_ADAPTIVE remains PAPER-only
+pending its out-of-sample activation requirements; normal eligible LIVE entry
+uses the existing Kite permissions/session/risk gates. Automated exits remain
+separate and unactivated. Runtime settings and databases were not modified.

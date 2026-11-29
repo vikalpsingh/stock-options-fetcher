@@ -22,16 +22,16 @@ def test_listed_selection_and_quantities(strategy,count,lots):
     b=generate(dict(expiry=EXPIRY,strategy=strategy,lots=lots),master(),26000,NOW)
     assert len(b['legs'])==count
     assert all(l['quantity']==75*lots for l in b['legs'])
-    assert b['distance']==1040 and b['target']==1200
+    assert b['distance']==520 and b['target']==1200
     short={l['option_type']:l['strike'] for l in b['legs'] if l['side']=='SELL'}
-    assert all(abs(s-26000)>=1040 for s in short.values())
+    assert all(abs(s-26000)>=520 for s in short.values())
     assert all(l['expiry']==EXPIRY for l in b['legs'])
 
 
 def test_scaling_and_policy_boundaries():
     b=generate(dict(expiry=EXPIRY,lots=6,scaling='PER_LOT'),master(),26000,NOW)
     assert b['target']==7200 and b['loss_trigger']==14700
-    for raw in ({'lots':3},{'lots':True},{'otm_points':999},{'min_otm_pct':3},{'loss_trigger':float('nan')},{'execution_mode':'LIVE'}):
+    for raw in ({'lots':3},{'lots':True},{'otm_points':499},{'min_otm_pct':1.9},{'loss_trigger':float('nan')},{'execution_mode':'INVALID'}):
         with pytest.raises(ValueError):configuration(raw)
     with pytest.raises(ValueError):generate(dict(expiry='2026-12-01'),master(),26000,NOW)
     rows=master();rows[0]['lot_size']=65
@@ -40,6 +40,18 @@ def test_scaling_and_policy_boundaries():
     rows=master()
     next(r for r in rows if r['tradingsymbol']==b['legs'][0]['symbol'])['lot_size']=65
     with pytest.raises(ValueError,match='lot sizes'):generate(dict(expiry=EXPIRY),rows,26000,NOW)
+
+
+@pytest.mark.parametrize('points,pct,distance',[(500,2,520),(900,2,900),(500,3,780),(1000,4,1040)])
+def test_strategy_config_controls_otm_distance(points,pct,distance):
+    b=generate(dict(expiry=EXPIRY,otm_points=points,min_otm_pct=pct),master(),26000,NOW)
+    assert b['distance']==distance
+    shorts={l['option_type']:l['strike'] for l in b['legs'] if l['side']=='SELL'}
+    assert 26000-shorts['PE']>=distance and shorts['CE']-26000>=distance
+    assert 26000-shorts['PE']<distance+100 and shorts['CE']-26000<distance+100
+    for side in ('PE','CE'):
+        hedge=next(l['strike'] for l in b['legs'] if l['option_type']==side and l['side']=='BUY')
+        assert hedge==shorts[side]+(-300 if side=='PE' else 300)
 
 
 def test_persistence_isolation_csrf_expiry_and_no_execution(tmp_path):
@@ -53,7 +65,7 @@ def test_persistence_isolation_csrf_expiry_and_no_execution(tmp_path):
     with pytest.raises(ValueError):r.get_preview('a',p['preview_id'],NOW+timedelta(seconds=30))
     def forbidden(*a):pytest.fail('No broker access permitted')
     for action in ('place','close'):
-        with pytest.raises(PermissionError,match='not activated'):
+        with pytest.raises(PermissionError):
             dispatch(r,'a',action,{'csrf':r.state('a')['csrf']},NOW,forbidden,forbidden,forbidden,{})
 
 
@@ -64,7 +76,7 @@ def test_strict_preview_enforces_depth_margin_and_net_loss(monkeypatch):
     for l in b['legs']:
         price=100 if l['side']=='SELL' else 60
         quotes['NFO:'+l['symbol']]=dict(timestamp=NOW,depth={'buy':[dict(price=price,quantity=1000)],'sell':[dict(price=price,quantity=1000)]})
-    context=dict(now=NOW,quotes=quotes,margin=30000,funds=50000,market_session={'new_entries_allowed':True})
+    context=dict(now=NOW,quotes=quotes,margin=30000,funds=50000,broker_available_margin=100000,broker_available_funds=50000,market_session={'new_entries_allowed':True})
     result=preview(b,context,{'max_total_nifty_defined_loss_inr':100000})
     assert result['gross_credit']==6000 and result['maximum_loss']==16600
     assert result['risk_eligible'] and result['execution_enabled'] is False
@@ -83,11 +95,26 @@ def test_ui_has_no_enabled_execution_controls():
     assert 'textContent' in html and 'csrf:state.csrf' in html
 
 
+def test_closed_market_test_never_calls_kite(tmp_path,monkeypatch):
+    repo=Repository(tmp_path/'simulation.db');repo.initialize('a')
+    b=generate(dict(expiry=EXPIRY),master(),26000,NOW)
+    p=repo.save_preview('a',{**b,'market_session':{'status':'MARKET_CLOSED'}},NOW)
+    monkeypatch.setattr('nifty3.service.get_nse_market_session',lambda now:{'status':'MARKET_CLOSED'})
+    body=dict(csrf=repo.state('a')['csrf'],confirmation=True,preview_id=p['preview_id'])
+    def forbidden(*args):pytest.fail('Simulation must never call any Kite method')
+    with pytest.raises(PermissionError):dispatch(repo,'a','test-rejection',body,NOW,forbidden,forbidden,forbidden,{})
+    result=dispatch(repo,'a','test-rejection',body,NOW+timedelta(seconds=11),forbidden,forbidden,forbidden,{})
+    assert result['state']=='TEST_REJECTED' and not result['all_filled']
+    assert [l['status'] for l in result['legs']].count('SIMULATED_REJECTION')==1
+    assert all(l['filled']==0 and l['order_id'] is None for l in result['legs'])
+    assert dispatch(repo,'a','test-rejection',body,NOW+timedelta(seconds=12),forbidden,forbidden,forbidden,{})==result
+
+
 def test_closed_market_indicative_prices_and_combined_pop(monkeypatch):
     monkeypatch.setattr('nifty3.domain.build_ticket',lambda *a:dict(checks=[],estimated_fees=100,risk={'current_defined_max_loss':0}))
     b=generate(dict(expiry=EXPIRY),master(),26000,NOW)
     quotes={'NFO:'+l['symbol']:dict(last_price=100 if l['side']=='SELL' else 60,timestamp=NOW-timedelta(days=1)) for l in b['legs']}
-    context=dict(now=NOW,quotes=quotes,vix=18,margin=30000,funds=50000,market_session={'status':'MARKET_CLOSED','new_entries_allowed':False})
+    context=dict(now=NOW,quotes=quotes,vix=18,margin=30000,funds=50000,broker_available_margin=100000,broker_available_funds=50000,market_session={'status':'MARKET_CLOSED','new_entries_allowed':False})
     result=preview(b,context,{'max_total_nifty_defined_loss_inr':100000})
     assert result['maximum_profit']==5900 and result['maximum_loss']==16600
     assert 0<result['pop_pct']<100

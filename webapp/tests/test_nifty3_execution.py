@@ -55,6 +55,7 @@ def test_four_legs_wait_for_both_hedges_and_restart(tmp_path,market):
     validator=lambda r,s:approved.append(s)
     eid=row['id'];r=advance(repo,'A',eid,broker,validator,now,confirmed=True)
     assert len(broker.orders)==2 and all(o['transaction_type']=='BUY' for o in broker.orders)
+    assert status(r)['phase']=='BUY_HEDGES' and not status(r)['hedges_filled']
     broker.fill('1');broker.fill('2',65)
     r=advance(repo,'A',eid,broker,validator,now)
     assert len(broker.orders)==2 and not status(r)['all_filled']
@@ -62,9 +63,11 @@ def test_four_legs_wait_for_both_hedges_and_restart(tmp_path,market):
     restarted=ProtectedExecutionRepository(repo.path)
     r=advance(restarted,'A',eid,broker,validator,now)
     assert len(broker.orders)==4 and approved.count('SELL')==2
+    assert status(r)['phase']=='SELL_EXECUTION' and status(r)['hedges_filled']
     broker.fill('3');broker.fill('4')
     r=advance(restarted,'A',eid,broker,validator,now)
     assert status(r)['all_filled']
+    assert status(r)['phase']=='COMPLETE' and not status(r)['can_continue']
     advance(restarted,'A',eid,broker,validator,now)
     assert len(broker.orders)==4
 
@@ -79,3 +82,58 @@ def test_countdown_ownership_and_modify_timeout_no_retry(tmp_path,market):
     assert r['modification']['status']=='UNKNOWN' and len(broker.modifications)==1
     with pytest.raises(PermissionError):modify_pending(repo,'A',eid,broker,{'1':21},validator,now,confirmed=True)
     assert len(broker.modifications)==1
+
+@pytest.mark.parametrize('accepted',[True,False])
+def test_timeout_recovery_never_duplicates_buy(tmp_path,market,accepted):
+    repo,row,broker,now=setup(tmp_path,market)
+    original=broker.place_order
+    calls=[]
+    def uncertain(payload):
+        calls.append(payload)
+        if len(calls)==1:
+            if accepted:original(payload)
+            raise TimeoutError('synthetic disconnect')
+        return original(payload)
+    broker.place_order=uncertain
+    result=advance(repo,'A',row['id'],broker,lambda *a:None,now,confirmed=True)
+    result=advance(repo,'A',row['id'],broker,lambda *a:None,now)
+    assert len(calls)==(2 if accepted else 1)
+    assert all(o['transaction_type']=='BUY' for o in broker.orders)
+    assert not status(result)['hedges_filled']
+
+
+def test_real_kite_adapter_buy_fill_sell_sequence(tmp_path,market,monkeypatch):
+    from types import SimpleNamespace
+    import kite_broker_adapter as adapter
+    repo,row,broker,now=setup(tmp_path,market)
+    monkeypatch.setenv('TRADING_APP_DB_PATH',str(tmp_path/'pnl.db'))
+    monkeypatch.setattr(adapter,'pre_order_risk_check',lambda *a,**kw:SimpleNamespace(allowed=True))
+    monkeypatch.setattr(adapter,'snapshot_from_kite_positions',lambda *a,**kw:[])
+    class FakeSDK:
+        def positions(self):return broker.get_positions()
+        def orders(self):return broker.get_orders()
+        def order_trades(self,oid):return broker.get_order_trades(oid)
+        def place_order(self,**payload):return broker.place_order(payload)['order_id']
+    kite=adapter.KiteBrokerAdapter(FakeSDK(),paper_trading=False,account_id='A')
+    eid=row['id']
+    advance(repo,'A',eid,kite,lambda *a:None,now,confirmed=True)
+    assert [o['transaction_type'] for o in broker.orders]==['BUY','BUY']
+    broker.fill('1');broker.fill('2',65)
+    advance(repo,'A',eid,kite,lambda *a:None,now)
+    assert len(broker.orders)==2
+    broker.fill('2')
+    observed=[]
+    def validate(r,stage):
+        if stage=='SELL':
+            assert all(l['filled']==l['payload']['quantity'] for l in r['legs'] if l['payload']['transaction_type']=='BUY')
+            observed.append(stage)
+    result=advance(repo,'A',eid,kite,validate,now)
+    assert observed==['SELL','SELL']
+    assert [o['transaction_type'] for o in broker.orders]==['BUY','BUY','SELL','SELL']
+    assert not status(result)['all_filled']
+    broker.fill('3');broker.fill('4')
+    restarted=type(repo)(repo.path)
+    result=advance(restarted,'A',eid,kite,validate,now)
+    assert status(result)['all_filled']
+    advance(restarted,'A',eid,kite,validate,now)
+    assert len(broker.orders)==4

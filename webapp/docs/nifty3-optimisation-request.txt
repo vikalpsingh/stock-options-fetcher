@@ -1,0 +1,1572 @@
+# NIFTY 3.0 — Quantitative Strategy Optimisation, Dynamic Iron Condor and Capital Protection
+
+Act as a senior quantitative options trader, derivatives risk manager, Python architect, trading application developer and Zerodha Kite Connect API specialist.
+
+Enhance my existing NIFTY 3.0 application.
+
+The existing strategy has shown negative annual returns during backtesting. The current approach uses fixed 1,000-point OTM short strikes, 300-point protective hedges, a ₹1,200 profit target and ₹2,450 stop loss.
+
+The objective is to investigate and correct the negative expectancy rather than simply increase position size or optimise for a higher probability of profit.
+
+Implement the following five improvements:
+
+1. Improve reward-to-risk ratio.
+2. Replace fixed OTM distance with dynamic strike selection.
+3. Separate intraday and positional strategies.
+4. Introduce mandatory NO TRADE market regimes.
+5. Enforce strict capital protection and intelligent position sizing.
+
+Capital preservation has priority over premium income, trade frequency and probability of profit.
+
+## PHASE 1 — Understand and preserve the existing application
+
+Inspect the existing codebase before making changes.
+
+Identify:
+
+- NIFTY 3.0 frontend and backend.
+- Existing strategy generation service.
+- Kite Connect API integration.
+- Funds and margin services.
+- Option chain and Greeks calculation.
+- Existing market intelligence service.
+- NIFTY Market Decision GPT plugin integration.
+- Historical backtesting engine.
+- Active basket monitoring.
+- Order execution state machine.
+- Database and scheduler.
+- Profit target and stop-loss implementation.
+- Existing risk validation services.
+
+Preserve all functioning capabilities.
+
+Create a versioned configuration for the improved strategy within the existing NIFTY 3.0 page.
+
+Support two strategy versions:
+
+- LEGACY: Existing NIFTY 3.0 for historical comparison.
+- OPTIMISED: New volatility-adaptive NIFTY 3.0.
+
+Do not permit the legacy mode to bypass mandatory capital protection rules during live execution.
+
+Do not modify or overwrite historical backtest results.
+
+## PHASE 2 — Diagnose the existing strategy's negative expectancy
+
+Before optimising the strategy, enhance the backtesting engine to generate a detailed strategy performance report.
+
+Calculate:
+
+- Total trades.
+- Winning trades.
+- Losing trades.
+- Win rate.
+- Average winning trade.
+- Average losing trade.
+- Largest winning trade.
+- Largest losing trade.
+- Gross profit.
+- Gross loss.
+- Total brokerage and statutory charges.
+- Estimated slippage.
+- Net profit or loss.
+- Profit factor.
+- Net expectancy per trade.
+- Maximum drawdown.
+- Maximum consecutive losses.
+- Average holding period.
+- Return on deployed margin.
+- Return on allocated capital.
+- Maximum adverse excursion (MAE).
+- Maximum favourable excursion (MFE).
+- Monthly and yearly returns.
+
+Calculate expectancy using:
+
+```python
+expectancy = (
+    win_rate * average_gross_win
+    - (1 - win_rate) * average_gross_loss
+    - average_round_trip_cost
+)
+```
+
+Use actual realised net trade returns as the authoritative net expectancy calculation.
+
+Avoid deducting costs twice.
+
+Calculate breakeven win rate:
+
+```python
+breakeven_win_rate = (
+    average_gross_loss + average_round_trip_cost
+) / (
+    average_gross_win + average_gross_loss
+)
+```
+
+For the existing configuration:
+
+- Profit target: ₹1,200.
+- Stop loss: ₹2,450.
+- Breakeven win rate before costs: approximately 67.12%.
+- With ₹300 illustrative round-trip costs: approximately 75.34%.
+
+Generate a loss attribution report identifying whether losses are associated with:
+
+- Strong trending markets.
+- Rising India VIX.
+- Expiry-specific IV expansion.
+- Low initial net credit.
+- Excessively distant short strikes.
+- Wide hedge widths.
+- Large overnight gaps.
+- Poor reward-to-risk ratio.
+- Transaction costs.
+- Entry time.
+- Exit time.
+- Stop-loss execution delays.
+- Partial fills.
+- Differences between historical model prices and executable prices.
+
+Display performance segmented by:
+
+- Market regime.
+- Entry hour.
+- Expiry DTE.
+- Short option delta.
+- Hedge width.
+- Net credit efficiency.
+- India VIX range.
+- Intraday versus positional.
+- Day of week.
+- Exit reason.
+
+Do not assume a single cause for the historical losses. Identify the actual contributing factors from available data.
+
+## PHASE 3 — Implement separate trading modes
+
+Add a trading mode selector:
+
+INTRADAY | POSITIONAL
+
+Each mode must have its own entry conditions, expiry selection, holding period, profit target, stop loss and exit rules.
+
+### Mode A — Intraday
+
+Purpose:
+
+Capture short-term premium contraction and favourable range-bound movements without overnight exposure.
+
+Initial research configuration:
+
+```json
+{
+  "mode": "INTRADAY",
+  "default_lots": 1,
+  "supported_lots": [1, 2, 4, 6],
+  "entry_start_time": "09:45",
+  "last_entry_time": "13:00",
+  "hard_exit_time": "14:40",
+  "profit_target_per_lot": 1200,
+  "stop_loss_per_lot": 1200,
+  "minimum_planned_reward_risk": 1.0,
+  "maximum_entries_per_day": 1,
+  "daily_loss_limit": 5000,
+  "allow_overnight": false,
+  "auto_entry_enabled": false
+}
+```
+
+Backtest separately:
+
+- 7–14 calendar DTE.
+- 15–21 calendar DTE.
+- 21–35 calendar DTE.
+
+Do not automatically select the shortest available expiry.
+
+Avoid expiry-day entries in the initial implementation.
+
+Test entry times:
+
+- 09:45.
+- 10:15.
+- 10:45.
+- 11:00.
+- 11:30.
+
+Test profit target and stop-loss combinations:
+
+| Target per lot | Stop per lot |
+|---:|---:|
+| ₹1,200 | ₹2,450 — legacy baseline |
+| ₹1,200 | ₹1,200 |
+| ₹1,500 | ₹1,000 |
+| ₹1,500 | ₹1,500 |
+| ₹2,000 | ₹1,200 |
+| ₹2,000 | ₹1,500 |
+
+Also test targets based on percentages of initial net credit.
+
+Do not assume a tighter stop improves profitability. Measure premature exits, stop frequency, average realised loss and net expectancy.
+
+Reject an entry when the selected profit target is not achievable within the strategy's conservative maximum available credit after costs.
+
+Clearly distinguish:
+
+- Gross P&L.
+- Net P&L after estimated costs.
+- Target per lot.
+- Target per complete basket.
+
+Do not accidentally apply lot multipliers twice.
+
+Calculate all operational exit triggers using complete basket net P&L rather than individual option-leg P&L.
+
+Add optional profit protection:
+
+- Activate trailing protection after reaching 75% of the profit target.
+- Lock in 50% of the target as the initial trailing floor.
+- Ratchet the floor upwards as basket profit improves.
+
+Treat these trailing settings as separate backtest variants.
+
+Do not activate them by default in live trading until validated.
+
+### Mode B — Positional
+
+Purpose:
+
+Capture theta decay over multiple trading sessions using defined-risk monthly option structures.
+
+Initial research configuration:
+
+```json
+{
+  "mode": "POSITIONAL",
+  "default_lots": 1,
+  "supported_lots": [1, 2, 4, 6],
+  "minimum_dte": 21,
+  "maximum_dte": 35,
+  "profit_capture_pct": 40,
+  "stop_loss_credit_multiple": 0.40,
+  "maximum_holding_trading_sessions": 10,
+  "exit_before_expiry_trading_sessions": 5,
+  "allow_overnight": true,
+  "allow_averaging": false,
+  "auto_entry_enabled": false
+}
+```
+
+Define positional profit target as:
+
+```python
+profit_target = initial_net_credit_rupees * 0.40
+```
+
+Define initial operational stop as a basket net loss equal to 40% of initial net credit:
+
+```python
+stop_loss = initial_net_credit_rupees * 0.40
+```
+
+Example:
+
+Initial net credit: ₹10,000.
+
+Profit target: ₹4,000.
+
+Operational stop loss: ₹4,000.
+
+The theoretical maximum loss remains independently calculated.
+
+Backtest:
+
+- Profit capture: 25%, 30%, 40%, 50% and 60%.
+- Operational loss: 30%, 40%, 50% and 75% of initial credit.
+- Maximum holding period: 3, 5, 7 and 10 trading sessions.
+
+Exit at the earliest applicable condition:
+
+- Profit target achieved.
+- Operational stop reached.
+- Maximum holding period reached.
+- Five trading sessions remaining before expiry.
+- Confirmed risk invalidation.
+- Manual exit.
+
+Add optional breakeven protection after the basket reaches 50% of its profit target.
+
+Do not activate breakeven protection immediately after entry.
+
+Define a breakeven exit using estimated net P&L after round-trip charges.
+
+Account for overnight gaps and actual executable exit prices. Operational stops cannot guarantee maximum realised loss.
+
+## PHASE 4 — Implement market intelligence and regime classification
+
+Create or enhance a NiftyMarketRegimeService.
+
+Calculate market indicators at runtime using verified market data.
+
+Do not use GPT-generated or assumed values as a substitute for market data.
+
+### Market data requirements
+
+Retrieve:
+
+- NIFTY spot.
+- Relevant liquid NIFTY futures contract.
+- India VIX.
+- Selected-expiry ATM implied volatility.
+- Expiry-specific IV change.
+- Historical candles.
+- Futures volume.
+- Market breadth where available.
+- Option chain bid/ask.
+- Option chain open interest.
+- Option chain volume.
+- Major scheduled macroeconomic events.
+
+Calculate locally:
+
+- EMA 20.
+- EMA 50.
+- RSI 14.
+- ADX 14.
+- ATR 14.
+- Futures session VWAP.
+- VWAP slope.
+- Opening range high and low.
+- Higher-high and lower-low structure.
+- Realised volatility.
+- Expected move.
+- Option Greeks.
+- Net basket delta, gamma, theta and vega.
+
+Use the NIFTY futures contract for volume-based VWAP.
+
+Do not calculate volume-based VWAP from index spot candles without valid volume.
+
+Use completed candles only when generating historical and live entry signals.
+
+### Recommended chart configuration
+
+| Timeframe | Purpose |
+|---|---|
+| 1 minute | Execution and risk monitoring |
+| 5 minutes | Entry confirmation and opening range |
+| 15 minutes | Primary trend classification |
+| 1 hour | Broader market structure |
+| Daily | Positional trend and volatility context |
+
+### Market regime scoring
+
+Generate a 0–100 Iron Condor Suitability Score.
+
+Suggested initial weights:
+
+| Component | Maximum score |
+|---|---:|
+| ADX and trend strength | 20 |
+| Futures VWAP and mean reversion | 20 |
+| Opening range behaviour | 15 |
+| Expiry IV and volatility stability | 20 |
+| EMA convergence | 10 |
+| Option-chain confirmation | 10 |
+| Market breadth | 5 |
+| Total | 100 |
+
+Make all thresholds and weights configurable for research.
+
+Missing mandatory inputs must not receive invented scores.
+
+Display unavailable inputs as UNKNOWN.
+
+If mandatory risk inputs are unavailable, block live entry regardless of the total score.
+
+### Initial market regime thresholds
+
+SIDEWAYS:
+
+- ADX 14 below 20 on 15-minute candles.
+- Futures price repeatedly mean-reverting around VWAP.
+- No confirmed opening range breakout.
+- Limited EMA 20 and EMA 50 divergence.
+- Expiry-specific IV stable or declining.
+- No major directional market structure.
+
+MILD_BULLISH:
+
+- Futures price above VWAP.
+- Higher lows.
+- EMA 20 above EMA 50.
+- Improving breadth.
+- Moderate directional strength.
+
+MILD_BEARISH:
+
+- Futures price below VWAP.
+- Lower highs.
+- EMA 20 below EMA 50.
+- Weakening breadth.
+- Moderate directional strength.
+
+STRONG_BREAKOUT:
+
+- ADX above 25 and rising.
+- Confirmed opening range breakout with supporting price structure.
+- Persistent movement away from VWAP.
+
+VOLATILITY_EXPANSION:
+
+- Expiry IV increasing sharply.
+- India VIX rising materially.
+- Large ATR-relative price movement.
+- Option premium expansion across multiple strikes.
+
+UNKNOWN:
+
+- Insufficient data.
+- Stale data.
+- Conflicting signals that cannot be resolved.
+
+### Strategy routing
+
+| Market regime | Decision |
+|---|---|
+| SIDEWAYS | Iron Condor candidate |
+| MILD_BULLISH | Bull Put Spread watch |
+| MILD_BEARISH | Bear Call Spread watch |
+| STRONG_BREAKOUT | NO TRADE |
+| VOLATILITY_EXPANSION | NO TRADE |
+| UNKNOWN | NO TRADE |
+
+Do not automatically execute directional credit spreads unless they have independently passed backtesting and risk validation.
+
+Iron condor entry eligibility:
+
+- Score 80–100: Eligible, subject to all risk gates.
+- Score 65–79: WATCH only.
+- Score below 65: NO TRADE.
+
+These are initial research thresholds, not empirically validated probabilities.
+
+## PHASE 5 — Mandatory NO TRADE engine
+
+Implement a hard-veto system independent of the suitability score.
+
+Block fresh iron condor entries when:
+
+- Strong confirmed trend.
+- Opening range breakout.
+- Expiry IV expanding rapidly.
+- India VIX above the configured maximum.
+- India VIX too low to provide adequate premium.
+- Insufficient option-chain liquidity.
+- Stale or missing market data.
+- Bid/ask spreads too wide.
+- Major scheduled event within the relevant holding window.
+- Minimum net credit efficiency not satisfied.
+- Maximum loss exceeds risk limits.
+- Margin utilisation exceeds limits.
+- Existing unresolved or unhedged positions.
+- Daily loss limit reached.
+- Two consecutive operational stop losses within the configured review period.
+- Broker API or order reconciliation failure.
+
+Suggested initial research settings:
+
+```json
+{
+  "india_vix_min": 11,
+  "india_vix_max": 24,
+  "adx_sideways_threshold": 20,
+  "adx_breakout_threshold": 25,
+  "vix_intraday_rise_veto_pct": 5,
+  "expiry_iv_rise_veto_vol_points": 1.5,
+  "expiry_iv_observation_minutes": 30,
+  "opening_range_minutes": 30,
+  "breakout_confirmation_candles": 2,
+  "minimum_condor_score": 80
+}
+```
+
+Define the VIX percentage change relative to the previous close.
+
+Define expiry IV change in absolute volatility percentage points over the specified observation window.
+
+These thresholds must be independently configurable and backtested.
+
+Return structured NO TRADE reasons.
+
+Example:
+
+```json
+{
+  "decision": "NO_TRADE",
+  "market_regime": "VOLATILITY_EXPANSION",
+  "suitability_score": 48,
+  "hard_veto": true,
+  "reasons": [
+    "ADX above configured threshold",
+    "Expiry IV accelerating",
+    "Insufficient credit efficiency"
+  ]
+}
+```
+
+NO TRADE is a valid and expected strategy outcome.
+
+Never force a trade recommendation simply because the market is open.
+
+## PHASE 6 — Replace fixed OTM selection with dynamic strike optimisation
+
+Create a DynamicStrikeOptimizer service.
+
+Do not hardcode short strikes at 1,000 points from NIFTY.
+
+Retain fixed-distance mode only for comparative backtesting.
+
+### Step 1 — Select expiry
+
+Use actual listed expiries and exchange instrument metadata.
+
+Respect the selected trading mode and DTE configuration.
+
+Calculate calendar DTE and trading-session DTE separately.
+
+Use the relevant holiday calendar and actual listed expiry dates.
+
+Never hardcode historical or current exchange lot sizes.
+
+### Step 2 — Calculate expiry-specific expected move
+
+Using annualised implied volatility:
+
+```python
+expected_move = (
+    underlying_reference_price
+    * annualized_iv
+    * sqrt(time_to_expiry_years)
+)
+```
+
+Use consistent decimal IV units.
+
+Also calculate the ATM straddle-based expected move as a secondary market estimate.
+
+Use expiry-specific implied volatility rather than India VIX alone.
+
+Treat expected move as an estimate, not a guaranteed price boundary.
+
+Display:
+
+- Expected move in points.
+- Expected move percentage.
+- Estimated upper and lower range.
+- Difference between IV-based and straddle-based estimates.
+
+### Step 3 — Calculate option Greeks
+
+Calculate or retrieve verified:
+
+- Delta.
+- Gamma.
+- Theta.
+- Vega.
+- Implied volatility.
+
+Use a consistent pricing model and market inputs.
+
+Account for:
+
+- Time to expiry.
+- Risk-free rate.
+- Futures basis or forward price.
+- Correct option type.
+- Strike price.
+- Executable option premium.
+
+Where Kite does not directly provide the required Greeks, calculate them locally from valid option quotes.
+
+Reject invalid, stale or arbitrage-inconsistent IV solutions.
+
+### Step 4 — Generate short strike candidates
+
+Test absolute short-option delta bands:
+
+- Conservative: 0.10–0.15.
+- Balanced: 0.15–0.20.
+- Higher credit: 0.20–0.25.
+- Experimental: 0.25–0.30.
+
+Initial default:
+
+```json
+{
+  "short_delta_min": 0.15,
+  "short_delta_max": 0.25,
+  "short_delta_target": 0.20
+}
+```
+
+Evaluate short PE and short CE independently.
+
+Ensure:
+
+```text
+Long PE strike < Short PE strike < NIFTY reference price
+NIFTY reference price < Short CE strike < Long CE strike
+```
+
+Evaluate candidate distance relative to expected move.
+
+Backtest strike distance requirements of:
+
+- 0.75 × expected move.
+- 1.00 × expected move.
+- 1.25 × expected move.
+
+Do not assume every delta band and expected-move requirement can be satisfied simultaneously.
+
+If no feasible candidate passes both constraints, return NO TRADE.
+
+Never relax the risk requirements automatically to manufacture a recommendation.
+
+### Step 5 — Dynamically select hedge widths
+
+Evaluate available listed strikes corresponding to:
+
+```python
+candidate_hedge_widths = [
+    100, 150, 200, 250, 300
+]
+```
+
+Support symmetrical and optional asymmetrical wings.
+
+Initial default: symmetrical wings.
+
+For every candidate, calculate:
+
+- Short PE premium.
+- Short CE premium.
+- Long PE cost.
+- Long CE cost.
+- Conservative net credit.
+- Maximum theoretical loss.
+- Credit efficiency.
+- Breakeven points.
+- Breakeven distance.
+- Net basket Greeks.
+- Estimated costs.
+- Liquidity.
+- Required margin.
+
+Use bid-side executable prices for selling and ask-side executable prices for buying, with conservative slippage assumptions.
+
+Do not use LTP alone for trade approval.
+
+### Step 6 — Calculate minimum credit efficiency
+
+For a standard credit iron condor:
+
+```python
+net_credit_points = (
+    short_pe_premium
+    + short_ce_premium
+    - long_pe_premium
+    - long_ce_premium
+)
+
+max_wing_width = max(
+    short_pe_strike - long_pe_strike,
+    long_ce_strike - short_ce_strike
+)
+
+credit_efficiency = (
+    net_credit_points / max_wing_width
+)
+```
+
+Initial minimum credit efficiency: 25%.
+
+Backtest:
+
+- 15%.
+- 20%.
+- 25%.
+- 30%.
+- 40%.
+
+Calculate cost-adjusted credit efficiency separately.
+
+For example:
+
+300-point wings and 30-point net credit:
+
+Credit efficiency = 10%.
+
+200-point wings and 60-point net credit:
+
+Credit efficiency = 30%.
+
+Prefer candidates providing adequate credit relative to risk, but do not assume higher credit efficiency automatically implies better expectancy.
+
+Higher credit may require closer strikes and greater directional sensitivity.
+
+### Step 7 — Rank feasible candidates
+
+First apply every hard risk gate.
+
+Only rank candidates that pass.
+
+Suggested initial ranking weights:
+
+| Component | Weight |
+|---|---:|
+| Credit efficiency | 20% |
+| Breakeven safety | 20% |
+| Delta neutrality | 15% |
+| Historical expectancy for comparable setups | 20% |
+| Liquidity and execution quality | 15% |
+| Margin efficiency | 10% |
+
+Do not use future backtest outcomes when calculating historical candidate scores.
+
+If historical expectancy is unavailable, mark that component unavailable and transparently use a research-only scoring configuration.
+
+Return the top three feasible candidates.
+
+Do not automatically select the highest-premium candidate.
+
+## PHASE 7 — Optimise capital protection
+
+Reuse and enhance the existing NiftyRiskManager.
+
+All limits are mandatory backend validations.
+
+### Rule A — Maximum loss per lot
+
+Hard maximum theoretical loss per lot:
+
+₹10,000.
+
+For a standard four-leg same-expiry credit iron condor:
+
+```python
+max_loss_per_lot = (
+    max_wing_width - net_credit_points
+) * exchange_lot_size
+```
+
+Include conservative transaction charges and adverse execution buffers.
+
+Cross-check with an independent expiry payoff calculator.
+
+Do not apply slippage twice if it is already included in conservative premium prices.
+
+Reject candidates exceeding ₹10,000 per lot.
+
+### Rule B — Maximum loss per basket
+
+Hard maximum theoretical loss per basket:
+
+₹25,000.
+
+```python
+max_basket_loss = (
+    max_loss_per_lot * selected_lots
+    + basket_level_costs_and_buffers
+)
+```
+
+Use correctly allocated costs without double-counting per-lot charges.
+
+Reject any basket exceeding ₹25,000.
+
+This rule takes priority over available margin.
+
+### Rule C — Maximum account margin utilisation
+
+Retrieve current Kite Funds data using the existing FundsService.
+
+Use verified available margin, reconciled used margin and usable cash.
+
+Let:
+
+A = available margin.
+
+U = existing used margin.
+
+T = total margin capacity on a consistent broker basis.
+
+R = outstanding reservations not already reflected in broker funds.
+
+M = proposed incremental peak execution margin, including safety buffer.
+
+Enforce:
+
+```python
+R + M <= 0.50 * A
+```
+
+AND:
+
+```python
+U + R + M <= 0.50 * T
+```
+
+Calculate:
+
+```python
+permitted_new_margin = max(
+    0,
+    min(
+        0.50 * A,
+        0.50 * T - U
+    ) - R
+)
+```
+
+Never allow the total account margin utilisation to exceed 50% through a new risk-increasing order.
+
+Do not double-count broker-reported margin or collateral.
+
+Use actual Kite basket margin calculations, including initial, final and intermediate execution-stage requirements.
+
+Do not assume margin scales linearly with lots.
+
+Include a configurable margin estimation buffer of 10% within the permitted limit.
+
+### Rule D — Maximum loss must be cash-backed
+
+Enforce:
+
+```python
+new_basket_max_loss < verified_usable_cash
+```
+
+AND:
+
+```python
+existing_reserved_risk \
+    + pending_reserved_risk \
+    + new_basket_max_loss \
+    < verified_usable_cash
+```
+
+Reconcile existing risk reservations, stock PUT delivery obligations and other cash commitments exactly once.
+
+Pledged equity collateral is not equivalent to loss-bearing cash.
+
+If usable cash cannot be verified, return NO TRADE.
+
+### Rule E — Intelligent lot selection
+
+Independently evaluate:
+
+```python
+supported_lots = [1, 2, 4, 6]
+```
+
+For each lot configuration, calculate actual:
+
+- Basket margin.
+- Peak execution margin.
+- Maximum theoretical loss.
+- Estimated operational stop loss.
+- Projected margin utilisation.
+- Cash risk requirement.
+- Existing account exposure.
+- Remaining daily loss budget.
+
+Permit only configurations satisfying every mandatory rule.
+
+Example:
+
+Maximum theoretical loss per lot: ₹8,500.
+
+| Lots | Maximum basket loss | Result |
+|---:|---:|---|
+| 1 | ₹8,500 | Eligible |
+| 2 | ₹17,000 | Eligible |
+| 4 | ₹34,000 | Block |
+| 6 | ₹51,000 | Block |
+
+In this example, maximum eligible selection is two lots, even if broker margin is sufficient for six.
+
+Never silently reduce the requested quantity and place the order.
+
+Require the user to explicitly select an eligible quantity.
+
+If no configuration passes, disable order placement.
+
+### Rule F — Daily capital protection
+
+Initial maximum daily operational loss: ₹5,000 across NIFTY 3.0.
+
+Include:
+
+- Realised net P&L for the trading day.
+- Current adverse unrealised P&L attributable to the trading day.
+- Relevant outstanding risk commitments.
+
+Avoid double-counting carried-forward positional losses.
+
+When the limit is breached:
+
+- Block new entries.
+- Cancel outstanding risk-increasing entry orders.
+- Trigger configured risk-reduction workflow.
+- Display a critical risk alert.
+
+Do not allow realised profits to automatically expand the approved daily loss budget.
+
+Operational loss thresholds are not guaranteed execution prices.
+
+## PHASE 8 — Optional Titan Condor research mode
+
+Introduce an experimental five-leg structure for backtesting only.
+
+Standard four-leg iron condor:
+
+- SELL PE.
+- BUY lower-strike PE hedge.
+- SELL CE.
+- BUY higher-strike CE hedge.
+
+Titan variation:
+
+- Add an additional BUY CE above the existing long call strike.
+
+Test additional hedge distances:
+
+- 100 points beyond the long CE.
+- 200 points beyond the long CE.
+- 300 points beyond the long CE.
+
+Test additional long CE quantities of 25%, 50% and 100% of the short CE exposure, only when whole exchange lots permit.
+
+Calculate the complete piecewise expiry payoff across all five legs.
+
+Do not reuse the standard four-leg iron condor payoff formula for non-standard leg ratios.
+
+Calculate all breakeven points, including any additional upside breakeven.
+
+Measure:
+
+- Reduction in upside tail risk.
+- Additional premium cost.
+- Change in theta.
+- Change in vega.
+- Change in downside maximum loss.
+- Change in net expectancy.
+- Change in drawdown.
+- Margin impact.
+
+Simulate spot movement and volatility shocks before expiry.
+
+Include scenarios:
+
+- NIFTY ±1%.
+- NIFTY ±2%.
+- NIFTY ±3%.
+- NIFTY ±5%.
+- NIFTY ±10%.
+- IV increases of 2, 5 and 10 volatility points.
+
+Do not treat T+0 simulated P&L as a guaranteed maximum loss.
+
+Do not enable Titan Condor for live execution unless its out-of-sample results justify the additional hedge cost.
+
+## PHASE 9 — Enhance the NIFTY 3.0 frontend
+
+Organise the existing page into the following sections.
+
+### Section A — Market Intelligence
+
+Display:
+
+- NIFTY spot.
+- NIFTY futures.
+- India VIX.
+- Expiry IV.
+- IV change.
+- EMA 20.
+- EMA 50.
+- ADX.
+- RSI.
+- ATR.
+- Futures VWAP.
+- Opening range.
+- Expected move.
+- Market regime.
+- Condor suitability score.
+- Data timestamp.
+
+Display a clear decision:
+
+TRADE ELIGIBLE / WATCH / NO TRADE.
+
+### Section B — Strategy Configuration
+
+Provide controls for:
+
+- Legacy or Optimised mode.
+- Intraday or Positional.
+- Expiry.
+- Delta band.
+- Expected-move multiplier.
+- Dynamic hedge width.
+- Minimum credit efficiency.
+- Profit target.
+- Stop loss.
+- Maximum holding period.
+- Lots.
+- Additional Titan hedge in research mode.
+
+Use existing application styling and components.
+
+### Section C — Recommended Strategies
+
+Display the top three eligible candidates.
+
+For each candidate show:
+
+- Expiry.
+- Short PE strike.
+- Long PE strike.
+- Short CE strike.
+- Long CE strike.
+- Short option deltas.
+- Net credit.
+- Credit efficiency.
+- Lower breakeven.
+- Upper breakeven.
+- Maximum profit.
+- Maximum theoretical loss.
+- Required margin.
+- Net basket Greeks.
+- Reward-to-risk ratio.
+- Market regime compatibility.
+- Detailed recommendation reasons.
+
+Clearly distinguish theoretical expiry reward-to-risk from operational target-to-stop ratio.
+
+### Section D — Capital Protection
+
+Display:
+
+- Available margin.
+- Available cash.
+- Verified usable cash.
+- Used margin.
+- Current account margin utilisation.
+- Permitted additional margin.
+- Maximum loss per lot.
+- Maximum basket loss.
+- Existing reserved risk.
+- Remaining cash risk capacity.
+- Remaining daily loss budget.
+- Maximum permitted lots.
+
+Show all supported lot configurations and their pass/fail results.
+
+Disable ineligible selections.
+
+### Section E — Payoff and Stress Testing
+
+Display:
+
+- Expiry payoff curve.
+- T+0 simulated payoff.
+- T+1 simulated payoff.
+- T+5 simulated payoff where applicable.
+- Breakeven boundaries.
+- Current NIFTY spot.
+- Expected move range.
+- Maximum loss zones.
+- Stress-test results.
+
+Allow user-configurable spot and IV shocks.
+
+Use proper payoff calculations for every leg and signed quantity.
+
+Label simulated results as estimates.
+
+### Section F — Active Basket Monitoring
+
+Preserve the existing expiry-based basket monitoring.
+
+Display:
+
+- Strategy ID.
+- Account.
+- Trading mode.
+- Strategy version.
+- Expiry.
+- Entry timestamp.
+- Entry credit.
+- Current basket P&L.
+- Net P&L after estimated exit costs.
+- Maximum theoretical loss.
+- Remaining risk from current valuation.
+- Profit target.
+- Operational stop loss.
+- Trailing floor.
+- Remaining DTE.
+- Net Greeks.
+- Current market regime.
+- Hedge integrity.
+- Exit status.
+
+Add manual Close Basket and Close All functionality using the existing coordinated exit workflow.
+
+### Section G — Strategy Performance
+
+Display:
+
+- Today.
+- Current week.
+- Current month.
+- Current year.
+- Historical backtest.
+
+Compare Legacy versus Optimised.
+
+Include:
+
+- Net P&L.
+- Expectancy.
+- Win rate.
+- Profit factor.
+- Average win.
+- Average loss.
+- Drawdown.
+- Transaction costs.
+- Number of NO TRADE decisions.
+- Return on allocated capital.
+
+## PHASE 10 — Integrate NIFTY Market Decision GPT plugin
+
+Reuse the existing NIFTY Market Decision integration where available.
+
+Runtime calculations should be the authoritative source for:
+
+- Market regime.
+- ADX.
+- EMA.
+- VWAP.
+- ATR.
+- India VIX.
+- Expiry IV.
+- Greeks.
+- Option prices.
+- Margin.
+- Maximum loss.
+- Position sizing.
+
+Use GPT for:
+
+- Market interpretation.
+- Global market context.
+- Relevant macroeconomic event explanation.
+- Strategy reasoning.
+- Risk summaries.
+- Analysis of conflicting indicators.
+
+Add an optional button:
+
+Analyse with NIFTY Market Decision
+
+Send verified market data and existing positions as structured input.
+
+Require structured JSON output:
+
+```json
+{
+  "market_regime": "SIDEWAYS",
+  "market_direction": "NEUTRAL",
+  "decision": "IRON_CONDOR_WATCH",
+  "suitability_score": 82,
+  "confidence": "MODERATE",
+  "market_data_timestamp": null,
+  "strategy_candidates": [],
+  "risk_flags": [],
+  "hard_veto_reasons": [],
+  "reasoning": [],
+  "data_quality": "VERIFIED_OR_INCOMPLETE"
+}
+```
+
+The example values are placeholders defining the response schema.
+
+Do not treat the GPT confidence score as a calibrated probability.
+
+Do not allow GPT to:
+
+- Override backend risk limits.
+- Fabricate option prices or Greeks.
+- Execute orders directly.
+- Approve unavailable market data.
+- Increase maximum lot size.
+- Override NO TRADE vetoes.
+- Modify live risk settings.
+
+If GPT is unavailable, runtime strategy generation must continue using verified local calculations.
+
+If required runtime market data is unavailable, block entry even if GPT provides a positive recommendation.
+
+## PHASE 11 — Safe entry and coordinated exit
+
+Preserve and strengthen the existing order state machine.
+
+Entry sequence:
+
+1. Fetch fresh broker funds, positions, orders and quotes.
+2. Validate market regime.
+3. Validate all selected strikes.
+4. Recalculate actual basket margin.
+5. Recalculate maximum loss.
+6. Validate selected lot size.
+7. Reserve margin and risk capacity.
+8. Place protective BUY orders first.
+9. Confirm actual hedge fills.
+10. Revalidate remaining execution stages.
+11. Place SELL orders only against confirmed matching hedges.
+12. Reconcile all four legs.
+13. Mark basket ACTIVE only after broker confirmation.
+
+Use account-level locking and idempotent strategy identifiers.
+
+Prevent duplicate orders and concurrent over-allocation.
+
+Never create naked short exposure.
+
+On partial fills, cancel or recover safely.
+
+Do not remove protective hedges while corresponding short positions remain open.
+
+Exit sequence:
+
+1. Cancel pending risk-increasing orders.
+2. Buy back short PE and CE positions.
+3. Confirm actual short quantities are closed.
+4. Sell protective long options.
+5. Reconcile broker positions.
+6. Record realised P&L.
+7. Release risk reservations.
+
+Do not block risk-reducing exits because the account has breached an entry risk limit.
+
+Preserve the existing 60-second monitoring scheduler.
+
+Where available, also use streaming prices and order updates for faster risk detection.
+
+Do not depend exclusively on a once-per-minute scheduler during rapid market movements.
+
+Intraday mode must use the mandatory 14:40 IST exit workflow.
+
+Positional mode must not be closed automatically at 14:40 solely because the intraday exit scheduler runs.
+
+Persist trading mode at strategy level.
+
+## PHASE 12 — Backtesting framework
+
+Do not deploy all changes directly to live trading.
+
+Run separate comparative backtests.
+
+### Experiment A — Baseline
+
+Existing NIFTY 3.0:
+
+- Fixed 1,000-point short strikes.
+- Fixed 300-point wings.
+- ₹1,200 target.
+- ₹2,450 stop.
+- Existing entry rules.
+
+### Experiment B — Exit optimisation
+
+Keep existing entry logic.
+
+Change only profit targets and operational stops.
+
+### Experiment C — Dynamic strike selection
+
+Keep baseline exits.
+
+Replace fixed strikes with delta and expected-move selection.
+
+### Experiment D — Dynamic hedge width
+
+Use dynamic strikes.
+
+Compare available wing widths and minimum credit efficiency.
+
+### Experiment E — Market regime filtering
+
+Add ADX, VWAP, opening range, volatility and NO TRADE gates.
+
+### Experiment F — Intraday versus positional
+
+Compare both modes independently with appropriate exits.
+
+### Experiment G — Titan Condor
+
+Compare four-leg and five-leg strategies with comparable capital allocation.
+
+### Experiment H — Combined optimised strategy
+
+Combine only the improvements supported by out-of-sample evidence.
+
+Apply the mandatory capital protection engine to all proposed live candidates.
+
+Report results both before and after capital restrictions so the contribution of risk sizing can be identified.
+
+### Backtest quality requirements
+
+Use at least three years of historical data if reliable option-chain history is available.
+
+Include:
+
+- Correct historical expiry dates.
+- Correct historical lot sizes.
+- Actual listed instruments.
+- Historical option prices.
+- Bid/ask quotes where available.
+- Historical transaction charges.
+- Brokerage.
+- STT.
+- GST.
+- Exchange charges.
+- Stamp duty.
+- Slippage.
+- Overnight gaps.
+- Missing quotes.
+- Partial fills.
+- Historical market regime.
+- Historical scheduled events.
+
+Do not assume Kite provides complete historical expired option-chain bid/ask data.
+
+Audit available data coverage before running the research.
+
+If historical bid/ask or intraday option data is unavailable:
+
+- Clearly disclose the limitation.
+- Use conservative approximations for exploratory analysis only.
+- Label synthetic option-price results separately.
+- Do not present estimated fills as verified historical trades.
+- Do not approve live deployment solely from synthetic backtest results.
+
+Avoid:
+
+- Lookahead bias.
+- Future expiry information leakage.
+- Using today's lot size for historical contracts.
+- Selecting strikes using future prices.
+- Same-candle execution without realistic timing.
+- Assuming target orders always fill.
+- Ignoring overnight gap losses.
+- Ignoring transaction costs.
+- Choosing the best configuration from thousands of variants without validation.
+
+If target and stop are both touched within the same historical candle and event order cannot be determined, use a conservative execution assumption.
+
+Use chronological training, validation and untouched out-of-sample periods.
+
+Prefer walk-forward testing.
+
+Test performance with:
+
+- Normal slippage.
+- 2× normal slippage.
+- 3× normal slippage.
+- Higher charges.
+- Delayed exits.
+- Sudden IV expansion.
+- Wider bid/ask spreads.
+- Reduced collateral availability.
+
+## PHASE 13 — Strategy acceptance criteria
+
+Use the following research benchmarks:
+
+| Metric | Target |
+|---|---|
+| Net expectancy | Positive after costs |
+| Out-of-sample net P&L | Positive |
+| Profit factor | Above 1.4 |
+| Maximum drawdown | Below 8–10% of allocated capital |
+| Sharpe ratio | Above 1.0 |
+| Profitable months | Above 65% |
+| Slippage stress test | Positive expectancy at 2× normal slippage |
+| Maximum theoretical loss per lot | ₹10,000 |
+| Maximum theoretical loss per basket | ₹25,000 |
+| Maximum pre-entry projected margin utilisation | 50% |
+| Unhedged short-option execution | Zero |
+| Historical risk-gate violations | Zero |
+
+Report sample size and uncertainty for all variants.
+
+Do not approve a strategy solely because it passes numerical performance thresholds on a small sample.
+
+Prefer stable performance across neighbouring parameter configurations rather than a single highly optimised setting.
+
+If no variant demonstrates sufficiently robust positive expectancy, return NO VALIDATED STRATEGY and retain paper-trading mode.
+
+## PHASE 14 — Central configuration
+
+Create a versioned configuration with the following initial defaults:
+
+```json
+{
+  "strategy_name": "NIFTY_3_0_OPTIMISED",
+  "strategy_version": "3.0.1",
+  "default_mode": "INTRADAY",
+  "default_lots": 1,
+  "allowed_lots": [1, 2, 4, 6],
+  "strike_selection": "DELTA_EXPECTED_MOVE",
+  "short_delta_min": 0.15,
+  "short_delta_max": 0.25,
+  "short_delta_target": 0.20,
+  "expected_move_multiplier": 0.75,
+  "dynamic_hedge_widths": [100, 150, 200, 250, 300],
+  "minimum_credit_efficiency_pct": 25,
+  "minimum_planned_reward_risk": 1.0,
+  "intraday_profit_target_per_lot": 1200,
+  "intraday_stop_loss_per_lot": 1200,
+  "intraday_min_dte": 7,
+  "intraday_max_dte": 14,
+  "intraday_entry_start": "09:45",
+  "intraday_last_entry": "13:00",
+  "intraday_hard_exit": "14:40",
+  "positional_min_dte": 21,
+  "positional_max_dte": 35,
+  "positional_profit_capture_pct": 40,
+  "positional_stop_loss_credit_pct": 40,
+  "positional_max_holding_sessions": 10,
+  "exit_before_expiry_sessions": 5,
+  "max_theoretical_loss_per_lot": 10000,
+  "max_theoretical_loss_per_basket": 25000,
+  "max_account_margin_utilization_pct": 50,
+  "max_new_trade_margin_pct": 50,
+  "margin_safety_buffer_pct": 10,
+  "daily_loss_limit": 5000,
+  "max_entries_per_day": 1,
+  "minimum_condor_score": 80,
+  "adx_period": 14,
+  "adx_sideways_threshold": 20,
+  "adx_breakout_threshold": 25,
+  "india_vix_min": 11,
+  "india_vix_max": 24,
+  "vix_intraday_rise_veto_pct": 5,
+  "expiry_iv_rise_veto_vol_points": 1.5,
+  "expiry_iv_observation_minutes": 30,
+  "opening_range_minutes": 30,
+  "require_cash_backed_max_loss": true,
+  "require_verified_market_data": true,
+  "allow_naked_short_options": false,
+  "allow_averaging": false,
+  "allow_risk_override": false,
+  "titan_condor_research_enabled": true,
+  "auto_entry_enabled": false,
+  "auto_exit_enabled": true,
+  "risk_monitor_interval_seconds": 60,
+  "execution_mode": "PAPER"
+}
+```
+
+Allow research parameters to be modified.
+
+Do not permit live settings to exceed:
+
+- ₹10,000 maximum loss per lot.
+- ₹25,000 maximum loss per basket.
+- 50% maximum margin utilisation.
+
+Operational limits may be tightened further.
+
+## PHASE 15 — Testing and deployment
+
+Implement automated tests for:
+
+1. Existing negative expectancy calculation.
+2. Separate intraday and positional exit rules.
+3. Dynamic strike generation.
+4. Delta-band validation.
+5. Expected-move validation.
+6. Minimum credit efficiency.
+7. Invalid strike ordering.
+8. Missing or invalid IV.
+9. Stale option quotes.
+10. NO TRADE during confirmed breakout.
+11. NO TRADE during IV expansion.
+12. NO TRADE during mandatory event vetoes.
+13. Maximum theoretical loss per lot.
+14. Maximum theoretical loss per basket.
+15. Six-lot request exceeding available risk capacity.
+16. Margin utilisation exceeding 50%.
+17. Cash insufficient for combined risk.
+18. Existing CSP cash obligations.
+19. Partial hedge fills.
+20. Duplicate order requests.
+21. Broker API failures.
+22. Scheduler restart recovery.
+23. Daily loss limit breach.
+24. Intraday hard exit at 14:40.
+25. Positional basket surviving intraday hard exit.
+26. Titan Condor payoff calculations.
+27. Historical lot-size changes.
+28. Backtest lookahead prevention.
+29. Transaction cost reconciliation.
+30. GPT attempting to override risk validation.
+
+Implementation sequence:
+
+Phase A: Backtest diagnostics.
+
+Phase B: Separate trading modes.
+
+Phase C: Market regime and NO TRADE engine.
+
+Phase D: Dynamic strike and hedge optimiser.
+
+Phase E: Capital protection and lot selection.
+
+Phase F: Frontend enhancements.
+
+Phase G: Backtesting and comparative research.
+
+Phase H: Paper-trading validation.
+
+Phase I: Live deployment only after explicit user approval.
+
+Do not place live orders during development or testing.
+
+Do not automatically enable live mode after successful tests.
+
+Deliver:
+
+- Summary of existing strategy gaps identified.
+- Files modified.
+- Architectural changes.
+- API changes.
+- Database migrations if required.
+- Configuration settings.
+- Backtest results by experiment.
+- Monthly and annual P&L comparisons.
+- Drawdown and expectancy comparison.
+- Recommended validated configuration, if one exists.
+- Automated test results.
+- Remaining data limitations.
+- Deployment and rollback instructions.
+
+The implementation is successful only when NIFTY 3.0 can independently determine when to trade, when not to trade, which strikes to select and how many lots are permitted while maintaining strict capital protection.
+
+Never sacrifice capital protection to increase trade frequency or achieve a fixed daily income target.

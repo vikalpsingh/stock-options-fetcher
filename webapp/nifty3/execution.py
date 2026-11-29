@@ -1,7 +1,7 @@
 """NIFTY3 execution coordinator over the existing durable basket executor.
 
-Not exposed by HTTP until account risk reservation, backend worker and exit
-recovery are integrated. Tests inject brokers; this module never creates one.
+HTTP submission uses explicit consent, fresh risk checks and durable registration.
+Tests inject brokers; this module never creates one. Exit automation is separate.
 """
 from copy import deepcopy
 from datetime import datetime
@@ -29,7 +29,7 @@ def advance(repo,account,eid,broker,validator,now,*,confirmed=False):
     """
     row=owned(repo,account,eid)
     if row.get('exit_latched_at'):raise PermissionError('Exit latched; entry cannot continue')
-    if row.get('modification',{}).get('status') in {'SUBMITTING','UNKNOWN'}:
+    if row.get('modification',{}).get('status') in {'SUBMITTING','UNKNOWN','AWAITING_CONFIRMATION'}:
         return row  # Reconcile modification before placing any further leg.
     if row['state']=='REVIEW':
         if not confirmed:raise PermissionError('Explicit basket confirmation required')
@@ -42,9 +42,36 @@ def advance(repo,account,eid,broker,validator,now,*,confirmed=False):
         row=submit_basket_hedges(repo,account,eid,broker,validator,True,now=now)
     if not row.get('basket_consent'):raise PermissionError('Saved basket consent required')
     row=reconcile_basket(repo,account,eid,broker)
+    row=resume_unsent_hedges(repo,account,row,broker,validator)
     if row['state'] in {'HEDGE_FILLED','SHORT_PENDING','SHORT_PARTIAL'}:
         row=confirm_basket_shorts(repo,account,eid,broker,validator,True)
         row=reconcile_basket(repo,account,eid,broker)
+    return row
+
+
+def resume_unsent_hedges(repo,account,row,broker,validator):
+    """Resume only never-submitted BUYs after persisted broker reconciliation.
+
+    A timeout order must first be found by the existing tag reconciliation.
+    Unknown/rejected/cancelled orders never authorize a fresh retry.
+    """
+    from trade_protected_execution import _basket_order
+    if (row['state'] in {'REVIEW','RECONCILIATION_REQUIRED','CLOSED','RECOVERY_READY'}
+            or row.get('exit_legs') or not row.get('basket_consent')):
+        return row
+    safe={'NOT_SUBMITTED','OPEN','PENDING','PARTIALLY_FILLED','COMPLETE'}
+    if any(l['status'] not in safe for l in row['legs']):return row
+    if any(l['status']!='NOT_SUBMITTED' for l in row['legs'] if l['payload']['transaction_type']=='SELL'):
+        return row
+    for index in range(len(row['legs'])):
+        leg=row['legs'][index]
+        if leg['payload']['transaction_type']!='BUY' or leg['status']!='NOT_SUBMITTED':continue
+        validator(row,'ENTRY')
+        leg['status']='SUBMITTING';row['state']='HEDGE_PENDING'
+        row=repo.save(row)  # CAS before the broker call prevents duplicate submissions.
+        _basket_order(row,row['legs'][index],broker)
+        row=repo.save(row)
+        if row['legs'][index]['status']=='SUBMISSION_UNKNOWN':break
     return row
 
 
@@ -52,7 +79,20 @@ def status(record):
     """UI completion is based on verified fills, never returned order IDs."""
     complete=record['state']=='OPEN' and all(
         l['status']=='COMPLETE' and l['filled']==l['payload']['quantity'] for l in record['legs'])
+    buys=[l for l in record['legs'] if l['payload']['transaction_type']=='BUY']
+    hedged=bool(buys) and all(l['status']=='COMPLETE' and l['filled']==l['payload']['quantity'] for l in buys)
+    blocked=record['state']=='RECONCILIATION_REQUIRED' or any(l['status'] in {'REJECTED','CANCELLED','SUBMISSION_UNKNOWN'} for l in record['legs'])
+    phase='COMPLETE' if complete else 'REVIEW_REQUIRED' if blocked else 'SELL_EXECUTION' if hedged else 'BUY_HEDGES'
+    instruction={'COMPLETE':'All basket legs have confirmed fills.',
+        'REVIEW_REQUIRED':'Execution needs review. No automatic retry; retain filled hedges.',
+        'SELL_EXECUTION':'Both hedges filled. Revalidate before submitting unsent SELL legs.',
+        'BUY_HEDGES':'Waiting for every BUY hedge to fill. SELL legs remain withheld.'}[phase]
     return dict(execution_id=record['id'],state=record['state'],all_filled=complete,
+        phase=phase,progress_message=instruction,hedges_filled=hedged,
+        can_continue=bool(record.get('basket_consent')) and not blocked and not complete,
+        can_resume_hedges=bool(record.get('basket_consent')) and not blocked
+            and record['state'] not in {'REVIEW','CLOSED','RECOVERY_READY'}
+            and any(l['status']=='NOT_SUBMITTED' for l in buys),
         note=record.get('note',''),modification=record.get('modification'),
         legs=[dict(contract=l['payload']['tradingsymbol'],side=l['payload']['transaction_type'],
             quantity=l['payload']['quantity'],filled=l['filled'],average=l.get('average'),
@@ -71,7 +111,7 @@ def modify_pending(repo,account,eid,broker,changes,validator,now,*,confirmed=Fal
     if not confirmed or not isinstance(changes,dict) or not changes:raise PermissionError('Confirm selected price modifications')
     if record['mode']!='LIVE' or broker.paper_trading:raise PermissionError('Verified LIVE adapter required; PAPER repricing simulator not integrated')
     if record.get('exit_latched_at'):raise PermissionError('Entry modification blocked by exit')
-    if record.get('modification',{}).get('status') in {'SUBMITTING','UNKNOWN'}:
+    if record.get('modification',{}).get('status') in {'SUBMITTING','UNKNOWN','AWAITING_CONFIRMATION'}:
         raise PermissionError('Resolve uncertain modification before retrying')
     record=reconcile_basket(repo,account,eid,broker)
     if record['state']=='RECONCILIATION_REQUIRED':raise PermissionError('Reconcile broker fills first')
@@ -108,10 +148,38 @@ def modify_pending(repo,account,eid,broker,changes,validator,now,*,confirmed=Fal
         record=repo.save(record)
         try:
             broker.modify_order('regular',oid,{'price':float(value)})
-            record['modification']['status']='ACKNOWLEDGED'
+            record['modification']['status']='AWAITING_CONFIRMATION'
         except Exception:
             record['modification']['status']='UNKNOWN'
             record['note']='Modification outcome unknown; reconcile broker order price before retrying.'
             return repo.save(record)
         record=repo.save(record)
+        record=reconcile_modification(repo,account,eid,broker)
+        if record['modification']['status']!='CONFIRMED':return record
     return record
+
+
+def reconcile_modification(repo,account,eid,broker):
+    """Receipt alone does not prove the new price is effective at the broker."""
+    record=owned(repo,account,eid)
+    change=record.get('modification') or {}
+    if change.get('status') not in {'SUBMITTING','UNKNOWN','AWAITING_CONFIRMATION'}:return record
+    orders=[o for o in broker.get_orders() if str(o.get('order_id'))==change['order_id']]
+    if len(orders)!=1:return record
+    order=orders[0];leg=next(l for l in record['legs'] if l.get('order_id')==change['order_id'])
+    if any(order.get(k)!=leg['payload'][k] for k in ('tradingsymbol','exchange','product','transaction_type','quantity')):
+        raise PermissionError('Modified order ownership differs')
+    if order.get('status') in {'COMPLETE','CANCELLED','REJECTED'}:
+        change['status']='TERMINAL_RECONCILE_FILLS'
+    elif order.get('status')=='OPEN' and float(order.get('price') or 0)==change['price']:
+        change['status']='CONFIRMED'
+        leg['payload']['price']=change['price']
+    else:return record
+    record.setdefault('modification_history',[]).append(dict(change))
+    return repo.save(record)
+
+
+def refresh_status(repo,account,eid,broker):
+    owned(repo,account,eid)
+    reconcile_modification(repo,account,eid,broker)
+    return status(reconcile_basket(repo,account,eid,broker))

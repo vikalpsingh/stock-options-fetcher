@@ -51766,8 +51766,15 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             now = datetime.now(INDIA_TIME_ZONE)
             def context_loader(selection, master):
                 from nifty_options_engine.service import load_market_context
+                from trade_environment import test_environment_active
+                profile = load_kite_profiles()[account]
+                testing = test_environment_active(
+                    load_app_settings().get("TRADE_ENVIRONMENT", os.getenv("TRADE_ENVIRONMENT", "NORMAL")),
+                    self.headers.get("Host", ""), self.client_address[0])
                 return load_market_context(kite_factory(),account,APP_DB_PATH,selection,config,
-                    now,master,live_ack_enabled=False,cache=cached_value)
+                    datetime.now(INDIA_TIME_ZONE),master,
+                    live_ack_enabled=not testing and profile.get("KITE_CONFIRM_LIVE_ORDER") == "YES",
+                    cache=cached_value)
             result = dispatch(Repository(APP_DB_PATH),account,path.rsplit("/",1)[-1],body,
                 now,kite_factory,lambda:cached_kite_instruments(kite_factory(),"NFO"),context_loader,config)
             self.send_json(result)

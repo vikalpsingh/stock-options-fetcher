@@ -1,0 +1,1178 @@
+# NIFTY 3.0 — Runtime Iron Condor Market Readiness, Technical Indicators and GPT Integration
+
+Act as a senior financial trading application architect, quantitative derivatives analyst, Python/Flask developer, Zerodha Kite API integration specialist and professional frontend engineer.
+
+Enhance the existing NIFTY 3.0 page with a real-time Iron Condor Market Readiness Engine.
+
+Inspect the existing repository before implementing. Reuse the existing market-data services, indicator calculators, Kite authentication, AI provider, database, scheduler, risk engine and execution services.
+
+Do not create a separate application. Do not modify NIFTY 2.0 functionality unnecessarily.
+
+The existing NIFTY 3.0 page already has:
+
+- Market and system status.
+- Strategy configuration.
+- Listed expiry selection.
+- Lot selection.
+- Minimum OTM points and percentage.
+- Hedge width.
+- Profit target and loss trigger.
+- Basket generation.
+- Validate and Preview.
+- Existing intraday position monitoring and closing infrastructure, if implemented.
+
+Add a new Iron Condor Market Readiness section above Strategy Configuration.
+
+## 1. Architectural principles
+
+Implement the following architecture:
+
+Runtime Python calculations FIRST.
+
+GPT interpretation SECOND.
+
+Deterministic trading and risk controls ALWAYS.
+
+The application must remain fully operational when OpenAI or GPT is unavailable.
+
+Do not use GPT to calculate basic technical indicators, readiness scores, option payoff, margin, combined P&L or closing decisions.
+
+Use GPT to explain:
+
+- Market direction.
+- Market regime.
+- Conflicting technical signals.
+- Preferred trading strategy.
+- Conditional PE and CE watch levels.
+- Market risks.
+- Entry confirmation.
+- Trade invalidation.
+- Relevant market and event context.
+
+GPT must never override broker facts, readiness hard vetoes or existing risk limits.
+
+## 2. Market data collection
+
+Reuse the existing Kite market-data client.
+
+Collect:
+
+### NIFTY spot
+
+- Current index value.
+- Previous close.
+- Session high and low.
+- Opening price.
+- 5-minute OHLC candles.
+- 15-minute OHLC candles.
+- 60-minute OHLC candles.
+- Daily OHLC candles.
+
+### NIFTY futures
+
+- Current traded futures price.
+- 5-minute OHLCV candles.
+- Session cumulative VWAP.
+- Futures premium or basis.
+- Opening range high and low.
+- Volume information.
+
+Use the actual liquid futures contract from the instrument master.
+
+Never compare spot directly against an unadjusted futures VWAP.
+
+### India VIX
+
+- Current VIX.
+- Previous close.
+- Percentage change.
+- 5-minute observations.
+- 15-minute rate of change.
+- Intraday high and low.
+- Volatility acceleration.
+
+### Generated option basket
+
+For all four selected legs, obtain:
+
+- Instrument token.
+- Actual listed expiry.
+- Actual lot size.
+- Bid and ask.
+- Bid and ask depth.
+- LTP.
+- Quote timestamp.
+- Implied volatility, when available.
+- Delta, gamma, theta and vega, when available.
+- Open interest and volume.
+
+Kite may not directly provide all option Greeks. Reuse an existing validated calculation service or calculate model-based estimates using suitable inputs.
+
+Label calculated Greeks as estimates, not broker-provided facts.
+
+Do not invent missing IV, Greeks, depth or prices.
+
+## 3. Runtime technical indicator service
+
+Create or extend a reusable Python service:
+
+NiftyMarketIndicatorService
+
+Calculate the following using established numerical libraries or the application's existing implementation.
+
+### Daily timeframe
+
+- EMA20.
+- EMA50.
+- EMA200.
+- ADX14.
+- +DI and -DI.
+- ATR14.
+- RSI14.
+- Daily structural trend.
+- Major support and resistance where deterministically available.
+
+### 60-minute timeframe
+
+- EMA20 and EMA50.
+- ADX14.
+- +DI and -DI.
+- RSI14.
+- Efficiency Ratio ER10.
+- Trend direction and strength.
+
+### 15-minute timeframe — primary decision timeframe
+
+- ADX14 using Wilder smoothing.
+- +DI and -DI.
+- Absolute DI gap.
+- RSI14.
+- ATR14.
+- EMA20.
+- EMA20 slope.
+- Bollinger Bands 20-period, two standard deviations.
+- Bollinger Band Width.
+- Bollinger Band Width percentile.
+- Bollinger Band Width rate of change.
+- Efficiency Ratio ER10.
+
+### 5-minute timeframe — confirmation timeframe
+
+- EMA20.
+- RSI14.
+- ATR14.
+- Opening range breakout.
+- Futures VWAP.
+- VWAP deviation percentage.
+- VWAP slope.
+- Directional acceleration.
+- Recent higher highs and higher lows.
+- Recent lower highs and lower lows.
+
+Use completed candles for deterministic entry signals.
+
+Fetch sufficient historical warm-up data, preferably at least 250 valid candles for indicators requiring long lookbacks.
+
+Do not restart indicator history at each trading session.
+
+Session VWAP must reset at the beginning of the relevant exchange session.
+
+Validate candle timestamps, missing bars, duplicates and ordering.
+
+Never silently substitute missing indicators with zero.
+
+## 4. Indicator configuration
+
+Create persistent configuration using the existing configuration framework.
+
+```json
+{
+  "market_readiness_enabled": true,
+  "primary_timeframe": "15minute",
+  "confirmation_timeframe": "5minute",
+  "structural_timeframes": ["60minute", "day"],
+  "indicator_refresh_interval_seconds": 60,
+  "adx_period": 14,
+  "adx_preferred_max": 20,
+  "adx_caution_max": 25,
+  "adx_absolute_veto": 35,
+  "di_preferred_max_gap": 10,
+  "di_caution_max_gap": 15,
+  "efficiency_ratio_period": 10,
+  "efficiency_ratio_preferred_max": 0.25,
+  "efficiency_ratio_caution_max": 0.40,
+  "efficiency_ratio_veto": 0.60,
+  "rsi_period": 14,
+  "rsi_neutral_min": 40,
+  "rsi_neutral_max": 60,
+  "bollinger_period": 20,
+  "bollinger_stddev": 2,
+  "bollinger_percentile_lookback": 100,
+  "atr_period": 14,
+  "daily_atr_utilization_warning_pct": 100,
+  "vwap_max_deviation_pct": 0.25,
+  "vwap_caution_deviation_pct": 0.50,
+  "vix_min": 11,
+  "vix_preferred_min": 14,
+  "vix_preferred_max": 18,
+  "vix_max": 24,
+  "vix_rise_warning_pct": 5,
+  "opening_range_minutes": 30,
+  "minimum_readiness_score": 80,
+  "conditional_readiness_score": 65,
+  "gpt_analysis_enabled": true,
+  "gpt_auto_refresh_enabled": false,
+  "gpt_refresh_interval_seconds": 900
+}
+```
+
+Treat these thresholds as configurable strategy hypotheses for paper testing, not proven market laws.
+
+Preserve existing stricter risk policies.
+
+## 5. Core indicator calculations
+
+### Efficiency Ratio
+
+Implement Kaufman Efficiency Ratio:
+
+```python
+net_change = abs(close.iloc[-1] - close.iloc[-11])
+
+total_change = (
+    close.diff().abs().iloc[-10:].sum()
+)
+
+er10 = net_change / total_change
+```
+
+Require at least 11 valid closes.
+
+If total change is zero, return zero with a flat-market diagnostic.
+
+### DI gap
+
+```python
+di_gap = abs(plus_di - minus_di)
+```
+
+Also calculate whether the DI gap is increasing or decreasing.
+
+### VWAP deviation
+
+Use matching futures price and futures VWAP.
+
+```python
+vwap_deviation_pct = (
+    (futures_price - futures_vwap)
+    / futures_vwap
+) * 100
+```
+
+### Daily ATR utilization
+
+```python
+daily_atr_utilization_pct = (
+    (session_high - session_low)
+    / previous_completed_daily_atr
+) * 100
+```
+
+### Bollinger Band Width
+
+```python
+band_width_pct = (
+    (upper_band - lower_band)
+    / middle_band
+) * 100
+```
+
+Calculate current percentile using historical completed 15-minute observations.
+
+Detect:
+
+- STABLE
+- CONTRACTING
+- EXPANDING
+- EXTREME_SQUEEZE
+- UNKNOWN
+
+An extreme squeeze is not automatically a favorable condor signal because it may precede a breakout.
+
+### Option expected movement
+
+Where expiry-specific ATM IV is reliable:
+
+```python
+expected_move_points = (
+    spot
+    * atm_iv_decimal
+    * sqrt(dte / 365)
+)
+```
+
+Label this an approximate expiry-horizon volatility estimate, not an intraday price forecast or guaranteed probability range.
+
+Calculate distance of both short strikes relative to expected movement.
+
+## 6. Market regime classification
+
+Create a deterministic service:
+
+NiftyMarketRegimeEngine
+
+Return one of:
+
+```text
+RANGE_BOUND
+RANGE_WITH_BULLISH_BIAS
+RANGE_WITH_BEARISH_BIAS
+STRONG_BULLISH
+STRONG_BEARISH
+VOLATILITY_EXPANSION
+BREAKOUT_RISK
+MIXED
+UNKNOWN
+```
+
+Classify using:
+
+- 15-minute ADX.
+- DI dominance.
+- ER10.
+- VWAP slope and deviation.
+- Opening range.
+- EMA20 slope.
+- Price structure.
+- VIX acceleration.
+- Bollinger Band Width.
+- Higher timeframe trend.
+
+Do not classify direction using ADX alone.
+
+### Strategy mapping
+
+RANGE_BOUND:
+
+- Prefer iron condor review if all mandatory gates pass.
+
+RANGE_WITH_BULLISH_BIAS:
+
+- Iron condor conditional.
+- Bull put spread may be preferable.
+
+RANGE_WITH_BEARISH_BIAS:
+
+- Iron condor conditional.
+- Bear call spread may be preferable.
+
+STRONG_BULLISH:
+
+- Block fresh iron condor.
+- Block countertrend CE spread.
+- Consider hedged PE only after confirmation.
+
+STRONG_BEARISH:
+
+- Block fresh iron condor.
+- Block countertrend PE spread.
+- Consider hedged CE only after confirmation.
+
+VOLATILITY_EXPANSION or BREAKOUT_RISK:
+
+- No fresh iron condor.
+
+UNKNOWN:
+
+- No executable recommendation.
+
+Do not automatically replace a user-selected iron condor with another strategy.
+
+## 7. Iron Condor Readiness Score
+
+Create a deterministic service:
+
+IronCondorReadinessEngine
+
+Calculate score from zero to 100 using:
+
+| Component | Weight |
+|---|---:|
+| ADX and DI | 20 |
+| VIX and expiry-specific IV | 20 |
+| VWAP and opening range | 15 |
+| Bollinger Band Width | 10 |
+| Efficiency Ratio | 10 |
+| ATR behavior | 10 |
+| Combined option Greeks | 10 |
+| RSI | 5 |
+
+For each component return:
+
+- Indicator name.
+- Actual value.
+- Maximum points.
+- Awarded points.
+- Threshold.
+- Status.
+- Source.
+- Timestamp.
+- Reason.
+
+Use PASS, CAUTION, FAIL and UNKNOWN.
+
+For initial implementation:
+
+- PASS: full component weight.
+- CAUTION: half component weight.
+- FAIL: zero.
+- UNKNOWN: no awarded points and mark evidence incomplete.
+
+Subdivide combined components into independently defined subweights so scoring is reproducible.
+
+Do not allow GPT to assign the final readiness score.
+
+Example scoring rules:
+
+ADX and DI:
+
+- Full points when ADX is below 20 and DI gap is at most 10.
+- Partial points when ADX is 20–25 or DI gap is moderately elevated.
+- Zero when strong directional expansion is detected.
+
+Efficiency Ratio:
+
+- Full points below 0.25.
+- Half points between 0.25 and 0.40.
+- Zero above 0.40.
+- Apply hard trend veto at or above 0.60.
+
+RSI:
+
+- Full points between 40 and 60.
+- Half points between 30–40 or 60–70.
+- Zero outside these ranges.
+
+VWAP:
+
+- Full points when absolute deviation is at most 0.25%, VWAP is relatively flat and range structure holds.
+- Partial points up to 0.50% deviation without breakout.
+- Zero when confirmed directional breakout occurs.
+
+VIX and IV:
+
+- Full points for stable or contracting volatility with sufficient premium.
+- Partial points for moderately elevated but stable volatility.
+- Zero for significant acceleration or expanding option IV.
+
+For the remaining components, implement documented, configurable numerical definitions and unit tests before awarding points.
+
+Never manufacture a score for unavailable data.
+
+Return evidence coverage percentage separately.
+
+If mandatory indicators are missing, display an incomplete score or null rather than an apparently valid readiness score.
+
+Decision thresholds:
+
+- 80–100: suitable for candidate review.
+- 65–79: wait for confirmation.
+- Below 65: avoid fresh iron condor.
+
+The score is a market-suitability heuristic, not probability of profit.
+
+## 8. Mandatory entry vetoes
+
+Readiness score must never override a hard veto.
+
+Implement:
+
+- Market closed.
+- Outside configured entry window.
+- New entries disabled.
+- Stale spot or candles.
+- Inadequate indicator history.
+- Missing mandatory indicator data.
+- ADX at or above 35.
+- ADX above 25 with increasing ADX and material DI dominance.
+- ER10 at or above 0.60.
+- Confirmed directional opening-range breakout.
+- VIX outside approved risk limits.
+- Rapid volatility expansion.
+- Major event veto.
+- Unverified option instruments.
+- Stale option quotes.
+- Inadequate bid/ask depth.
+- Insufficient option credit.
+- Excessive bid/ask cost.
+- Insufficient approved risk capacity.
+- Insufficient available margin.
+- Existing daily or monthly loss limit.
+- Unavailable or unhealthy exit scheduler.
+
+Separate market vetoes from execution vetoes.
+
+No entry veto may block existing risk-reducing exits.
+
+## 9. Existing strategy configuration integration
+
+Use the actual NIFTY 3.0 saved strategy configuration.
+
+Do not hardcode profit target, loss trigger or hedge width inside the readiness engine.
+
+The current screenshot configuration is:
+
+```json
+{
+  "strategy": "IRON_CONDOR",
+  "lots": 1,
+  "min_otm_points": 1000,
+  "min_otm_pct": 4.0,
+  "hedge_width_points": 200,
+  "profit_target_inr": 2700,
+  "loss_trigger_inr": 5701,
+  "target_scaling_mode": "PER_SETUP",
+  "min_dte": 21,
+  "max_dte": 45,
+  "entry_start_ist": "10:00",
+  "entry_end_ist": "11:30",
+  "hard_exit_ist": "14:40"
+}
+```
+
+These are screenshot values, not permanent new defaults.
+
+Preserve the existing database configuration.
+
+Send the effective approved configuration to GPT with every analysis request.
+
+The actual active setup must retain the profit and loss thresholds saved when it was entered.
+
+## 10. Basket-specific option analysis
+
+After Generate Basket, calculate:
+
+- Combined executable entry credit.
+- Combined executable closing debit.
+- Credit per lot.
+- Net credit after costs.
+- Maximum expiry profit.
+- Maximum theoretical expiry loss.
+- Risk including fees and slippage buffer.
+- Return on margin.
+- Credit-to-width ratio.
+- Combined net delta.
+- Combined gamma.
+- Combined theta.
+- Combined vega.
+- PE and CE distance from spot.
+- Distance relative to expiry expected move.
+
+For a matched four-leg iron condor:
+
+```python
+entry_credit_points = (
+    short_pe_bid
+    + short_ce_bid
+    - long_pe_ask
+    - long_ce_ask
+)
+
+closing_debit_points = (
+    short_pe_ask
+    + short_ce_ask
+    - long_pe_bid
+    - long_ce_bid
+)
+```
+
+For equal quantities and nonoverlapping same-expiry strikes:
+
+```python
+max_expiry_loss = (
+    max(pe_hedge_width, ce_hedge_width)
+    - entry_credit_points
+) * quantity
+```
+
+Add realistic costs and risk buffers.
+
+For unmatched quantities or partial fills, calculate actual portfolio exposure instead of using the simplified condor formula.
+
+Calculate actual Greeks by summing signed leg Greeks multiplied by quantities. Document units.
+
+Do not call a basket delta-neutral solely because both short strikes have equal point distance.
+
+## 11. Profit-target feasibility engine
+
+Create a ProfitTargetFeasibilityService.
+
+Calculate:
+
+```python
+gross_credit_inr = entry_credit_points * quantity
+
+maximum_net_profit = (
+    gross_credit_inr
+    - estimated_round_trip_costs
+)
+
+target_capture_pct = (
+    effective_profit_target_inr
+    / gross_credit_inr
+) * 100
+
+target_closing_debit = (
+    entry_credit_points
+    - (
+        effective_profit_target_inr
+        + estimated_round_trip_costs
+    ) / quantity
+)
+```
+
+Return:
+
+```text
+FEASIBLE
+DEMANDING
+HIGHLY_DEMANDING
+INFEASIBLE
+UNVERIFIED
+```
+
+Suggested advisory thresholds for intraday testing:
+
+- Up to 25% premium capture: normal review.
+- 25–50%: demanding.
+- Above 50%: highly demanding.
+- Target above maximum available net profit: infeasible.
+
+These are screening heuristics, not forecasts of target achievement.
+
+Consider actual observed premium movement, historical strategy performance, IV and remaining holding time.
+
+Do not automatically reduce the user's target.
+
+For an infeasible target, block fresh entry and explain why.
+
+For a highly demanding target, show a warning and require review under the approved strategy policy.
+
+## 12. Professional Market Readiness UI
+
+Add the new card between existing Market & System Status and Strategy Configuration.
+
+Use the existing application theme.
+
+### Header
+
+Display:
+
+- Iron Condor Market Readiness.
+- Current market regime badge.
+- Market open or closed.
+- Data quality.
+- Latest calculation time.
+- Next refresh time.
+
+### Score visualization
+
+Implement a circular readiness gauge.
+
+Use an existing chart library or lightweight SVG.
+
+Display:
+
+- 0–100 score.
+- Evidence coverage.
+- Market suitability.
+- Top three supporting indicators.
+- Top three warning indicators.
+- Entry recommendation.
+
+Color:
+
+- Green: 80 or higher.
+- Amber: 65–79.
+- Red: below 65.
+- Grey: unavailable or incomplete.
+
+A green score does not mean execution approved.
+
+### Indicator table
+
+Display rows for:
+
+- 15m ADX14.
+- +DI and -DI.
+- DI gap.
+- 15m ER10.
+- India VIX and percentage change.
+- 15-minute VIX trend.
+- Futures VWAP deviation.
+- VWAP slope.
+- 15m RSI14.
+- Bollinger Band Width.
+- Bollinger percentile.
+- Daily ATR utilization.
+- 60-minute trend.
+- Daily trend.
+- Combined option IV.
+- Combined net delta.
+- Combined theta.
+- Combined vega.
+
+Columns:
+
+Indicator | Current value | Trend | Threshold | Status
+
+Provide expandable descriptions rather than making the main card excessively large.
+
+### Strategy recommendation
+
+Show:
+
+- Iron condor readiness.
+- PE spread readiness.
+- CE spread readiness.
+- Preferred strategy.
+- Entry trigger.
+- Invalidation.
+- Hard vetoes.
+- Missing data.
+
+### Basket feasibility section
+
+Display:
+
+- Combined credit.
+- Maximum expiry risk.
+- Configured target.
+- Configured loss trigger.
+- Target capture percentage.
+- Required closing debit.
+- Estimated round-trip cost.
+- Target feasibility.
+- Approved lots.
+
+## 13. Charts
+
+Add collapsible chart sections below the readiness card.
+
+Chart 1: NIFTY 15-minute candlestick chart.
+
+Overlays:
+
+- EMA20.
+- Bollinger Bands.
+- Opening range.
+- Support and resistance where available.
+
+Indicator panels:
+
+- ADX and DI.
+- Efficiency Ratio.
+- RSI.
+
+Chart 2: NIFTY futures 5-minute chart.
+
+Overlays:
+
+- Futures VWAP.
+- Opening range.
+- EMA20.
+
+Chart 3: India VIX 5-minute chart.
+
+Display:
+
+- VIX value.
+- Previous close.
+- EMA20.
+- Volatility change.
+
+Chart 4: Combined four-leg closing debit.
+
+Display:
+
+- Actual entry credit.
+- Current executable closing debit.
+- Profit target debit.
+- Loss trigger debit.
+- Entry timestamp.
+- Mandatory closing time.
+
+Chart 5: Combined strategy net P&L.
+
+Display:
+
+- Current net P&L.
+- Profit target.
+- Loss trigger.
+- Historical observations.
+- Exit reason.
+
+Only display actual observations.
+
+Never populate production charts with hypothetical values.
+
+## 14. GPT integration
+
+Reuse the application's existing OpenAI integration.
+
+Create or extend:
+
+NiftyMarketDecisionAIService
+
+Use the instructions from NIFTYOptions v0.5.0 together with an additive NIFTY 3.0 market readiness interpretation prompt.
+
+Do not assume that an installed private ChatGPT plugin or GPT can be called directly through an OpenAI API key.
+
+If the existing application has a supported plugin integration, reuse it.
+
+Otherwise, use the existing OpenAI API client with the same version-controlled plugin skill instructions and structured response schema.
+
+Do not hardcode an unsupported plugin endpoint.
+
+Keep model selection configurable.
+
+The GPT service must receive runtime-calculated indicators and readiness results rather than recalculate them.
+
+Send:
+
+```json
+{
+  "schema_version": "0.5.0",
+  "application": "NIFTY_3.0",
+  "market_snapshot": {},
+  "indicator_snapshot": {},
+  "market_regime": null,
+  "iron_condor_readiness": {},
+  "strategy_configuration": {},
+  "generated_basket": [],
+  "candidate_pairs": [],
+  "basket_feasibility": {},
+  "risk_policy": {},
+  "position_snapshot": [],
+  "event_calendar": {},
+  "server_asof_ist": null
+}
+```
+
+Never send API keys, broker credentials or authentication tokens to GPT.
+
+GPT must interpret the supplied facts without modifying deterministic values.
+
+## 15. GPT response contract
+
+Retain the existing NIFTYOptions v0.5.0 response fields.
+
+Add the following as an application-level extension.
+
+```json
+{
+  "schema_version": "0.5.0",
+  "application": "NIFTY_3.0",
+  "market_view": {
+    "intraday_direction": "UNCONFIRMED",
+    "positional_direction": "UNCERTAIN",
+    "next_session_bias": "UNKNOWN",
+    "trend_strength": "UNKNOWN"
+  },
+  "market_readiness_interpretation": {
+    "regime": "UNKNOWN",
+    "readiness_score_reference": null,
+    "preferred_strategy": "WAIT",
+    "iron_condor_suitability": "UNKNOWN",
+    "pe_spread_suitability": "UNKNOWN",
+    "ce_spread_suitability": "UNKNOWN",
+    "supporting_factors": [],
+    "warning_factors": [],
+    "entry_trigger": null,
+    "invalidation": null,
+    "premium_feasibility_comment": null,
+    "risk_comment": null,
+    "next_review_trigger": null
+  },
+  "PE": null,
+  "CE": null,
+  "condor": null,
+  "basket_management": {},
+  "position_reviews": [],
+  "action": "WAIT",
+  "execution_permitted": false,
+  "one_line_verdict": ""
+}
+```
+
+The readiness score reference must match the runtime score supplied in the request.
+
+Reject or flag a GPT response that changes:
+
+- Runtime score.
+- Indicator values.
+- Strategy configuration.
+- Lot size.
+- Option symbols.
+- Profit or loss settings.
+- Actual quotes.
+- Broker eligibility.
+
+The application must remain the authoritative source.
+
+## 16. Refresh buttons and AI fallback
+
+Add buttons:
+
+### Refresh Indicators
+
+- Refresh required market data.
+- Calculate all available indicators locally.
+- Recalculate regime.
+- Recalculate readiness score.
+- Recalculate market gates.
+- Update UI.
+- No GPT call required.
+
+### Get GPT Analysis
+
+- Refresh stale local data first.
+- Build structured market snapshot.
+- Invoke existing GPT service.
+- Validate JSON response.
+- Update GPT interpretation card.
+- Display analysis timestamp.
+- Display input snapshot timestamp.
+
+### Auto GPT Refresh
+
+Optional toggle, disabled by default.
+
+When enabled:
+
+- Run once every 15 minutes during trading hours.
+- Avoid duplicate concurrent requests.
+- Cache identical snapshot responses.
+- Configure request timeout and retry limits.
+- Record API usage and cost.
+
+Allow one additional GPT call when a material regime change occurs, with a cooldown to prevent excessive requests.
+
+If GPT fails:
+
+- Keep local indicators operational.
+- Keep the local readiness score.
+- Preserve previous GPT response with a historical badge.
+- Show AI unavailable.
+- Continue position monitoring and automatic exits.
+
+## 17. Scheduler architecture
+
+Maintain separate jobs:
+
+```text
+NIFTY3_MARKET_INDICATOR_REFRESH
+Interval: 60 seconds
+
+NIFTY3_MARKET_READINESS_REFRESH
+Interval: 60 seconds
+
+NIFTY3_GPT_ANALYSIS
+Interval: 900 seconds
+Default: Disabled
+
+NIFTY3_POSITION_MONITOR
+Interval: 60 seconds
+
+NIFTY3_FORCE_CLOSE
+Time: 14:40 IST
+```
+
+Reuse a single market-data snapshot where possible to avoid excessive Kite requests.
+
+Do not fetch complete historical candle history every minute.
+
+Cache historical candles and incrementally update completed bars.
+
+Update 15-minute indicators when the latest completed 15-minute candle changes.
+
+Update 5-minute indicators when the latest completed 5-minute candle changes.
+
+Refresh live VIX, price, quotes and risk observations at the configured monitoring frequency.
+
+Use streaming quote updates for risk monitoring where already available.
+
+The exit scheduler must be independent of market-readiness and GPT jobs.
+
+A delayed or failed GPT request must never delay a stop-loss or mandatory closing attempt.
+
+## 18. API endpoints
+
+Adapt naming to existing repository conventions.
+
+Suggested endpoints:
+
+```text
+GET  /api/nifty3/market-readiness
+POST /api/nifty3/market-readiness/refresh
+GET  /api/nifty3/indicators
+GET  /api/nifty3/chart-data
+POST /api/nifty3/ai-analysis
+GET  /api/nifty3/ai-analysis/latest
+GET  /api/nifty3/readiness-history
+GET  /api/nifty3/basket-feasibility
+GET  /api/nifty3/scheduler-health
+```
+
+Reuse authentication and authorization middleware.
+
+Return structured JSON errors.
+
+Do not expose broker credentials.
+
+## 19. Runtime response example
+
+The local readiness endpoint should return a structure similar to:
+
+```json
+{
+  "source": "LOCAL_RUNTIME",
+  "data_quality": "MISSING",
+  "market_session": "UNKNOWN",
+  "asof_ist": null,
+  "market_regime": "UNKNOWN",
+  "readiness_score": null,
+  "evidence_coverage_pct": 0,
+  "market_suitable": false,
+  "execution_permitted": false,
+  "indicators": {
+    "adx_15m": null,
+    "plus_di_15m": null,
+    "minus_di_15m": null,
+    "er10_15m": null,
+    "rsi14_15m": null,
+    "india_vix": null,
+    "vix_trend": "UNKNOWN",
+    "vwap_deviation_pct": null,
+    "bollinger_width_status": "UNKNOWN",
+    "daily_atr_utilization_pct": null,
+    "hourly_trend": "UNKNOWN",
+    "option_iv_trend": "UNKNOWN"
+  },
+  "score_breakdown": [],
+  "market_vetoes": [],
+  "execution_vetoes": [],
+  "data_issues": [],
+  "strategy_recommendation": "WAIT",
+  "gpt_analysis_available": false
+}
+```
+
+Never replace missing production data with the illustrative values from the UI design.
+
+## 20. Closed-market behavior
+
+When the market is closed:
+
+- Display last completed session indicators.
+- Display the actual historical timestamp.
+- Label readiness as historical.
+- Retain last generated indicative basket.
+- Disable live entry.
+- Allow analysis and configuration changes.
+- Allow GPT historical market interpretation.
+- Do not represent previous-session data as live.
+
+If an unresolved intraday position exists, display urgent reconciliation status and follow the existing recovery policy.
+
+Do not silently reset an unresolved position.
+
+## 21. History and audit
+
+Persist:
+
+- Indicator snapshots.
+- Market regime.
+- Readiness score and evidence coverage.
+- Individual score contributions.
+- Hard vetoes.
+- Generated basket.
+- Profit-target feasibility.
+- GPT interpretation.
+- Actual entry outcome.
+- Subsequent strategy P&L.
+- Final exit reason.
+
+Use this history to evaluate whether a higher readiness score correlates with improved realized trading outcomes.
+
+Avoid look-ahead bias.
+
+For later backtesting, compare:
+
+- Readiness score versus realized profit.
+- ADX and ER combinations.
+- VIX and IV regimes.
+- Entry timing.
+- Hedge widths.
+- Profit targets.
+- Loss thresholds.
+- Maximum adverse excursion.
+- Transaction costs.
+
+## 22. Mandatory regression tests
+
+Implement automated tests covering:
+
+1. Low ADX and low ER produce a range-market candidate when other required conditions pass.
+2. Strong ADX and directional DI dominance block fresh iron condor.
+3. Strong bullish market blocks countertrend CE.
+4. Strong bearish market blocks countertrend PE.
+5. ER at or above 0.60 triggers the configured trend veto.
+6. Missing ADX does not appear as zero.
+7. Missing Greeks do not receive invented score points.
+8. Stale candle data blocks fresh entry.
+9. Market closed blocks fresh entry.
+10. A score of 90 cannot override a hard veto.
+11. Futures VWAP is compared against matching futures price.
+12. Indicator calculations use completed candles.
+13. GPT failure does not stop local calculations.
+14. GPT failure does not stop position monitoring.
+15. GPT cannot override saved profit and loss configuration.
+16. Existing ₹2,700 target and ₹5,701 loss settings remain unchanged.
+17. Existing 200-point hedge width remains unchanged.
+18. Indicative 49-point credit for 65 units equals ₹3,185.
+19. A ₹2,700 target against ₹3,185 gross credit produces approximately 84.77% premium capture.
+20. A target exceeding maximum net premium produces an infeasible warning and entry veto.
+21. One-minute scheduler does not fetch unnecessary historical data repeatedly.
+22. Mandatory 14:40 exit remains independent of AI and readiness score.
+23. No new position can be created merely by clicking Refresh Indicators.
+24. No new position can be created merely by clicking Get GPT Analysis.
+25. Existing basket generation and Validate & Preview continue functioning.
+
+## 23. Final implementation deliverables
+
+Implement the changes end-to-end in the existing NIFTY 3.0 application.
+
+Provide:
+
+- Updated frontend.
+- Runtime indicator service.
+- Market regime engine.
+- Readiness scoring engine.
+- Basket feasibility engine.
+- GPT integration service.
+- Structured API responses.
+- Scheduler integration.
+- Database migration where required.
+- Unit and integration tests.
+- Screenshot of the new readiness dashboard.
+- List of changed files.
+- Actual test results.
+- Outstanding limitations.
+- Deployment and rollback instructions.
+
+Do not enable live automatic entry or place real broker orders during development or testing.
+
+Keep the initial deployment in PAPER mode.
+
+The feature is complete only when the local readiness card works even with GPT disabled.

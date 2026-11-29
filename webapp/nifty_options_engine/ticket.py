@@ -124,8 +124,13 @@ def build_ticket(selection, context, config, *, for_execution=True):
             check(f"{action} {side} contract", valid, "Contract, type and expiry must match the current instrument master.")
             if not valid:
                 continue
-            check(f"{action} {side} strike grid", is_hundred_strike(instrument),
-                  "Choose a listed 100-point strike and create a fresh review.")
+            # NIFTY3 dynamic-width PAPER research may use listed 50-point grids
+            # for 150/250-point wings. Other workflows and LIVE retain 100 points.
+            research_grid = selection.get('mode') == 'PAPER' and config.get('nifty3_research_50_grid') is True
+            strike = number(instrument.get('strike'))
+            valid_grid = strike is not None and strike > 0 and strike % 50 == 0 if research_grid else is_hundred_strike(instrument)
+            check(f"{action} {side} strike grid", valid_grid,
+                  "Choose a listed strike on the permitted grid and create a fresh review.")
             if action == "SELL" and dte >= 21:
                 spot = number(context.get("spot"))
                 distance = ((spot-float(instrument["strike"])) if side=="PE" else (float(instrument["strike"])-spot)) if spot else None

@@ -78,9 +78,13 @@ def load_market_context(kite, account, db_path, selection, config, now, instrume
     # Margin-service failure cannot veto order submission under the user's
     # broker-authoritative margin policy. Do not log SDK exception messages.
     funds = None
+    broker_available_margin = broker_available_funds = None
     try:
         equity = (kite.margins() or {}).get('equity') or {}
         available = equity.get('available') or {}
+        if equity.get('enabled') is True:
+            broker_available_margin = number(equity.get('net'))
+            broker_available_funds = number(available.get('live_balance'))
         funds = number(available.get('live_balance'))
         if funds is None:
             funds = number(available.get('cash'))
@@ -90,6 +94,7 @@ def load_market_context(kite, account, db_path, selection, config, now, instrume
                    broker_positions=broker_positions, broker_orders=broker_orders,
                    broker_allocations=ledger.position_allocations(account, "LIVE"),
                    allocations=allocations, orders=orders, monthly=monthly, margin=None, funds=funds,
+                   broker_available_margin=broker_available_margin, broker_available_funds=broker_available_funds,
                    spot=spot_quote.get("last_price"), vix=(quotes.get("NSE:INDIA VIX") or {}).get("last_price"),
                    spot_timestamp=str(spot_quote.get("timestamp") or ""), market_open=market_open, market_session=market_session,
                    live_ack_enabled=live_ack_enabled, session_fingerprint=session_fingerprint)

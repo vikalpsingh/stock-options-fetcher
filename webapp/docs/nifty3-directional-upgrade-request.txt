@@ -1,0 +1,232 @@
+Act as a senior NIFTY options trader, quantitative risk engineer and Python trading application developer.
+
+Review and enhance the recently implemented 100-point directional strike adjustment in NIFTY 3.0.
+
+The current implementation moves the short CE and long CE hedge 100 points higher in bullish markets and moves the short PE and long PE hedge 100 points lower in bearish markets.
+
+Preserve the existing 41 passing tests, order execution workflow, margin validation and active basket monitoring.
+
+Implement the following incremental improvements.
+
+**1. Market regime classification**
+
+Replace the simple bullish/bearish classification with:
+
+- SIDEWAYS
+- MILD_BULLISH
+- MILD_BEARISH
+- STRONG_BULLISH
+- STRONG_BEARISH
+- VOLATILITY_EXPANSION
+- UNKNOWN
+
+Use verified ADX 14 on 15-minute candles, futures VWAP, EMA 20/50, opening-range breakout, price structure and expiry-specific IV.
+
+Require two completed confirmation candles before changing the directional regime.
+
+Do not use ADX alone to determine direction.
+
+Block fresh iron condor entries during strong trends, volatility expansion and UNKNOWN regimes.
+
+**2. Support configurable strike selection modes**
+
+Add three independent modes:
+
+- FIXED_OTM — existing baseline.
+- TREND_ADJUSTED — existing 100-point adjustment.
+- VOLATILITY_ADAPTIVE — new experimental configuration.
+
+Retain all modes for comparative backtesting.
+
+For VOLATILITY_ADAPTIVE:
+
+Calculate expected move using:
+
+expected_move = underlying_price × expiry_IV × sqrt(DTE / 365)
+
+Calculate the directional adjustment as 10% of expected move, rounded to a valid listed strike interval.
+
+Test 5%, 10% and 15% adjustment factors.
+
+Apply the adjustment only to the threatened side.
+
+Use the original candidate strikes as the reference on every recalculation. Never accumulate adjustments across scheduler executions.
+
+Never modify existing active positions or submitted orders automatically.
+
+**3. Implement delta-based strike filtering**
+
+For sideways markets:
+
+- Short PE absolute delta: 0.15–0.20.
+- Short CE absolute delta: 0.15–0.20.
+
+For mild bullish markets:
+
+- Short PE absolute delta: 0.15–0.20.
+- Short CE absolute delta: 0.10–0.15.
+
+For mild bearish markets:
+
+- Short PE absolute delta: 0.10–0.15.
+- Short CE absolute delta: 0.15–0.20.
+
+Use verified expiry-specific Greeks.
+
+Evaluate nearby listed strike candidates rather than blindly applying the adjustment on top of already selected delta-based strikes.
+
+If no candidate satisfies all requirements, return NO TRADE.
+
+**4. Dynamic hedge width**
+
+Evaluate available hedge widths of:
+
+- 100 points.
+- 150 points.
+- 200 points.
+- 250 points.
+- 300 points.
+
+Calculate maximum theoretical loss, executable net credit and credit efficiency for every candidate.
+
+Select only configurations meeting the configured risk limits.
+
+Do not widen hedge widths merely to improve premium collection.
+
+**5. Compare original and adjusted strategy economics**
+
+Before accepting any directional adjustment, calculate both original and adjusted configurations.
+
+Compare:
+
+- Net credit after costs.
+- Maximum profit.
+- Maximum theoretical loss.
+- Credit efficiency.
+- Expiry breakevens.
+- Signed quantity-weighted net delta.
+- Net theta, gamma and vega.
+- Initial and final basket margin.
+- Peak execution margin.
+- T+0 estimated P&L under ±1% and ±2% spot shocks.
+- Estimated P&L under IV expansion of 2 and 5 volatility points.
+
+Use executable bid/ask prices with realistic slippage.
+
+Reject adjustments that violate risk limits or excessively degrade premium efficiency.
+
+Do not classify a position as safer solely because its short strike is further OTM.
+
+**6. Mandatory capital protection**
+
+Enforce:
+
+- Minimum credit efficiency: 25%, configurable for research.
+- Maximum theoretical loss per lot: ₹10,000 including costs and buffers.
+- Maximum theoretical basket loss: ₹25,000.
+- Maximum total account margin utilisation: 50%.
+- New trade margin usage must not exceed 50% of available pre-entry margin.
+- Combined reserved maximum loss must remain strictly below verified usable cash.
+- No uncovered short options.
+
+Use actual Kite basket margins for each supported lot configuration: 1, 2, 4 and 6.
+
+Disable ineligible lot selections.
+
+Return NO TRADE if one lot cannot pass every mandatory gate.
+
+Never silently reduce quantity or relax the risk limits.
+
+**7. Separate intraday and positional strategy behaviour**
+
+Preserve the independently configured intraday and positional entry and exit rules.
+
+For initial research:
+
+Intraday:
+
+- Profit target: ₹1,200 per lot.
+- Operational stop: ₹1,200 per lot.
+- Mandatory exit: 14:40 IST.
+
+Positional:
+
+- Expiry: 21–35 calendar DTE.
+- Profit target: 40% of net credit.
+- Operational stop: 40% of net credit.
+- Maximum holding period: 10 trading sessions.
+- Exit no later than five trading sessions before expiry.
+
+Validate these research parameters before enabling them for live execution.
+
+Calculate net basket P&L after costs.
+
+**8. Enhance the NIFTY 3.0 UI**
+
+Add a Dynamic Strike Adjustment panel displaying:
+
+- Detected market regime.
+- Trend strength.
+- Data quality.
+- Original strikes.
+- Adjusted strikes.
+- Adjustment in points.
+- Expected move.
+- Short option deltas.
+- Original versus adjusted net credit.
+- Original versus adjusted maximum loss.
+- Credit efficiency.
+- Risk validation status.
+- Maximum permitted lots.
+- Detailed acceptance or rejection reasons.
+
+Show NO TRADE prominently whenever mandatory validation fails.
+
+**9. Backtesting**
+
+Run independent comparisons:
+
+A. Existing fixed 1,000-point OTM strategy.
+
+B. Existing 100-point directional adjustment.
+
+C. Trend-strength-based adjustment.
+
+D. Volatility-adjusted strike distance.
+
+E. Delta-based strike selection.
+
+F. Dynamic strikes and hedge widths with market regime filtering.
+
+Use identical historical periods, cost assumptions and capital allocation.
+
+First isolate the impact of strike selection while keeping entry and exit rules unchanged. Then separately test revised exit rules.
+
+Report annual and monthly net P&L, expectancy, win rate, average win, average loss, profit factor, maximum drawdown, transaction costs and trade frequency.
+
+Use chronological out-of-sample validation.
+
+Reject configurations that remain unprofitable after costs.
+
+**10. Acceptance criteria**
+
+Add automated tests confirming:
+
+- Bullish adjustments only affect the CE side.
+- Bearish adjustments only affect the PE side.
+- Sideways markets do not apply directional adjustments.
+- UNKNOWN and strong-trend regimes block new entries.
+- Repeated scheduler runs never accumulate strike adjustments.
+- Adjusted instruments have valid quotes and refreshed margins.
+- Maximum loss limits cannot be bypassed.
+- Insufficient credit efficiency blocks orders.
+- Existing active positions remain unchanged.
+- Hedge orders execute before short orders.
+- Short legs close before protective hedges.
+- Intraday and positional exit rules remain independent.
+
+Keep the new VOLATILITY_ADAPTIVE mode in paper-trading mode until it demonstrates robust positive out-of-sample expectancy.
+
+Do not place live orders during testing.
+
+Deliver implementation changes, configuration, comparative backtest results, automated test results and remaining limitations.

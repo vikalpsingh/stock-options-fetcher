@@ -95,6 +95,12 @@ def execute_action(path, form, account, db_path, config, context_loader, broker_
         record = reconcile_basket(repo, account, record['id'], broker)
     elif path == '/nifty-2/confirm-sell':
         record = confirm_basket_shorts(repo, account, record['id'], broker, validate, ack)
+    elif path == '/nifty-2/close-basket':
+        from .basket_close import close_basket
+        if not ack or get('basket_close_ack') != 'yes':
+            raise PermissionError('Confirm the execution risk and whole-basket close consent.')
+        record = close_basket(repo, account, record['id'], broker, validate,
+                              authorized=True, sync_fills=lambda row: sync_execution_fills(db_path, row))
     elif path == '/nifty-2/review-exit':
         from pair_exit_review import save_exit_review, exit_stage
         record=reconcile_basket(repo,account,record['id'],broker)

@@ -4,6 +4,7 @@ from .directional_ui import render_directional_panel, DTV_STYLE, DTV_SCRIPT
 from execution_presentation import render_discipline_cards
 from execution_pair_analytics import render_pair_pnl
 from pair_exit_review import render_exit_review
+from .basket_close_ui import render_basket_close
 from html import escape
 from datetime import datetime, timezone
 from .ticket import number
@@ -472,11 +473,13 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
                 if state in {'OPEN','HEDGE_FILLED','RECOVERY_READY','EXIT_RECOVERY_READY','SHORT_CLOSED_HEDGE_OPEN'}:
                     body += '<label>Profit target % (advisory)<input name="pair_profit_target" type="number" min="0" max="100" value="50" list="pair-exit-targets"></label><button formaction="/nifty-2/review-exit">CLOSE PAIR · Review Exit</button>'
                     body += render_exit_review(record,'','','')
-                if state in {'OPEN','HEDGE_FILLED','RECOVERY_READY','EXIT_RECOVERY_READY'}:
+                coordinated_close = record['mode'] == 'LIVE' and record.get('strategy_id') and state in {'OPEN','HEDGE_FILLED','SHORT_CLOSED_HEDGE_OPEN'}
+                if state in {'OPEN','HEDGE_FILLED','RECOVERY_READY','EXIT_RECOVERY_READY'} and not coordinated_close:
                     has_shorts = any(leg['filled'] for leg in record['legs'] if leg['payload']['transaction_type']=='SELL')
                     body += '<button formaction="/nifty-2/close-shorts">'+('Close shorts first' if has_shorts else 'Close orphan hedge')+'</button>'
-                if state == 'SHORT_CLOSED_HEDGE_OPEN':
+                if state == 'SHORT_CLOSED_HEDGE_OPEN' and not coordinated_close:
                     body += '<button formaction="/nifty-2/close-hedges">Close remaining hedges</button>'
+                body += render_basket_close(record)
                 body += '</div></form>'
             body += '</article>'
             if compact_spread:

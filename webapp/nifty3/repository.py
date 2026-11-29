@@ -22,13 +22,35 @@ class Repository:
                 expires_at TEXT NOT NULL,payload TEXT NOT NULL,
                 FOREIGN KEY(account) REFERENCES nifty3_profiles(account));
                 CREATE INDEX IF NOT EXISTS nifty3_preview_account ON nifty3_previews(account,created_at);''')
+            c.execute('''CREATE TABLE IF NOT EXISTS nifty3_submissions(
+                account TEXT, preview_id TEXT, execution_id TEXT,
+                PRIMARY KEY(account,preview_id))''')
             c.execute('INSERT OR IGNORE INTO nifty3_profiles VALUES (?,?,?)',(account,json.dumps(configuration()),secrets.token_urlsafe(32)))
     def state(self,account):
         with self.connect() as c:
             row=c.execute('SELECT * FROM nifty3_profiles WHERE account=?',(account,)).fetchone()
         if not row:raise PermissionError('Unknown profile')
         return dict(config=configuration(json.loads(row['config'])),csrf=row['csrf'],
-            execution_enabled=False,scheduler_status='NOT ACTIVATED',active=[],history=[])
+            execution_enabled=configuration(json.loads(row['config']))['execution_mode']=='LIVE',
+            scheduler_status='AUTOMATED EXITS NOT ACTIVATED',active=self.submissions(account),history=[])
+
+    def submissions(self,account):
+        with self.connect() as c:
+            return [dict(r) for r in c.execute('SELECT preview_id,execution_id FROM nifty3_submissions WHERE account=? ORDER BY rowid DESC LIMIT 30',(account,))]
+
+    def submission(self,account,preview_id):
+        with self.connect() as c:
+            row=c.execute('SELECT execution_id FROM nifty3_submissions WHERE account=? AND preview_id=?',(account,preview_id)).fetchone()
+        return (True,row['execution_id']) if row else (False,None)
+
+    def claim_submission(self,account,preview_id):
+        with self.connect() as c:
+            return c.execute('INSERT OR IGNORE INTO nifty3_submissions VALUES(?,?,NULL)',(account,preview_id)).rowcount==1
+
+    def link_submission(self,account,preview_id,execution_id):
+        with self.connect() as c:
+            c.execute('UPDATE nifty3_submissions SET execution_id=? WHERE account=? AND preview_id=? AND execution_id IS NULL',
+                      (execution_id,account,preview_id))
     def authorize(self,account,token):
         if not isinstance(token,str) or not secrets.compare_digest(self.state(account)['csrf'],token):raise PermissionError('Refresh page before saving')
     def save_config(self,account,raw):
@@ -36,7 +58,10 @@ class Repository:
         with self.connect() as c:c.execute('UPDATE nifty3_profiles SET config=? WHERE account=?',(json.dumps(config),account))
         return config
     def save_preview(self,account,payload,now):
-        key=uuid.uuid4().hex;expires=now+timedelta(seconds=30)
+        key=uuid.uuid4().hex
+        # Historical previews have a longer reading window, never LIVE validity.
+        closed=payload.get('market_session',{}).get('status')=='MARKET_CLOSED'
+        expires=now+timedelta(seconds=300 if closed else 30)
         data={**payload,'preview_id':key,'created_at':now.isoformat(),'expires_at':expires.isoformat()}
         with self.connect() as c:
             c.execute('INSERT INTO nifty3_previews VALUES (?,?,?,?,?)',(key,account,now.isoformat(),expires.isoformat(),json.dumps(data,allow_nan=False)))
