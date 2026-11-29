@@ -3,6 +3,7 @@ from datetime import datetime
 import logging
 from .execution import advance,status,owned
 from .capital import assess
+from .selection_policy import apply_override
 from .domain import preview,generate
 from nifty_options_engine.ticket import build_ticket
 from nifty_options_engine.service import persist_review,sync_execution_fills,approve_entry
@@ -49,6 +50,7 @@ def validator_for(repo,account,master,context_loader,risk_config,now,kite=None):
                 from .adaptive_execution import validate_candidate
                 validate_candidate(snapshot,c,snapshot['readiness'])
             apply_policy(snapshot)
+            apply_override(snapshot, bool(record.get("strategy_override")))
             if not snapshot['risk_eligible']:raise PermissionError('Fresh strategy policy: '+'; '.join(snapshot['reasons']))
     return validate
 
@@ -56,6 +58,9 @@ def validator_for(repo,account,master,context_loader,risk_config,now,kite=None):
 def place(repo,account,body,now,kite_factory,master_loader,context_loader,risk_config):
     if body.get('confirmation') is not True or body.get('live_ack')!='PLACE LIVE ORDERS' or body.get('manual_exit_ack') is not True:
         raise PermissionError('Confirm LIVE orders and manual exit responsibility')
+    override=body.get('strategy_override') is True
+    if override and body.get('override_ack')!='OVERRIDE STRATEGY FILTERS':
+        raise PermissionError('Type OVERRIDE STRATEGY FILTERS to confirm the strategy override')
     key=str(body.get('preview_id') or '')
     exists,eid=repo.submission(account,key)
     executions=ProtectedExecutionRepository(repo.path)
@@ -68,7 +73,8 @@ def place(repo,account,body,now,kite_factory,master_loader,context_loader,risk_c
     cfg=repo.state(account)['config']
     if cfg['execution_mode']!='LIVE' or not cfg['entries_enabled'] or saved['config']['execution_mode']!='LIVE':
         raise PermissionError('Save LIVE mode and generate a fresh LIVE preview')
-    if not saved['risk_eligible']:raise PermissionError('Resolve preview risk blocks before submission')
+    apply_override(saved,override)
+    if not saved['risk_eligible']:raise PermissionError('Mandatory preview checks: '+'; '.join(saved.get('reasons',[]) or ['Resolve preview risk blocks before submission']))
     master=master_loader();context=context_loader(saved['selection'],master)
     if not context.get('live_ack_enabled') or not context.get('session_fingerprint'):
         raise PermissionError('Kite LIVE permission is disabled or local TEST is active')
@@ -87,6 +93,7 @@ def place(repo,account,body,now,kite_factory,master_loader,context_loader,risk_c
     fresh=preview(saved,context,{**risk_config,'live_enabled':True})
     if saved.get('dynamic_selection'):
         fresh['readiness']=saved['readiness'];apply_policy(fresh)
+    apply_override(fresh,override)
     if not fresh['risk_eligible']:raise PermissionError('Fresh basket checks blocked: '+'; '.join(fresh['reasons']))
     old={l['symbol']:l for l in saved['legs']}
     for leg in fresh['legs']:
@@ -104,7 +111,7 @@ def place(repo,account,body,now,kite_factory,master_loader,context_loader,risk_c
     # Claim is never automatically released after failure: ambiguous registration
     # must not create a second basket. No API call precedes durable linkage.
     row=persist_review(repo.path,account,ticket)
-    row.update(origin='NIFTY3',reviewed_at=saved['created_at'],nifty3_preview_id=key,
+    row.update(origin='NIFTY3',strategy_override=dict(ack='OVERRIDE STRATEGY FILTERS',at=now.isoformat(),reasons=saved.get('overridden_strategy_reasons',[])) if override else None,reviewed_at=saved['created_at'],nifty3_preview_id=key,
                manual_exit_ack=True,nifty3_basket=saved if saved.get('dynamic_selection') else None,research_metadata={
                    'strategy_version':'LEGACY','holding_mode':saved['config'].get('holding_mode','UNKNOWN'),
                    'market_regime':(saved.get('readiness') or {}).get('market_regime','UNKNOWN'),

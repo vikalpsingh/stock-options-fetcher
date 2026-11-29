@@ -273,3 +273,18 @@ Validation: 19 focused options analytics/delta search tests passed, including
 CE/PE IV round trips, finite-difference Greeks and a python -S subprocess proving
 this analytics module loads and solves IV without site packages. No broker calls.
 Deploy updated nifty3/options_analytics.py and restart app; server not accessed.
+
+## Explicit strategy override and execution console
+Added an opt-in override to NIFTY3 review requiring typed acknowledgement,
+maximum-loss confirmation, and reset countdown on changes. Server persists the
+acknowledgement and reasons in the execution record. Scope: selection-policy
+regime and 25% credit-efficiency research filters only. This knowingly permits
+entry against regime advice/without verified regime evidence; it never invents
+missing evidence. Shared risk, session, contract, quote, margin/capital, loss
+ceilings, adaptive activation and verified BUY-fill sequencing remain mandatory.
+Execution popup shows timestamped sanitized validation responses, broker order
+IDs, states and confirmed fill quantities on its existing 10-second poll. Raw
+provider response bodies are not exposed. No live order calls during development.
+Validation: 19 focused override/submission/execution tests passed. Rendered JS
+syntax check passed after correcting embedded newline escaping. Deploy/restart
+required; production not accessed. Automated exits remain outside this change.

@@ -3,6 +3,7 @@ def apply_policy(basket,original=None):
     reasons=[];regime=(basket.get('readiness') or {}).get('confirmed_regime') or {}
     if basket['config']['strategy']=='IRON_CONDOR' and not regime.get('entry_allowed'):
         reasons+=regime.get('reasons') or ['Verified market regime unavailable: NO TRADE']
+    advisory=list(reasons)
     widths=[]
     for side in ('PE','CE'):
         legs=[l for l in basket['legs'] if l['option_type']==side]
@@ -10,7 +11,9 @@ def apply_policy(basket,original=None):
     denominator=max(widths)*basket['legs'][0]['quantity'] if widths else 0
     credit=basket.get('gross_credit');loss=basket.get('maximum_loss');lots=basket['config']['lots']
     efficiency=100*credit/denominator if credit is not None and denominator>0 else None
-    if efficiency is None or efficiency<25:reasons.append('Executable credit efficiency must be at least 25%')
+    if efficiency is None or efficiency<25:
+        reasons.append('Executable credit efficiency must be at least 25%')
+        advisory.append(reasons[-1])
     if loss is None or loss/lots>10000:reasons.append('Maximum loss exceeds ₹10,000 per lot or is unavailable')
     if loss is None or loss>25000:reasons.append('Maximum basket loss exceeds ₹25,000 or is unavailable')
     comparison=dict(regime=regime.get('market_regime','UNKNOWN'),selection_mode=basket['config'].get('strike_selection'),
@@ -23,4 +26,19 @@ def apply_policy(basket,original=None):
     basket['risk_eligible']=not basket['reasons'];basket['execution_enabled']=basket.get('execution_enabled',False) and basket['risk_eligible']
     comparison['decision']='REVIEW' if basket['risk_eligible'] else 'NO TRADE'
     basket['dynamic_selection']=comparison
+    basket['strategy_override_reasons']=advisory
+    return basket
+
+
+def apply_override(basket, enabled):
+    """Explicit NIFTY3 override of regime/credit-efficiency research filters only.
+
+    Capital, loss ceilings, quotes, contracts and shared risk remain mandatory.
+    Missing regime evidence is accepted as a user decision, never fabricated.
+    """
+    if enabled:
+        allowed=set(basket.get('strategy_override_reasons', []))
+        basket['overridden_strategy_reasons']=[r for r in basket.get('reasons',[]) if r in allowed]
+        basket['reasons']=[r for r in basket.get('reasons',[]) if r not in allowed]
+        basket['risk_eligible']=not basket['reasons']
     return basket
