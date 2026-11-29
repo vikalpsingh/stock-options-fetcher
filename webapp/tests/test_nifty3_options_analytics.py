@@ -53,3 +53,17 @@ def test_history_requires_same_strike_session_and_expiry(tmp_path):
     assert iv_history(repo,'A','2026-12-29',observation(now+timedelta(minutes=15),25000,18.2))['change_15m']==pytest.approx(.2)
     assert iv_history(repo,'A','2026-12-29',observation(now+timedelta(minutes=30),25100,19))['change_15m'] is None
     assert iv_history(repo,'A','2027-01-26',observation(now+timedelta(minutes=15),25000,20))['change_15m'] is None
+
+@pytest.mark.parametrize('kind',['CE','PE'])
+@pytest.mark.parametrize('sigma',[.08,.18,.8,2.0])
+def test_portable_solver_roundtrip(kind,sigma):
+    premium=price(25000,25100,30/365,.06,sigma,kind)
+    assert solve(25000,25100,30/365,.06,premium,kind)==pytest.approx(sigma,abs=1e-10)
+
+
+def test_analytics_loads_without_site_packages():
+    import subprocess,sys
+    from pathlib import Path
+    module=Path(__file__).resolve().parents[1]/'nifty3'/'options_analytics.py'
+    code="import runpy; m=runpy.run_path(__import__('sys').argv[1]); p=m['price'](25000,25100,.1,.06,.18,'CE'); assert abs(m['solve'](25000,25100,.1,.06,p,'CE')-.18)<1e-10"
+    subprocess.run([sys.executable,'-S','-c',code,str(module)],check=True,capture_output=True)

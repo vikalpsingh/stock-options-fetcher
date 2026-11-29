@@ -1,6 +1,5 @@
 """Deterministic Black-76 analytics. Rates are explicit, never inferred from VIX."""
 from math import exp, log, sqrt, pi, erf, isfinite
-from scipy.optimize import brentq
 
 
 def price(forward, strike, years, rate, sigma, kind):
@@ -22,8 +21,22 @@ def solve(forward,strike,years,rate,premium,kind):
     upper=exp(-rate*years)*(forward if kind=='CE' else strike)
     if not lower < premium < upper:
         raise ValueError('Premium outside Black-76 no-arbitrage bounds')
-    try:return brentq(lambda s:price(forward,strike,years,rate,s,kind)-premium,1e-6,5,xtol=1e-12)
-    except ValueError:raise ValueError('IV solver has no root in supported volatility range')
+    # Black-76 premium is monotonic in volatility. A bracketed bisection
+    # avoids a compiled SciPy dependency in the web deployment, retaining
+    # the same supported volatility interval and absolute IV tolerance.
+    lo, hi = 1e-6, 5.0
+    low_price = price(forward,strike,years,rate,lo,kind)
+    high_price = price(forward,strike,years,rate,hi,kind)
+    if not low_price <= premium <= high_price:
+        raise ValueError('IV solver has no root in supported volatility range')
+    if premium == low_price:return lo
+    if premium == high_price:return hi
+    for _ in range(64):
+        mid = (lo + hi) / 2
+        if hi - lo <= 1e-12:return mid
+        if price(forward,strike,years,rate,mid,kind) < premium:lo = mid
+        else:hi = mid
+    raise ValueError('IV solver did not converge')
 
 
 def analytics(forward,strike,years,rate,bid,ask,kind):

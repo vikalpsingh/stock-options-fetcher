@@ -260,3 +260,16 @@ Added nifty3/diagnostics.py and tests/test_nifty3_diagnostics.py; updated only
 send_nifty3 error handling in app.py. Three isolated tests passed; app.py AST
 parsed without importing. No broker calls. Actual deployment cause remains
 unresolved until the updated diagnostic or original server traceback is supplied.
+
+## Missing SciPy deployment fix — 29 November 2026
+Reported generate / ModuleNotFoundError / options_analytics.py:3 identifies the
+module-level scipy.optimize import. Requirements already lists SciPy, but the
+server environment does not provide that dependency. Replaced only this IV
+root solver with standard-library bounded bisection: same Black-76 model,
+1e-6..5 volatility interval, 1e-12 absolute tolerance and invalid-premium blocks.
+No risk, entry selection or broker rules relaxed. SciPy requirement retained
+for compatibility with any other consumers.
+Validation: 19 focused options analytics/delta search tests passed, including
+CE/PE IV round trips, finite-difference Greeks and a python -S subprocess proving
+this analytics module loads and solves IV without site packages. No broker calls.
+Deploy updated nifty3/options_analytics.py and restart app; server not accessed.
