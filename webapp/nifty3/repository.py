@@ -70,3 +70,8 @@ class Repository:
         if not row:raise PermissionError('Preview not owned by this account')
         if row['expires_at']<=now.isoformat():raise ValueError('Preview expired; validate again')
         return json.loads(row['payload'])
+
+    def update_preview(self,account,data):
+        with self.connect() as c:
+            c.execute('UPDATE nifty3_previews SET expires_at=?,payload=? WHERE account=? AND id=?',
+                      (data['expires_at'],json.dumps(data,allow_nan=False),account,data['preview_id']))

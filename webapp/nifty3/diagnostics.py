@@ -9,7 +9,7 @@ def request_failure(exc, action):
     source = PurePosixPath(frame.filename.replace('\\', '/')).name if frame else 'unknown'
     line = frame.lineno if frame else 0
     allowed = {'generate', 'preview', 'expiries', 'state', 'config', 'place',
-               'execution-status', 'execution-continue', 'performance', 'disable'}
+               'execution-status', 'execution-continue', 'performance', 'disable', 'review-start', 'review-prices'}
     operation = action if action in allowed else 'request'
     diagnostic = f'{operation} / {type(exc).__name__} / {source}:{line}'
     kind = type(exc).__name__

@@ -26,7 +26,9 @@ def prepared(tmp_path,market,monkeypatch):
     monkeypatch.setattr(submission,'sync_execution_fills',lambda *a:None)
     monkeypatch.setattr(submission,'validator_for',lambda *a:lambda r,s:None)
     monkeypatch.setattr(submission,'KiteBrokerAdapter',lambda *a,**kw:broker)
-    body=dict(preview_id=saved['preview_id'],confirmation=True,live_ack='PLACE LIVE ORDERS',manual_exit_ack=True)
+    saved.update(prices_refreshed_at=(now-timedelta(seconds=1)).isoformat(),submit_until=(now+timedelta(seconds=9)).isoformat())
+    repo.update_preview('A',saved)
+    body=dict(preview_id=saved['preview_id'],confirmation=True,live_ack='CONFIRM',manual_exit_ack=True)
     context=lambda *a:dict(live_ack_enabled=True,session_fingerprint='test',now=now)
     return repo,executions,broker,now,body,context
 

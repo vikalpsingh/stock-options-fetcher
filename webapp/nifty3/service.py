@@ -13,8 +13,11 @@ def dispatch(repo,account,action,body,now,kite_factory,master_loader,context_loa
     if action=='performance':
         from .performance import account_report
         return account_report(repo.path,account,repo.state(account)['config']['execution_mode'])
-    if action in {'config','generate','preview','place','close','disable','execution-status','execution-continue','test-rejection'}:
+    if action in {'config','generate','preview','place','close','disable','execution-status','execution-continue','test-rejection','review-start','review-prices'}:
         repo.authorize(account,body.get('csrf'))
+    if action in {'review-start','review-prices'}:
+        from .review import dispatch_review
+        return dispatch_review(repo,account,action,body,now,master_loader,context_loader,risk_config)
     if action=='execution-continue':
         from trade_protected_execution import ProtectedExecutionRepository
         from .execution import owned,advance,status

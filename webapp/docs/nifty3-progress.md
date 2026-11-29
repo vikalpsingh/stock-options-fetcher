@@ -300,3 +300,18 @@ status; it cannot create another basket. Countdown shows remaining preview time.
 Validation: 36 focused domain/repository/submission tests passed, including exact
 30-second expiry and new preview identity. Rendered JS syntax passed. No live
 broker calls. Browser interaction not exercised; deployment/restart required.
+
+## Server-reviewed price window — 29 November 2026
+LIVE text is now CONFIRM; optional strategy override text is YES. Refresh button
+renamed. New CSRF/account-scoped review-start and review-prices endpoints enforce
+server countdown >=10 seconds, re-fetch selected-leg market context and rebuild
+prices/risk, then persist a 10-second submit grant on the same preview ID. No
+broker order calls occur in review endpoints. Place requires this grant; direct
+submission without it and expiry are blocked. Fresh execution risk validation,
+price protection, explicit acknowledgements, idempotency and hedge fills remain.
+Popup displays newly fetched legs/risk before enabling Submit and shows remaining
+window. Expiry requires Refresh -> Countdown -> Submit. A completed grant cannot
+be extended by restarting countdown. Confirmed execution polling stays unchanged.
+Validation: 21 focused review/submission/override/execution tests passed; rendered
+JavaScript syntax checked. No production data or broker calls. Git status remains
+unavailable due to repository path resolution. Browser UI not exercised live.
