@@ -335,3 +335,16 @@ passed, including scoped legacy regression. Rendered JS syntax passed. No broker
 calls or runtime-data edits. Deploy/restart; save desired profile settings and
 regenerate stale previews. Adaptive PAPER candidate research limits remain its
 separate stricter policy, not LIVE activation.
+
+## Countdown expiry-loop correction — 30 November 2026
+Root cause: review-start required a still-valid 30-second preview, so typing
+acknowledgements could expire it before countdown began. Also the client disabled
+countdown on that same display expiry. Now an owned unsubmitted indicative
+preview can start countdown after display expiry; server renews only the review
+window, not an order grant. review-prices still requires the completed countdown,
+fetches current quotes/risk and grants only10 seconds. Expired submit grants still
+require Refresh; no existing execution can be restarted. User-facing instructions
+now distinguish indicative review time from the actual submit deadline.
+Validation:14 focused review/submission tests passed including delayed user
+confirmation, direct-submit denial and incomplete countdown. JS syntax passed.
+No broker calls. Market-hours and all execution risk controls remain enforced.

@@ -65,10 +65,10 @@ class Repository:
         with self.connect() as c:
             c.execute('INSERT INTO nifty3_previews VALUES (?,?,?,?,?)',(key,account,now.isoformat(),expires.isoformat(),json.dumps(data,allow_nan=False)))
         return data
-    def get_preview(self,account,key,now):
+    def get_preview(self,account,key,now,*,allow_expired=False):
         with self.connect() as c:row=c.execute('SELECT * FROM nifty3_previews WHERE account=? AND id=?',(account,key)).fetchone()
         if not row:raise PermissionError('Preview not owned by this account')
-        if row['expires_at']<=now.isoformat():raise ValueError('Preview expired; validate again')
+        if not allow_expired and row['expires_at']<=now.isoformat():raise ValueError('Preview expired; validate again')
         return json.loads(row['payload'])
 
     def update_preview(self,account,data):

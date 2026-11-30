@@ -7,16 +7,19 @@ from .selection_policy import apply_policy
 
 
 def dispatch_review(repo,account,action,body,now,master_loader,context_loader,risk_config):
-    p=repo.get_preview(account,str(body.get('preview_id') or ''),now)
+    # Expired indicative data may start a review, never authorize submission.
+    # Fresh prices/risk are mandatory after the server countdown.
+    p=repo.get_preview(account,str(body.get('preview_id') or ''),now,allow_expired=action=='review-start')
     if repo.submission(account,p['preview_id'])[0]:
         raise PermissionError('Basket already submitted; reconcile existing execution')
     if action=='review-start':
         if p.get('submit_until'):
             raise PermissionError('Refresh to create a new review before restarting countdown')
         p['countdown_started_at']=now.isoformat()
+        p['expires_at']=(now+timedelta(seconds=30)).isoformat()
         p.pop('submit_until',None)
         repo.update_preview(account,p)
-        return {'started':True}
+        return {'started':True,'expires_at':p['expires_at']}
     start=datetime.fromisoformat(p.get('countdown_started_at') or now.isoformat())
     if not 10 <= (now-start).total_seconds() < 30:
         raise PermissionError('Refresh, then complete the ten-second countdown')

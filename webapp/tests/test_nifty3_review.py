@@ -30,3 +30,19 @@ def test_direct_submit_without_price_grant_blocked(tmp_path,market,monkeypatch):
     with pytest.raises(PermissionError,match='Submission window'):
         submission.place(repo,'A',body,now,lambda:None,lambda:[],context,{})
     assert not broker.orders
+
+
+def test_expired_indicative_preview_can_start_but_not_submit(tmp_path,market,monkeypatch):
+    repo,_,broker,now,body,context=prepared(tmp_path,market,monkeypatch)
+    p=repo.get_preview('A',body['preview_id'],now)
+    p.pop('submit_until');p.pop('prices_refreshed_at');repo.update_preview('A',p)
+    later=now+timedelta(minutes=3)
+    with pytest.raises(ValueError,match='expired'):
+        repo.get_preview('A',body['preview_id'],later)
+    result=review.dispatch_review(repo,'A','review-start',body,later,lambda:[],context,{})
+    assert datetime.fromisoformat(result['expires_at'])==later+timedelta(seconds=30)
+    with pytest.raises(PermissionError,match='Submission window'):
+        submission.place(repo,'A',body,later,lambda:None,lambda:[],context,{})
+    with pytest.raises(PermissionError,match='countdown'):
+        review.dispatch_review(repo,'A','review-prices',body,later+timedelta(seconds=9),lambda:[],context,{})
+    assert not broker.orders
