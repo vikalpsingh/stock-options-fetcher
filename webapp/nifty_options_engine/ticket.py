@@ -134,8 +134,10 @@ def build_ticket(selection, context, config, *, for_execution=True):
             if action == "SELL" and dte >= 21:
                 spot = number(context.get("spot"))
                 distance = ((spot-float(instrument["strike"])) if side=="PE" else (float(instrument["strike"])-spot)) if spot else None
-                check("Minimum long-dated OTM distance", distance is not None and distance >= 1000,
-                      "For expiries 21+ calendar days away, select a short at least 1,000 points OTM; hedge remains further OTM.")
+                check("Minimum long-dated OTM distance", distance is not None and distance >= (max(500, float(config["nifty3_otm_points"]), spot*max(2,float(config.get("nifty3_otm_pct",2)))/100) if "nifty3_otm_points" in config and spot else 1000),
+                      ("NIFTY3 short must satisfy configured OTM points AND percentage; hedge remains further OTM." if "nifty3_otm_points" in config else "For expiries 21+ calendar days away, select a short at least 1,000 points OTM; hedge remains further OTM."))
+            if "nifty3_min_dte" in config:
+                check("NIFTY3 minimum DTE", dte >= config["nifty3_min_dte"], "Expiry below configured minimum DTE.")
             lot = int(instrument.get("lot_size") or 0)
             qty = lot * lots
             quote = quote_values(context["quotes"].get("NFO:" + symbol) or {})

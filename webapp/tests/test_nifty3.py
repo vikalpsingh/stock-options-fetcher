@@ -71,7 +71,7 @@ def test_persistence_isolation_csrf_expiry_and_no_execution(tmp_path):
 
 def test_strict_preview_enforces_depth_margin_and_net_loss(monkeypatch):
     monkeypatch.setattr('nifty3.domain.build_ticket',lambda *a:dict(checks=[],estimated_fees=100,risk={'current_defined_max_loss':0}))
-    b=generate(dict(expiry=EXPIRY),master(),26000,NOW)
+    b=generate(dict(expiry=EXPIRY,max_loss_per_lot=20000),master(),26000,NOW)
     quotes={}
     for l in b['legs']:
         price=100 if l['side']=='SELL' else 60

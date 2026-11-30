@@ -4,7 +4,7 @@ import math
 from app_time import to_ist, is_quote_fresh
 from nifty_options_engine.ticket import build_ticket, depth_limit
 
-DEFAULTS=dict(strategy='IRON_CONDOR',expiry='',lots=1,otm_points=500.,min_otm_pct=2.,
+DEFAULTS=dict(min_dte=21,portfolio_loss_cap=60000.,min_net_credit=2000.,max_loss_per_lot=10000.,strategy='IRON_CONDOR',expiry='',lots=1,otm_points=500.,min_otm_pct=2.,
     hedge_width=300.,profit_target=1200.,loss_trigger=2450.,scaling='PER_SETUP',
     execution_mode='PAPER',holding_mode='INTRADAY',entries_enabled=True,
     analytics_rate_pct=6.,analytics_rate_date='',directional_stress_budget=5000.,iv_stress_budget=3000.,
@@ -26,10 +26,12 @@ def configuration(raw=None, now=None):
     if c['strategy'] not in {'IRON_CONDOR','BULL_PUT_SPREAD','BEAR_CALL_SPREAD'}:raise ValueError('Unsupported strategy')
     if isinstance(c['lots'],bool) or str(c['lots']) not in {'1','2','4','6'}:raise ValueError('Choose 1, 2, 4 or 6 lots')
     c['lots']=int(c['lots'])
-    for k in ('otm_points','min_otm_pct','hedge_width','profit_target','loss_trigger'):
+    for k in ('otm_points','min_otm_pct','hedge_width','profit_target','loss_trigger','portfolio_loss_cap','min_net_credit','max_loss_per_lot'):
         if isinstance(c[k],bool):raise ValueError('Invalid '+k)
         c[k]=float(c[k])
         if not math.isfinite(c[k]) or c[k]<=0:raise ValueError('Positive finite '+k+' required')
+    if isinstance(c['min_dte'],bool) or float(c['min_dte'])!=int(float(c['min_dte'])) or not 21<=int(float(c['min_dte']))<=45:raise ValueError('Minimum DTE must be an integer from 21 to 45')
+    c['min_dte']=int(float(c['min_dte']))
     if c['otm_points']<500 or c['min_otm_pct']<2:raise ValueError('Minimum OTM is both 500 points and 2%')
     if c['scaling'] not in {'PER_SETUP','PER_LOT'}:raise ValueError('Invalid scaling')
     if c['execution_mode'] not in {'PAPER','LIVE'}:raise ValueError('Choose PAPER or LIVE')
@@ -39,7 +41,7 @@ def configuration(raw=None, now=None):
     return c
 
 
-def expiries(master,now):
+def expiries(master,now,min_dte=21):
     grouped={}
     for r in master:
         if r.get('name')!='NIFTY' or r.get('exchange')!='NFO' or r.get('instrument_type') not in {'PE','CE'}:continue
@@ -50,7 +52,7 @@ def expiries(master,now):
         grouped.setdefault(expiry,[]).append(r)
     return [dict(expiry=e,dte=(date.fromisoformat(e)-to_ist(now).date()).days,
         lot_sizes=sorted({int(r.get('lot_size') or 0) for r in rows}),contracts=len(rows),
-        classification='UNVERIFIED',eligible=21<=(date.fromisoformat(e)-to_ist(now).date()).days<=45)
+        classification='UNVERIFIED',eligible=min_dte<=(date.fromisoformat(e)-to_ist(now).date()).days<=45)
         for e,rows in sorted(grouped.items())]
 
 
@@ -58,7 +60,7 @@ def generate(config,master,spot,now,trend=None):
     c=configuration(config,now);spot=float(spot)
     if not math.isfinite(spot) or spot<=0:raise ValueError('Verified positive NIFTY spot required')
     dte=(date.fromisoformat(c['expiry'])-to_ist(now).date()).days
-    if not 21<=dte<=45:raise ValueError('Expiry must be 21–45 calendar DTE')
+    if not c['min_dte']<=dte<=45:raise ValueError('Expiry must meet configured minimum DTE through 45 calendar days')
     # User-authorized NIFTY3-only floor: closer strikes increase exposure.
     # Larger configured distances still win; shared risk/hedge checks remain.
     distance=max(c['otm_points'],spot*c['min_otm_pct']/100)
@@ -106,6 +108,7 @@ def preview(basket,context,risk_config):
     No legacy PAPER freshness or advisory margin exemption is applied here.
     No risk settings are increased to permit six lots.
     """
+    risk_config=execution_risk_config(risk_config,basket['config'])
     ticket=build_ticket(basket['selection'],context,{**risk_config,'nifty3_research_50_grid':True}
         if basket['config']['strike_selection']=='VOLATILITY_ADAPTIVE' and basket['config']['execution_mode']=='PAPER' else risk_config)
     reasons=[r['name']+': '+r['reason'] for r in ticket['checks'] if r['status']=='BLOCK']
@@ -134,6 +137,8 @@ def preview(basket,context,risk_config):
     if costs is None or not math.isfinite(float(costs)):reasons.append('Estimated charges unavailable');costs=None
     net=credit-costs if costs is not None and prices_complete else None
     maximum=max(0,exposure-credit+costs) if costs is not None and prices_complete else None
+    if net is None or net<basket['config'].get('min_net_credit',2000):reasons.append('Net executable credit after costs is below configured minimum')
+    if maximum is None or maximum/basket['config']['lots']>basket['config'].get('max_loss_per_lot',10000):reasons.append('Maximum loss per lot exceeds configured limit')
     from .capital import assess
     capital=assess(context.get('margin'),maximum,context.get('broker_available_margin'),context.get('broker_available_funds'))
     reasons.extend(capital['reasons'])
@@ -175,3 +180,11 @@ def preview(basket,context,risk_config):
         'reasons':list(dict.fromkeys(reasons)),'risk_eligible':not reasons,
         'execution_enabled':basket['config']['execution_mode']=='LIVE' and not reasons,
         'execution_blocker':'LIVE entry requires explicit confirmation and fresh checks. Automated exits and PAPER fill simulator are not activated.'}
+
+
+def execution_risk_config(base, settings):
+    """NIFTY3-only policy passed server-side; other tickets retain legacy OTM."""
+    c=configuration(settings)
+    return {**base,'max_total_nifty_defined_loss_inr':c['portfolio_loss_cap'],
+            'nifty3_otm_points':c['otm_points'],'nifty3_otm_pct':c['min_otm_pct'],
+            'nifty3_min_dte':c['min_dte']}

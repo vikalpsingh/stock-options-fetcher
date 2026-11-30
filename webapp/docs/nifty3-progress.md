@@ -315,3 +315,23 @@ be extended by restarting countdown. Confirmed execution polling stays unchanged
 Validation: 21 focused review/submission/override/execution tests passed; rendered
 JavaScript syntax checked. No production data or broker calls. Git status remains
 unavailable due to repository path resolution. Browser UI not exercised live.
+
+## Configurable NIFTY3 execution limits — 30 November 2026
+Added Strategy configuration fields: minimum DTE default21 (range21..45),
+portfolio loss cap default60000, minimum net executable credit after costs
+2000/basket, maximum loss10000/lot. Positive finite money settings required.
+Existing configured OTM fields enforce both >=500 points and >=2%; actual
+required distance is max(points,spot*pct/100). Larger saved OTM values preserved.
+Scoped server risk config now passes those OTM/portfolio rules to shared ticket
+validation and continuation. Other NIFTY workflows retain legacy1000 OTM.
+Preview includes net-credit and per-lot checks; price refresh reuses preview;
+submission and continuation retain shared actual-fill/portfolio risk checks.
+Removed NIFTY3's fixed25000 basket ceiling in favor of configured portfolio cap
+which also includes existing exposure. Per-lot ceiling remains independent.
+Event approval is NOT equivalent to per-lot risk: unavailable/blocked events,
+market session, executable quotes/depth and monthly/account controls stay active.
+Validation:52 focused configuration/domain/submission/review/shared-ticket tests
+passed, including scoped legacy regression. Rendered JS syntax passed. No broker
+calls or runtime-data edits. Deploy/restart; save desired profile settings and
+regenerate stale previews. Adaptive PAPER candidate research limits remain its
+separate stricter policy, not LIVE activation.

@@ -14,8 +14,8 @@ def apply_policy(basket,original=None):
     if efficiency is None or efficiency<25:
         reasons.append('Executable credit efficiency must be at least 25%')
         advisory.append(reasons[-1])
-    if loss is None or loss/lots>10000:reasons.append('Maximum loss exceeds ₹10,000 per lot or is unavailable')
-    if loss is None or loss>25000:reasons.append('Maximum basket loss exceeds ₹25,000 or is unavailable')
+    if loss is None or loss/lots>basket['config'].get('max_loss_per_lot',10000):reasons.append('Maximum loss exceeds configured per-lot limit or is unavailable')
+    if loss is None or loss>basket['config'].get('portfolio_loss_cap',60000):reasons.append('Maximum basket loss exceeds configured portfolio cap or is unavailable')
     comparison=dict(regime=regime.get('market_regime','UNKNOWN'),selection_mode=basket['config'].get('strike_selection'),
         adjustment=basket.get('trend_adjustment'),expected_move=basket.get('expected_move'),credit_efficiency_pct=efficiency,
         original={k:original.get(k) for k in ('net_credit','maximum_profit','maximum_loss','margin','breakevens')} if original else None,

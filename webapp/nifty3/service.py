@@ -78,7 +78,7 @@ def dispatch(repo,account,action,body,now,kite_factory,master_loader,context_loa
         return dict(config=repo.save_config(account,{**repo.state(account)['config'],'entries_enabled':False}))
     if action=='close':
         raise PermissionError('NIFTY 3.0 execution is not activated. No order was submitted.')
-    if action=='expiries':return dict(expiries=expiries(master_loader(),now))
+    if action=='expiries':return dict(expiries=expiries(master_loader(),now,repo.state(account)['config']['min_dte']))
     if action not in {'generate','preview'}:raise ValueError('Unknown NIFTY 3.0 operation')
     config=configuration(body.get('config') or repo.state(account)['config'],now)
     kite=kite_factory();master=master_loader()

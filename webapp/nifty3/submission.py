@@ -4,7 +4,7 @@ import logging
 from .execution import advance,status,owned
 from .capital import assess
 from .selection_policy import apply_override
-from .domain import preview,generate
+from .domain import preview,generate,execution_risk_config
 from nifty_options_engine.ticket import build_ticket
 from nifty_options_engine.service import persist_review,sync_execution_fills,approve_entry
 from nifty_options_engine.market_session import get_nse_market_session
@@ -37,7 +37,11 @@ def validator_for(repo,account,master,context_loader,risk_config,now,kite=None):
         if not check['allowed']:raise PermissionError('; '.join(check['reasons']))
         # NIFTY3 LIVE permission is separately acknowledged. All remaining shared
         # risk settings, monthly controls and hedge checks are unchanged.
-        approve_entry(record,c,{**risk_config,'live_enabled':True})
+        policy=record.get('nifty3_config') or saved
+        if record['preview']['max_loss']/int(record['preview']['selection']['lots'])>float(policy.get('max_loss_per_lot',10000)):
+            raise PermissionError('Reviewed loss exceeds configured per-lot limit')
+        effective=execution_risk_config(risk_config,(record.get('nifty3_config') or saved))
+        approve_entry(record,c,{**effective,'live_enabled':True})
         if record.get('nifty3_basket'):
             if kite is None:raise PermissionError('Live regime refresh unavailable')
             from copy import deepcopy
@@ -75,6 +79,7 @@ def place(repo,account,body,now,kite_factory,master_loader,context_loader,risk_c
         raise PermissionError('Save LIVE mode and generate a fresh LIVE preview')
     apply_override(saved,override)
     if not saved['risk_eligible']:raise PermissionError('Mandatory preview checks: '+'; '.join(saved.get('reasons',[]) or ['Resolve preview risk blocks before submission']))
+    risk_config=execution_risk_config(risk_config,saved['config'])
     master=master_loader();context=context_loader(saved['selection'],master)
     if not context.get('live_ack_enabled') or not context.get('session_fingerprint'):
         raise PermissionError('Kite LIVE permission is disabled or local TEST is active')
@@ -111,7 +116,7 @@ def place(repo,account,body,now,kite_factory,master_loader,context_loader,risk_c
     # Claim is never automatically released after failure: ambiguous registration
     # must not create a second basket. No API call precedes durable linkage.
     row=persist_review(repo.path,account,ticket)
-    row.update(origin='NIFTY3',strategy_override=dict(ack='YES',at=now.isoformat(),reasons=saved.get('overridden_strategy_reasons',[])) if override else None,reviewed_at=(datetime.fromisoformat(saved['prices_refreshed_at'])-timedelta(seconds=10)).isoformat(),nifty3_preview_id=key,
+    row.update(origin='NIFTY3',nifty3_config=saved['config'],strategy_override=dict(ack='YES',at=now.isoformat(),reasons=saved.get('overridden_strategy_reasons',[])) if override else None,reviewed_at=(datetime.fromisoformat(saved['prices_refreshed_at'])-timedelta(seconds=10)).isoformat(),nifty3_preview_id=key,
                manual_exit_ack=True,nifty3_basket=saved if saved.get('dynamic_selection') else None,research_metadata={
                    'strategy_version':'LEGACY','holding_mode':saved['config'].get('holding_mode','UNKNOWN'),
                    'market_regime':(saved.get('readiness') or {}).get('market_regime','UNKNOWN'),
