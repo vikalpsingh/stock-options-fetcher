@@ -22,11 +22,11 @@ def test_override_default_off():
 def test_override_requires_explicit_confirmation(tmp_path,market,monkeypatch):
     repo,executions,broker,now,body,context=prepared(tmp_path,market,monkeypatch)
     body['strategy_override']=True
-    with pytest.raises(PermissionError,match='Type YES'):
+    with pytest.raises(PermissionError,match='Tick the strategy'):
         submission.place(repo,'A',body,now,lambda:None,lambda:[],context,{})
     assert not broker.orders
-    body['override_ack']='YES'
+    body['override_ack']=True
     response=submission.place(repo,'A',body,now,lambda:None,lambda:[],context,{})
     row=executions.get('A',response['execution_id'])
-    assert row['strategy_override']['ack']=='YES'
+    assert row['strategy_override']['ack'] is True
     assert len(broker.orders)==2 and all(o['transaction_type']=='BUY' for o in broker.orders)

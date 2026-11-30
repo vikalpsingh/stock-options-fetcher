@@ -348,3 +348,12 @@ now distinguish indicative review time from the actual submit deadline.
 Validation:14 focused review/submission tests passed including delayed user
 confirmation, direct-submit denial and incomplete countdown. JS syntax passed.
 No broker calls. Market-hours and all execution risk controls remain enforced.
+
+## Checkbox execution acknowledgements — 30 November 2026
+Replaced YES/CONFIRM popup text inputs with explicit unchecked checkboxes and
+removed redundant browser override confirmation dialog. Server requires strict
+boolean true, persists override consent; strings/truthy values are rejected.
+Refresh clears acknowledgements; maximum-loss display and manual exit consent
+remain. Mandatory execution/risk guards were NOT removed. No broker orders were
+placed.19 focused submission/override/review tests passed; rendered JS syntax
+checked. Requires deployment and page reload. Config-level ENABLE LIVE unchanged.

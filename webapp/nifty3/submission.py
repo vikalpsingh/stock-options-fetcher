@@ -60,11 +60,11 @@ def validator_for(repo,account,master,context_loader,risk_config,now,kite=None):
 
 
 def place(repo,account,body,now,kite_factory,master_loader,context_loader,risk_config):
-    if body.get('confirmation') is not True or body.get('live_ack')!='CONFIRM' or body.get('manual_exit_ack') is not True:
+    if body.get('confirmation') is not True or body.get('live_ack') is not True or body.get('manual_exit_ack') is not True:
         raise PermissionError('Confirm LIVE orders and manual exit responsibility')
     override=body.get('strategy_override') is True
-    if override and body.get('override_ack')!='YES':
-        raise PermissionError('Type YES to confirm the strategy override')
+    if override and body.get('override_ack') is not True:
+        raise PermissionError('Tick the strategy override acknowledgement')
     key=str(body.get('preview_id') or '')
     exists,eid=repo.submission(account,key)
     executions=ProtectedExecutionRepository(repo.path)
@@ -116,7 +116,7 @@ def place(repo,account,body,now,kite_factory,master_loader,context_loader,risk_c
     # Claim is never automatically released after failure: ambiguous registration
     # must not create a second basket. No API call precedes durable linkage.
     row=persist_review(repo.path,account,ticket)
-    row.update(origin='NIFTY3',nifty3_config=saved['config'],strategy_override=dict(ack='YES',at=now.isoformat(),reasons=saved.get('overridden_strategy_reasons',[])) if override else None,reviewed_at=(datetime.fromisoformat(saved['prices_refreshed_at'])-timedelta(seconds=10)).isoformat(),nifty3_preview_id=key,
+    row.update(origin='NIFTY3',nifty3_config=saved['config'],strategy_override=dict(ack=True,at=now.isoformat(),reasons=saved.get('overridden_strategy_reasons',[])) if override else None,reviewed_at=(datetime.fromisoformat(saved['prices_refreshed_at'])-timedelta(seconds=10)).isoformat(),nifty3_preview_id=key,
                manual_exit_ack=True,nifty3_basket=saved if saved.get('dynamic_selection') else None,research_metadata={
                    'strategy_version':'LEGACY','holding_mode':saved['config'].get('holding_mode','UNKNOWN'),
                    'market_regime':(saved.get('readiness') or {}).get('market_regime','UNKNOWN'),

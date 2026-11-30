@@ -28,7 +28,7 @@ def prepared(tmp_path,market,monkeypatch):
     monkeypatch.setattr(submission,'KiteBrokerAdapter',lambda *a,**kw:broker)
     saved.update(prices_refreshed_at=(now-timedelta(seconds=1)).isoformat(),submit_until=(now+timedelta(seconds=9)).isoformat())
     repo.update_preview('A',saved)
-    body=dict(preview_id=saved['preview_id'],confirmation=True,live_ack='CONFIRM',manual_exit_ack=True)
+    body=dict(preview_id=saved['preview_id'],confirmation=True,live_ack=True,manual_exit_ack=True)
     context=lambda *a:dict(live_ack_enabled=True,session_fingerprint='test',now=now)
     return repo,executions,broker,now,body,context
 
@@ -48,7 +48,7 @@ def test_initial_submission_duplicate_and_hedge_first(tmp_path,market,monkeypatc
     assert len(broker.orders)==4 and all(o['transaction_type']=='SELL' for o in broker.orders[2:])
 
 
-@pytest.mark.parametrize('key,value',[('confirmation',False),('manual_exit_ack',False),('live_ack','')])
+@pytest.mark.parametrize('key,value',[('confirmation',False),('manual_exit_ack',False),('live_ack',False),('live_ack','CONFIRM'),('live_ack','true')])
 def test_explicit_consent(tmp_path,market,monkeypatch,key,value):
     repo,_,broker,now,body,context=prepared(tmp_path,market,monkeypatch)
     body[key]=value
