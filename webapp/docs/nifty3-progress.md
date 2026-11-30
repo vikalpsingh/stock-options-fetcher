@@ -357,3 +357,15 @@ Refresh clears acknowledgements; maximum-loss display and manual exit consent
 remain. Mandatory execution/risk guards were NOT removed. No broker orders were
 placed.19 focused submission/override/review tests passed; rendered JS syntax
 checked. Requires deployment and page reload. Config-level ENABLE LIVE unchanged.
+
+## Compact configuration UI — 30 November 2026
+Primary controls: strategy/expiry/lots/mode, OTM points/percentage, hedge width;
+separate compact entry-risk row: portfolio cap/minimum net credit/per-lot loss.
+Moved selection mode, minimum DTE, targets/scaling and entry toggle into collapsed
+Advanced selection & manual exit plan. Expected-move factor visible only for
+Adaptive mode; LIVE activation visible only for LIVE. Removed tall explanatory
+paragraph from grid. Test controls collapsed separately. Planned targets clearly
+labelled as not automatic exits; feasibility check unchanged. All IDs/settings
+preserved; no saved profile values or trading rules modified.
+Validation:27 focused domain/config tests passed; rendered HTML unique IDs and
+required controls verified; JavaScript syntax checked. No live calls/browser QA.
