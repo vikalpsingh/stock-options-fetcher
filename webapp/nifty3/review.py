@@ -6,7 +6,7 @@ from .domain import preview
 from .selection_policy import apply_policy
 
 
-def dispatch_review(repo,account,action,body,now,master_loader,context_loader,risk_config):
+def dispatch_review(repo,account,action,body,now,master_loader,context_loader,risk_config,kite_factory=None):
     # Expired indicative data may start a review, never authorize submission.
     # Fresh prices/risk are mandatory after the server countdown.
     p=repo.get_preview(account,str(body.get('preview_id') or ''),now,allow_expired=action=='review-start')
@@ -31,8 +31,14 @@ def dispatch_review(repo,account,action,body,now,master_loader,context_loader,ri
     context={**context,'market_session':get_nse_market_session(context['now'])}
     fresh=preview(deepcopy(p),context,{**risk_config,'live_enabled':True})
     if p.get('dynamic_selection'):
-        fresh['readiness']=p.get('readiness',{})
+        from .readiness import calculate
+        if kite_factory is None:raise PermissionError('Fresh strategy validation unavailable')
+        fresh['readiness']=calculate(kite_factory(),context,fresh,context['now'],repo,account)
         apply_policy(fresh)
+    if p['config'].get('execution_mode')=='LIVE':
+        if not context.get('live_ack_enabled') or not context.get('session_fingerprint'):
+            fresh.setdefault('reasons',[]).append('Kite LIVE permission/account verification required')
+            fresh['risk_eligible']=False
     ready=now+timedelta(seconds=monotonic()-clock)
     fresh.update(preview_id=p['preview_id'],created_at=p['created_at'],
                  countdown_started_at=p['countdown_started_at'],prices_refreshed_at=ready.isoformat(),

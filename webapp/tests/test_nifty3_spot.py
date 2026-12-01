@@ -26,3 +26,21 @@ def test_retry_and_missing_timestamp_block(monkeypatch):
 def test_closed_market_indicative_only():
     q,_=spot.fetch_spot(SimpleNamespace(quote=lambda keys:{keys[0]:{'last_price':25000}}),NOW,{'status':'MARKET_CLOSED'})
     assert 'timestamp' not in q
+
+@pytest.mark.parametrize('age,allowed',[(-.2,True),(-1,True),(-1.01,False),(15,True),(15.01,False)])
+def test_bounded_clock_skew_without_timestamp_rewrite(monkeypatch,age,allowed):
+    monkeypatch.setattr(spot,'monotonic',lambda:0)
+    stamp=NOW-timedelta(seconds=age)
+    calls=[]
+    def fetch(keys):
+        calls.append(1)
+        return {keys[0]:{'last_price':25000,'timestamp':stamp}}
+    kite=SimpleNamespace(quote=fetch)
+    if allowed:
+        q,_=spot.fetch_spot(kite,NOW,{'status':'MARKET_OPEN'})
+        assert q['timestamp']==stamp
+        assert len(calls)==1
+    else:
+        with pytest.raises(ValueError,match='quote age'):
+            spot.fetch_spot(kite,NOW,{'status':'MARKET_OPEN'})
+        assert len(calls)==2

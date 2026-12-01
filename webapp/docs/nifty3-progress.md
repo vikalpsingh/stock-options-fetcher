@@ -380,3 +380,23 @@ Config LIVE activation now uses unchecked checkbox and server boolean true.
 LIMIT hedge-first orders unchanged (not MARKET orders).41 focused tests passed,
 including response timing, retry, missing timestamps and closed-session preview;
 rendered JS syntax passed. No broker calls. Git status path unavailable as before.
+
+## Sub-second spot clock skew — 1 December 2026
+Observed quote age -0.2s was rejected by zero-future-tolerance check. NIFTY3
+index snapshot now allows up to1 second future clock skew; retains15 second
+stale limit, missing timestamp block, bounded retry and original timestamp.
+Scope only spot fetch, no option/order validation changes.33 focused spot/domain
+tests passed, with -0.2/-1/-1.01 and15/15.01 second boundaries. No broker calls.
+
+## Pre-submit popup readiness — 1 December 2026
+Place Basket now opens popup and requests a fresh preview, rather than rendering
+an old snapshot. Existing execution opens status only. Refactored rendering so
+post-countdown refresh cannot recursively initiate another preview. Popup lists
+all mandatory reasons and honors only explicitly acknowledged advisory overrides.
+After countdown, quote/risk refresh also recalculates strategy readiness and checks
+LIVE identity/permission. Submit remains disabled on known mandatory blocks;
+console distinguishes refreshed data from passed checks. Updated profit/max-loss
+figures displayed. Final server market/ownership/price/hedge checks intentionally
+remain; no unchecked market order path introduced.19 focused tests passed,
+rendered JS syntax and actual blocker-filter function checked with Node. No live
+broker calls. Browser/live deployment not exercised.
