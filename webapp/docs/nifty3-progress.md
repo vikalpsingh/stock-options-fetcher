@@ -369,3 +369,14 @@ labelled as not automatic exits; feasibility check unchanged. All IDs/settings
 preserved; no saved profile values or trading rules modified.
 Validation:27 focused domain/config tests passed; rendered HTML unique IDs and
 required controls verified; JavaScript syntax checked. No live calls/browser QA.
+
+## Response-time spot validation / activation checkbox — 1 December 2026
+Fixed request-start vs response-time comparison: master loading and quote request
+latency could make a fresh broker timestamp look future-dated. NIFTY3 now compares
+against elapsed monotonic response time and retries spot once if stale/missing.
+Missing/stale timestamps remain blocked with age-specific diagnostic; closed
+market remains indicative. No timestamp fabrication or LTP execution fallback.
+Config LIVE activation now uses unchecked checkbox and server boolean true.
+LIMIT hedge-first orders unchanged (not MARKET orders).41 focused tests passed,
+including response timing, retry, missing timestamps and closed-session preview;
+rendered JS syntax passed. No broker calls. Git status path unavailable as before.

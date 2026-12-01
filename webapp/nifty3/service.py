@@ -68,8 +68,8 @@ def dispatch(repo,account,action,body,now,kite_factory,master_loader,context_loa
         sync_execution_fills(repo.path,executions.get(account,record['id']))
         return result
     if action=='config':
-        if body['config'].get('execution_mode')=='LIVE' and body.get('live_ack')!='ENABLE LIVE':
-            raise PermissionError('Type ENABLE LIVE to save LIVE mode')
+        if body['config'].get('execution_mode')=='LIVE' and body.get('live_ack') is not True:
+            raise PermissionError('Tick Enable LIVE orders to save LIVE mode')
         return dict(config=repo.save_config(account,body['config']))
     if action=='place':
         from .submission import place
@@ -82,11 +82,11 @@ def dispatch(repo,account,action,body,now,kite_factory,master_loader,context_loa
     if action not in {'generate','preview'}:raise ValueError('Unknown NIFTY 3.0 operation')
     config=configuration(body.get('config') or repo.state(account)['config'],now)
     kite=kite_factory();master=master_loader()
-    quote=kite.quote(['NSE:NIFTY 50']).get('NSE:NIFTY 50',{})
-    session=get_nse_market_session(now)
-    if session['status']!='MARKET_CLOSED' and not is_quote_fresh(quote,15,now):
-        raise ValueError('Refresh NIFTY spot: verified timestamp within 15 seconds required during an open or unverified session')
-    basket=generate(config,master,quote.get('last_price'),now)
+    from .spot import fetch_spot
+    fetched_at=now+timedelta(seconds=monotonic()-started)
+    session=get_nse_market_session(fetched_at)
+    quote,spot_now=fetch_spot(kite,fetched_at,session)
+    basket=generate(config,master,quote.get('last_price'),spot_now)
     context=context_loader(basket['selection'],master)
     context={**context,'market_session':session}
     # Re-generate against the context spot: never approve an outdated shorter OTM distance.
