@@ -164,6 +164,11 @@ def active_positions_section(data):
     mode = data.get('active_positions_mode', data['selection']['mode'])
     result = '<section id="active-positions"><h2>NIFTY Active Positions &amp; Management</h2>'
     result += '<p>'+e(mode)+' positions · Suggested matches reserve quantity but need confirmed ownership before new short exposure.</p>'
+    if context.get('positions_refreshed_at'):
+        from app_time import to_ist
+        from datetime import datetime
+        stamp = to_ist(datetime.fromisoformat(context['positions_refreshed_at'])).strftime('%d %b %Y %H:%M:%S IST')
+        result += '<p class="snapshot-meta" role="status">Positions refreshed from Kite · '+e(stamp)+'</p>'
     mtms = [number(row.get('unrealised')) for row in positions]
     total = sum(mtms) if all(value is not None for value in mtms) else None
     expiries = sorted(row['expiry'] for row in positions if row.get('expiry'))
@@ -175,8 +180,10 @@ def active_positions_section(data):
         ('Risk cap',money(data['config']['max_total_nifty_defined_loss_inr'])),
         ('Next expiry',expiries[0] if expiries else 'None')]
     result += '<div class="metrics">'+''.join(f'<div class="metric"><small>{e(k)}</small><strong>{e(v)}</strong></div>' for k,v in metrics)+'</div>'
-    result += '<h3>All positions</h3><table class="positions-table"><thead><tr>'
-    for label,css in [('Symbol',''),('Side',''),('Qty',''),('Lots','detail'),('Avg / LTP','detail'),('Day %','detail'),('P&L',''),('Expiry / DTE','detail'),('Hedge status',''),('Available qty','detail'),('Action','')]:
+    from .expiry_positions import filter_controls
+    result += filter_controls(positions,data.get("executions",[]),mode)
+    result += '<h3>All positions</h3><div style="overflow-x:auto"><table class="positions-table"><thead><tr>'
+    for label,css in [('Select',''),('Symbol',''),('Side',''),('Qty',''),('Lots','detail'),('Avg / LTP','detail'),('Day %','detail'),('P&L',''),('Expiry / DTE','detail'),('Hedge status',''),('Available qty','detail'),('Action','')]:
         result += f'<th class="{css}">{label}</th>'
     result += '</tr></thead><tbody>'
     dialogs = ''
@@ -194,7 +201,7 @@ def active_positions_section(data):
         tone = 'block' if status in {'UNHEDGED_SHORT','UNKNOWN'} else 'partial' if status in {'PARTIALLY_HEDGED','SUGGESTED_HEDGE_MATCH'} else 'pass'
         values = [(symbol,''),('BUY' if qty>0 else 'SELL',''),(qty,''),(lots,'detail'),
             (money(number(row.get('average_price')))+' / '+money(number(quote.get('last_price'))),'detail')]
-        result += '<tr>'+''.join(f'<td class="{css}">{e(value)}</td>' for value,css in values)
+        result += f'<tr data-position-expiry="{e(row.get("expiry",""))}" data-position-pnl="{e(pnl if pnl is not None else "")}" data-position-qty="{e(qty)}" data-position-lots="{e(lots)}"><td><input type="checkbox" class="close-position-choice" value="{e(symbol)}" aria-label="Select {e(symbol)} for close"></td>'+''.join(f'<td class="{css}">{e(value)}</td>' for value,css in values)
         result += f'<td class="detail">{day_change_badge(quote)}</td><td class="{"block" if pnl is not None and pnl<0 else "pass"}">{money(pnl)}</td><td class="detail">{e(row["expiry"])} / {e(dte)}</td><td class="{tone}">{e(status.replace("_"," "))}</td><td class="detail">{e(row["free_long_qty"] if qty>0 else row["unmatched_short_qty"])}</td><td><button type="button" data-open-execution="position-{index}">Manage</button></td></tr>'
         dialogs += f'<article hidden id="execution-position-{index}" data-position-management="true"><h3>{e(symbol)}</h3><p>{"BUY" if qty>0 else "SELL"} · Qty {e(qty)} · Average {money(number(row.get("average_price")))} · P&amp;L {money(pnl)} · Strike {e(row["strike"])} · Expiry {e(row["expiry"])} · DTE {e(dte)}</p>{contract_quote(quote)}<p>{e(status)} · Confirmed protection {e(row["confirmed_hedge_qty"])} · Suggested protection {e(row["suggested_hedge_qty"])} · Unmatched short {e(row["unmatched_short_qty"])} · Free long {e(row["free_long_qty"])}</p>'
         if row['suggested_matches']:
@@ -227,13 +234,14 @@ def active_positions_section(data):
         if not linked:
             dialogs += '<p>No NIFTY 2.0 execution record is linked. Use the existing management screens above; no order is sent by opening them.</p>' 
         dialogs += '<p>Opening-order proceeds are cash flow, not realised profit. Closing P&amp;L uses entry cost and confirmed exit fills.</p></article>'
-    result += '</tbody></table>'
+    result += '</tbody></table></div>'
     if not positions:
         result += '<p>No open positions in this execution mode.</p>'
     result += '<details><summary>Grouped strategies / hedge matches</summary><ul>'
     for match in (data.get('active_positions') or {}).get('matches',[]):
-        result += '<li>'+e(f"{match['short_symbol']} + {match['long_symbol']} · {match['quantity']} qty · "+('Confirmed' if match['confirmed'] else 'Suggested Hedge Match'))+'</li>'
-    return result+'</ul></details>'+dialogs+'</section>'
+        result += '<li data-match-expiry="'+e(next((r.get('expiry','') for r in positions if r['tradingsymbol']==match['short_symbol']),''))+'">'+e(f"{match['short_symbol']} + {match['long_symbol']} · {match['quantity']} qty · "+('Confirmed' if match['confirmed'] else 'Suggested Hedge Match'))+'</li>'
+    from .expiry_positions import filter_script
+    return result+'</ul></details>'+dialogs+filter_script()+'</section>'
 
 
 def nearer_liquidity_form(data):
@@ -303,19 +311,20 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
     data = data or {}
     account = data.get('account', account_name)
     body = ''
+    intraday_html = ''
     if data:
         selection, ticket, context = data['selection'], data['ticket'], data['context']
         if data.get('intraday'):
             from .intraday_ui import render as render_intraday
             from .market_session import get_nse_market_session
-            body += render_intraday(data['intraday'], context['now'],
+            intraday_html = render_intraday(data['intraday'], context['now'],
                 get_nse_market_session(context['now']), data['config']['maximum_lots_per_new_trade'])
-        body += '<form method="post" action="/nifty-2/preview" class="actions" aria-label="Refresh NIFTY market data">'
+        body += '<form method="post" action="/nifty-2/preview" class="actions" id="nifty-market-refresh" aria-label="Refresh NIFTY market data">'
         refresh_fields = {key: value for key, value in selection.items() if key not in {'include_pe','include_ce','auto_best'}}
         refresh_fields.update(structure='BOTH' if selection.get('include_pe') and selection.get('include_ce') else 'CE' if selection.get('include_ce') else 'PE', auto_best='no', refresh_market='yes')
         for key, value in refresh_fields.items():
             body += f'<input type="hidden" name="{e(key)}" value="{e(value)}">'
-        body += '<button type="submit">Refresh market data</button><small>Reload quotes, positions and trend history. Selected contracts are preserved; no orders are submitted.</small></form>'
+        body += '<button type="submit">Refresh market data</button><small>Reload quotes, positions and trend history. Selected contracts are preserved; no orders are submitted.</small></form><script>(()=>{const f=document.getElementById("nifty-market-refresh");f.addEventListener("submit",()=>{f.setAttribute("aria-busy","true");const b=f.querySelector("button");b.textContent="Refreshing market data and positions…";b.disabled=true;});window.addEventListener("pageshow",()=>{f.removeAttribute("aria-busy");const b=f.querySelector("button");b.disabled=false;b.textContent="Refresh market data";});})();</script>'
 
         loss_cap_form = '<form method="post" action="/nifty-2/loss-cap" class="loss-cap-compact"><label>Portfolio loss cap (₹)<input type="number" name="loss_cap" min="1" step="1" required value="'+e(data['config']['max_total_nifty_defined_loss_inr'])+'"></label><button type="submit">Save loss cap</button><small>Shared NIFTY setting · default ₹1,00,000. Saving requires fresh entry reviews. Monthly-loss and hedge checks remain active.</small></form>'
         risk, analytics = data['risk'], data['analytics']
@@ -323,14 +332,15 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
         monthly_display = monthly_view(context.get('monthly'))
         def card(label, value):
             return f'<div class="metric"><small>{e(label)}</small><strong>{e(value)}</strong></div>'
-        body += '<section id="market-risk"><div class="market-risk-header"><h2>Market &amp; risk</h2>'+loss_cap_form+'</div><style>.market-risk-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.loss-cap-compact{display:flex;align-items:end;gap:8px;flex-wrap:wrap}.loss-cap-compact label{font-size:12px}.loss-cap-compact input{width:140px;padding:7px}.loss-cap-compact button{padding:9px 12px}.loss-cap-compact small{display:none}#market-risk{padding:12px 16px}#market-risk h2{margin:0 0 10px}#market-risk .metrics{grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:7px}#market-risk .metric{padding:9px;min-height:0}#market-risk .metric strong{font-size:17px;overflow-wrap:anywhere}#market-risk .metrics>details{font-size:12px}@media(max-width:600px){.loss-cap-compact{width:100%}#market-risk .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}</style><div class="metrics">'
+        market_html = ''
+        market_html += '<section id="market-risk"><div class="market-risk-header"><h2>Market &amp; risk</h2>'+loss_cap_form+'</div><style>.market-risk-header{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}.loss-cap-compact{display:flex;align-items:end;gap:8px;flex-wrap:wrap}.loss-cap-compact label{font-size:12px}.loss-cap-compact input{width:140px;padding:7px}.loss-cap-compact button{padding:9px 12px}.loss-cap-compact small{display:none}#market-risk{padding:12px 16px}#market-risk h2{margin:0 0 10px}#market-risk .metrics{grid-template-columns:repeat(auto-fit,minmax(155px,1fr));gap:7px}#market-risk .metric{padding:9px;min-height:0}#market-risk .metric strong{font-size:17px;overflow-wrap:anywhere}#market-risk .metrics>details{font-size:12px}@media(max-width:600px){.loss-cap-compact{width:100%}#market-risk .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}}</style><div class="metrics">'
         for label, value in [('NIFTY spot', context.get('spot')), ('India VIX', context.get('vix')),
                              ('Portfolio max loss', money(risk['current_defined_max_loss'])),
                              ('Available new-trade risk capacity', money(risk['risk_remaining'])),
                              ('Execution cost reserve', money(risk.get('estimated_execution_costs'))),
                              ('Loss cap', money(data['config']['max_total_nifty_defined_loss_inr'])),
                              ('Monthly guard', monthly_display['display_state'])]:
-            body += card(label, value)
+            market_html += card(label, value)
         index_quote = context.get('quotes', {}).get('NSE:NIFTY 50') or {}
         spot = number(index_quote.get('last_price'))
         previous = number((index_quote.get('ohlc') or {}).get('close'))
@@ -340,22 +350,26 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
             movement = None
         movement_text = ('N/A · '+session.get('reason', 'Data unavailable')) if movement is None else f'{movement:+,.2f} points ({movement/previous*100:+.2f}%)'
         tone = 'pass' if movement is not None and movement>0 else 'block' if movement is not None and movement<0 else ''
-        body += f'<div class="metric"><small>NIFTY today · vs previous close</small><strong class="{tone}">{e(movement_text)}</strong></div>'
+        market_html += f'<div class="metric"><small>NIFTY today · vs previous close</small><strong class="{tone}">{e(movement_text)}</strong></div>'
         readiness, readiness_reason = entry_readiness(context, ['CE','PE'])
-        body += card('Trade readiness', readiness)
-        body += card('Monthly booked P&L', money(monthly_display.get('booked_pnl')))
-        body += card('Monthly loss budget used', money(monthly_display.get('loss_used')))
-        body += card('Remaining monthly allowance', money(monthly_display.get('remaining_display')))
-        body += '<details><summary>Risk and data details</summary><p>'+e(readiness_reason)+'</p><p>Open-position risk capacity includes the execution cost reserve; it is separate from the account monthly booked-loss budget. Unrealised position P&L: '+e(money(monthly_display.get('unrealised_pnl')))+' (not a verified month-opening change).</p><p>Spot timestamp: '+e(context.get('spot_timestamp') or 'Unavailable')+'</p></details>'
-        body += card('Exchange session', session.get('status', 'UNKNOWN')+' · '+session.get('reason', ''))
-        body += card('Last completed / next session', str(session.get('last_trading_date') or 'Unknown')+' / '+str(session.get('next_trading_date') or 'Unknown'))
-        body += '</div><div class="nifty-sentiment-grid"><div class="mmi-focus" id="nifty-mmi-panel" data-mood="unknown" aria-label="Market Mood Index decision context"><div class="mmi-heading"><div><span class="mmi-eyebrow">MARKET SENTIMENT</span><h3>Market Mood Index</h3></div><span id="nifty-mmi-zone">Checking sentiment</span></div><div class="mmi-content"><div class="mmi-reading"><strong id="nifty-mmi-value" aria-live="polite">Loading…</strong><span> / 100</span></div><div class="mmi-decision"><small>Current strategy signal</small><strong id="nifty-mmi-signal" aria-live="polite">Checking…</strong><span>Sentiment context · confirm with price action and risk checks</span></div><div class="mmi-scale-wrap"><div class="mmi-scale" role="meter" aria-label="Market Mood Index from fear to greed" aria-valuemin="0" aria-valuemax="100" id="nifty-mmi-meter"><span id="nifty-mmi-marker" hidden></span></div><div class="mmi-scale-labels"><span>0 · Fear</span><span>50</span><span>Greed · 100</span></div></div></div>'
-        body += '</div>' + render_directional_panel(context.get('dtv'), data['config']) + '</div><div class="nifty-discipline">' + render_discipline_cards() + '</div>'
-        body += f'<p class="snapshot-meta">Data refreshed {e(__import__('app_time').to_ist(context["now"]).strftime('%d %b %Y %H:%M:%S IST'))}. Mode: <b>{e(selection["mode"])}</b>.</p></section>'
+        market_html += card('Trade readiness', readiness)
+        market_html += card('Monthly booked P&L', money(monthly_display.get('booked_pnl')))
+        market_html += card('Monthly loss budget used', money(monthly_display.get('loss_used')))
+        market_html += card('Remaining monthly allowance', money(monthly_display.get('remaining_display')))
+        market_html += '<details><summary>Risk and data details</summary><p>'+e(readiness_reason)+'</p><p>Open-position risk capacity includes the execution cost reserve; it is separate from the account monthly booked-loss budget. Unrealised position P&L: '+e(money(monthly_display.get('unrealised_pnl')))+' (not a verified month-opening change).</p><p>Spot timestamp: '+e(context.get('spot_timestamp') or 'Unavailable')+'</p></details>'
+        market_html += card('Exchange session', session.get('status', 'UNKNOWN')+' · '+session.get('reason', ''))
+        market_html += card('Last completed / next session', str(session.get('last_trading_date') or 'Unknown')+' / '+str(session.get('next_trading_date') or 'Unknown'))
+        market_html += '</div><div class="nifty-sentiment-grid"><div class="mmi-focus" id="nifty-mmi-panel" data-mood="unknown" aria-label="Market Mood Index decision context"><div class="mmi-heading"><div><span class="mmi-eyebrow">MARKET SENTIMENT</span><h3>Market Mood Index</h3></div><span id="nifty-mmi-zone">Checking sentiment</span></div><div class="mmi-content"><div class="mmi-reading"><strong id="nifty-mmi-value" aria-live="polite">Loading…</strong><span> / 100</span></div><div class="mmi-decision"><small>Current strategy signal</small><strong id="nifty-mmi-signal" aria-live="polite">Checking…</strong><span>Sentiment context · confirm with price action and risk checks</span></div><div class="mmi-scale-wrap"><div class="mmi-scale" role="meter" aria-label="Market Mood Index from fear to greed" aria-valuemin="0" aria-valuemax="100" id="nifty-mmi-meter"><span id="nifty-mmi-marker" hidden></span></div><div class="mmi-scale-labels"><span>0 · Fear</span><span>50</span><span>Greed · 100</span></div></div></div>'
+        market_html += '</div>' + render_directional_panel(context.get('dtv'), data['config']) + '</div><div class="nifty-discipline">' + render_discipline_cards() + '</div>'
+        market_html += f'<p class="snapshot-meta">Data refreshed {e(__import__('app_time').to_ist(context["now"]).strftime('%d %b %Y %H:%M:%S IST'))}. Mode: <b>{e(selection["mode"])}</b>.</p></section>'
         from .ai_ui import render as render_ai_advisor
-        body += render_ai_advisor(selection)
+        body += market_html
         body += active_positions_section(data)
-        body += '<section><h2>New protected trade</h2><p>Choose contracts, refresh the preview, then save a review. Changing a ticket requires a new review.</p><form method="post" action="/nifty-2/preview"><div class="fields">'
+        body += '<p class="nifty-section-hint">More tools &amp; analysis · expand a section when needed</p>'
+        body += '<details class="nifty-page-section"><summary>Current NIFTY 2.0 decision<span>Market outlook and suggested trades</span></summary>'+render_ai_advisor(selection)+'</details>'
+        if intraday_html:
+            body += '<details class="nifty-page-section"><summary>Intraday Basket Manager<span>Basket registration and monitoring</span></summary>'+intraday_html+'</details>'
+        body += '<details class="nifty-page-section"><summary>New protected trade<span>Contracts and pair reviews</span></summary><section><h2>New protected trade</h2><p>Choose contracts, refresh the preview, then save a review. Changing a ticket requires a new review.</p><form method="post" action="/nifty-2/preview"><div class="fields">'
         def select(name, label, choices, value):
             return f'<label>{e(label)}<select name="{e(name)}">' + ''.join(
                 f'<option value="{e(key)}" {"selected" if str(key)==str(value) else ""}>{e(text)}</option>' for key, text in choices) + '</select></label>'
@@ -416,7 +430,7 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
         for check in ticket['checks']:
             body += f'<li class="{e(check["status"].lower())}"><b>{e(check["status"])} · {e(check["name"])}</b> — {e(check["reason"])}</li>'
         body += '</ul>' + nearer_liquidity_form(data) + '<p>Portfolio checks govern new entries only. P&amp;L and position review remain available when entry risk is blocked.</p><p>POP is unavailable: no validated probability model is connected. Risk uses executable bid/ask and current master quantity.</p></section>'
-        body += '<section id="execution"><h2>Execution window</h2><p>GO submits protective BUY legs only. Reconcile fills, then explicitly approve SELL using fresh risk checks. LIVE sends real LIMIT orders to the broker only after explicit acknowledgement and fresh approval.</p>'
+        body += '</details><details class="nifty-page-section"><summary>Execution window<span>Saved reviews, active orders and recovery</span></summary><section id="execution"><h2>Execution window</h2><p>GO submits protective BUY legs only. Reconcile fills, then explicitly approve SELL using fresh risk checks. LIVE sends real LIMIT orders to the broker only after explicit acknowledgement and fresh approval.</p>'
         body += '<form method="post" action="/nifty-2/clear-reviews"><button type="submit">Clear all reviews</button><p>Clears unsubmitted reviews for this profile in PAPER and LIVE. Pending orders and filled executions are preserved. Older reviews clear at 9:00 AM IST on weekdays while the app is running, or on next page load.</p></form>'
         body += '<datalist id="pair-exit-targets"><option value="40"><option value="50"><option value="60"><option value="70"></datalist>'
         records = sorted(data['executions'],key=lambda row:row['state']=='CLOSED')
@@ -484,7 +498,7 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
             body += '</article>'
             if compact_spread:
                 body += '</details>'
-        body += '</section><section><h2>Monthly performance</h2><p>Saved NIFTY 2.0 strategy ledger only; not the complete broker account. PAPER fees are simulated as zero. Unknown LIVE charges remain unknown. Incomplete-entry cleanup P&amp;L is included, but these attempts are excluded from completed-spread win rates and scaling samples.</p>'
+        body += '</section></details><details class="nifty-page-section"><summary>Monthly performance<span>Realised results and strategy history</span></summary><section><h2>Monthly performance</h2><p>Saved NIFTY 2.0 strategy ledger only; not the complete broker account. PAPER fees are simulated as zero. Unknown LIVE charges remain unknown. Incomplete-entry cleanup P&amp;L is included, but these attempts are excluded from completed-spread win rates and scaling samples.</p>'
         body += f'<form method="get" action="/nifty-2"><label>Month<input type="month" name="month" value="{e(analytics["month"])}" required></label><input type="hidden" name="mode" value="{e(selection["mode"])}"><button>Show month</button></form><div class="metrics">'
         for label, key in [('Realised gross','realised_gross'),('Charges','fees'),('Realised net','realised_net'),('Current open MTM','open_mtm'),('Total net','total_net')]:
             body += card(label,money(analytics[key]))
@@ -497,9 +511,9 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
         for day in analytics['daily']:
             body += f'<tr><td>{e(day["day"])}</td><td>{money(day["gross"])}</td><td>{money(day["known_fees"])}</td><td>{money(day["net"])}</td></tr>'
         body += '</table></section>'
-        body += '<section><h2>LIVE permission</h2><p>Default is disabled. Enable only to allow reviewed real LIMIT orders. Kite Setup live acknowledgement and all risk checks must also pass. Localhost TEST never sends LIVE orders.</p><form method="post" action="/nifty-2/live-settings">'
+        body += '</details><details class="nifty-page-section"><summary>LIVE permission<span>Entry permissions and acknowledgement</span></summary><section><h2>LIVE permission</h2><p>Default is disabled. Enable only to allow reviewed real LIMIT orders. Kite Setup live acknowledgement and all risk checks must also pass. Localhost TEST never sends LIVE orders.</p><form method="post" action="/nifty-2/live-settings">'
         body += f'<label class="ack"><input type="checkbox" name="live_enabled" value="yes" {"checked" if data["config"]["live_enabled"] else ""}> Enable Nifty Income LIVE entries</label>'
-        body += '<label class="ack"><input type="checkbox" name="settings_ack" value="yes" required> I confirm this permission change.</label><button>Save LIVE permission</button></form></section>'
+        body += '<label class="ack"><input type="checkbox" name="settings_ack" value="yes" required> I confirm this permission change.</label><button>Save LIVE permission</button></form></section></details>'
     target = data.get('open_execution', '')
     popup_error = f'<p role="alert" class="error">{e(error)}</p>' if error else ''
     blocked = ''
@@ -512,6 +526,19 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
         blocked += nearer_liquidity_form(data)
     body += f'<dialog id="order-ticket" aria-labelledby="ticket-title" data-auto="{str(bool(data.get("open_ticket"))).lower()}" data-execution="{e(target)}"><header><h2 id="ticket-title">NIFTY Order Ticket</h2><button type="button" id="close-ticket" aria-label="Close ticket">×</button></header>{context_panel("NIFTY")}{popup_error}{blocked}<div id="ticket-content"></div><footer class="ticket-footer"><button type="button" id="ticket-cancel">Cancel</button><button type="button" id="ticket-refresh">Refresh details</button><button type="button" id="ticket-review">Review &amp; Start 10s</button><button type="button" id="ticket-go" disabled>GO</button></footer></dialog>'
     return ('''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Nifty 2.0 · Income Desk</title><style>
+
+.nifty-section-hint{font-size:12px;font-weight:600;color:#526b78;margin:18px 0 8px}
+.nifty-page-section{margin:10px 0;border:1px solid #cddfe3;border-radius:12px;background:#fff;overflow:hidden}
+.nifty-page-section>summary{cursor:pointer;padding:15px 18px;font-weight:700;color:#124e55;background:#f3faf9;list-style-position:inside}
+.nifty-page-section>summary span{display:block;margin:4px 0 0 18px;font-size:12px;font-weight:400;color:#58707d}
+.nifty-page-section>summary:hover{background:#eaf5f3}
+.nifty-page-section>summary:focus-visible{outline:2px solid #137d89;outline-offset:-3px}
+.nifty-page-section[open]>summary{border-bottom:1px solid #d6e5e5}
+.nifty-page-section>section{border:0;margin:0;border-radius:0;padding:16px}
+.nifty-page-section>section>h2{display:none}
+#active-positions{margin-top:12px;padding:16px}#active-positions>h2{margin:0 0 8px;font-size:20px}
+#nifty-ai{margin:12px 0}
+
 .spread-row{display:grid;grid-template-columns:1fr 1fr;gap:18px;border:1px solid #d7e1eb;border-radius:8px;padding:16px;margin:14px 0}.spread-row h4{grid-column:1/-1;margin:0}.contract-quote{display:flex;flex-wrap:wrap;gap:8px 16px;margin-top:10px}.contract-quote small{width:100%}@media(max-width:650px){.spread-row{grid-template-columns:1fr}}dialog{width:min(1100px,92vw);max-height:88vh;overflow:auto;border:1px solid #afbfce;border-radius:12px;padding:24px}dialog::backdrop{background:#102439aa}dialog header{display:flex;align-items:center;justify-content:space-between;gap:20px}body{margin:0;background:#f3f6fa;color:#15283d;font:15px system-ui,sans-serif}main{max-width:1440px;margin:auto;padding:24px}nav{display:flex;gap:20px;padding:16px 24px;background:#142b43}nav a{color:white;text-decoration:none}nav .active{border-bottom:3px solid #57d5bd}h1{margin-bottom:8px}h2{font-size:21px}section{background:white;border:1px solid #d7e1eb;border-radius:12px;padding:22px;margin:20px 0}.metrics,.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:14px}.metric{background:#f3f7fb;padding:14px;border-radius:8px}.metric small{display:block;color:#52677b}.metric strong{display:block;font-size:22px;margin-top:8px}label{display:block;font-weight:600}input,select,button{box-sizing:border-box;padding:10px;border:1px solid #afbfce;border-radius:6px;font:inherit}label select,label input{display:block;width:100%;margin-top:6px}button{background:#163e63;color:white;cursor:pointer}button:disabled{opacity:.5;cursor:wait}.actions{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.ack input{display:inline;width:auto}table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:12px;border-bottom:1px solid #dce4ec}article{border:1px solid #cddae5;border-radius:8px;padding:16px;margin:16px 0;overflow:auto}.block,.error{color:#9b2431}.error{padding:16px;background:#fff0f0}.pass{color:#216148}.checks{padding-left:20px;line-height:1.8}p{line-height:1.6;color:#53677b}@media(max-width:650px){main{padding:10px}section{padding:14px}table{min-width:600px}section{overflow:auto}}
 #order-ticket{width:min(810px,94vw);padding:24px 14px 0;border:0;border-radius:14px}#order-ticket header{justify-content:center;position:relative}#ticket-title{font-size:28px;margin:8px 0 24px}#close-ticket{position:absolute;right:0;top:0;background:transparent;color:#405166;border:0}#order-ticket article{border:0;padding:0;margin:0;overflow:visible}#order-ticket article>h3,#order-ticket article>h3+p{font-size:12px;color:#60718b}.ticket-mindset{background:#eff6ff;border:1px solid #8db8ff;border-radius:10px;padding:14px 18px;color:#244493;text-align:center;font-weight:750}.ticket-intro{text-align:center;font-size:14px}.risk-heading{text-align:center;font-size:15px;color:#008679}.risk-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}.risk-cell{border:1px solid #b1e5e8;background:#f7fafb;border-radius:10px;padding:12px;text-align:center}.risk-cell small{font-size:12px;font-weight:800;color:#647792}.risk-cell strong{display:block;font-size:20px;color:#0c394b;margin-top:8px}.risk-fail,.risk-banner{background:#fee2e2!important;color:#a91515!important}.risk-pass{background:#d8f5e9}.risk-banner{text-align:center;padding:10px;font-weight:750;border-radius:5px}.spread-choices{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0}.spread-choice{display:flex;align-items:center;gap:16px;border:1px solid #c8d5e5;background:#f1f5f9;border-radius:9px;padding:12px;text-align:center}.spread-choice>div{flex:1}.spread-choice p{margin:5px 0}.spread-choice.selected{border-color:#45d6bd;background:#ecfdf5}.coverage{background:#f0fdfa;border:1px solid #91e7da;border-radius:10px;padding:14px;margin:18px 0;color:#087b72}.ticket-footer{position:sticky;bottom:0;background:#f1f5f9;padding:14px 0;display:flex;gap:10px;justify-content:center;z-index:2;border-top:1px solid #d8e3ed}#ticket-cancel{background:#4b5563}#ticket-refresh{background:#137d89}#ticket-go{background:#a52525}#order-ticket .refresh-ticket,#order-ticket [data-countdown]{display:none}@media(max-width:550px){.risk-grid{grid-template-columns:1fr 1fr}.ticket-footer{flex-wrap:wrap}.spread-choices{grid-template-columns:1fr}}
 .inactive-leg{opacity:.55}.ticket-legs td{padding:7px;overflow-wrap:anywhere}.contract-card{border:3px solid #94a3b8;border-radius:9px;padding:14px}.contract-green{border-color:#15803d}.contract-red{border-color:#dc2626}.contract-neutral{border-color:#94a3b8}.partial{color:#92400e}.positions-table{table-layout:fixed}.positions-table td{overflow-wrap:anywhere;padding:7px}.positions-table button{padding:6px}@media(max-width:900px){.positions-table .detail{display:none}.positions-table{min-width:0;font-size:12px}}
@@ -609,6 +636,7 @@ function openTicket(id){
 }
 document.getElementById('close-ticket').addEventListener('click',()=>ticketDialog.close());
 ticketDialog.addEventListener('close',()=>{clearInterval(reviewTimer);if(originalPosition){const article=document.querySelector('#ticket-content article');if(article){originalPosition.replaceWith(article);if(article.dataset.positionManagement)article.hidden=true;}originalPosition=null;}});
+document.addEventListener('nifty-selected-close',event=>openTicket(event.detail));
 for(const button of document.querySelectorAll('[data-open-execution]'))button.addEventListener('click',()=>openTicket(button.dataset.openExecution));
 for(const button of document.querySelectorAll('[data-linked-execution]'))button.onclick=()=>{ticketDialog.addEventListener('close',()=>openTicket(button.dataset.linkedExecution),{once:true});ticketDialog.close();};
 if(ticketDialog.dataset.auto==='true')openTicket(ticketDialog.dataset.execution);

@@ -42,5 +42,7 @@ def render_basket_close(record):
              '<label><input type="checkbox" name="basket_close_ack" value="yes"> I authorize closing all attributable legs of this basket.</label>'
              '<p>The execution acknowledgement and PLACE LIVE ORDERS confirmation above are also required.</p>'
              '<button type="button" onclick="this.closest(\'dialog\').close()">Back</button> '
-             '<button formaction="/nifty-2/close-basket">Confirm basket close</button></dialog>')
+             '<p>Manage risk deliberately. Closing can realise a loss; retain protection until short buybacks fill.</p>'
+             '<button type="button" onclick="const b=this;const s=b.nextElementSibling;b.disabled=true;let n=10;s.disabled=true;b.textContent=n;const t=setInterval(function(){n--;b.textContent=n;if(n===0){clearInterval(t);s.disabled=false;b.textContent=&#39;Review complete&#39;;}},1000);">Start 10-second close review</button>'
+             '<button disabled formaction="/nifty-2/close-basket">Submit close orders</button></dialog>')
     return body

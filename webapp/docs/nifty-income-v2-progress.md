@@ -794,3 +794,71 @@ Request source: attachment 2c4844d3-00f4-4c13-800b-4864e04b6c27/Pasted text.txt.
 - Both monitors provide exit-price review dialogs and Closed History grouping. Shared analytics shows estimated total net/capture and actual realised net only when complete confirmed charge coverage exists. NIFTY continues idempotent fill sync into its existing strategy/monthly ledger; no duplicate monthly snapshot writes added.
 - Validation: 45 focused tests passed across review, pair close/P&L, basket, LIVE-shaped mock, PAPER controller and presentation tests. Two subsequent conflict/double-click cases were added; the 25-test LIVE-shaped file passed including these. Nine changed Python modules compiled from source; app.py never imported. No live broker calls, runtime database edits or production settings changes.
 - Remaining acceptance gaps: manual price entry/repricing UI; complete remaining-risk/lots and expected-net detail inside confirmation dialog; automatic reviewed conflict cancellation (currently explicit Modify/Cancel required); scheduler integration currently excludes owned symbols rather than submitting scheduled pair closes through this service; TRADE-specific monthly fill-ledger integration remains separate from existing broker monthly snapshot. Browser visual verification and true cross-process scheduler race testing not performed. Two-stage explicit confirmation retained, no automatic hedge disposal. Do not claim full acceptance/deployment.
+
+## Expiry positions milestone — 4 December 2026
+Added All expiries / listed expiry selector to NIFTY2 active positions. Filters
+position rows and hedge matches together; summary recomputes broker position P&L
+(UNKNOWN if missing), counts and signed-side quantities. Existing top metrics
+remain explicitly account-wide. Expiry POP/max risk marked UNKNOWN pending a
+verified combined-payoff model. Horizontal table wrapper improves narrow screens.
+Changed ui.py and added expiry_positions.py.16 isolated management/basket-close
+UI tests passed and JS syntax checked. Additional legacy positions-panel tests
+failed (3) and imported app/rendered credential fields; excluded from further
+runs. Do not rerun that group against runtime settings. No broker order tools used.
+Remaining: verified expiry payoff/POP, explicit pair/all-positions selection,
+durable ownership validation for legacy/suggested matches, countdown review and
+short-first group close integration. No new bulk-close submission path enabled.
+Git status unavailable due repository path resolution. Preserve existing runtime.
+
+## Expiry close selection milestone — 4 December 2026
+Added row checkboxes, Select all visible / PE / CE and Close positions. Exact
+full-quantity match to one registered NIFTY2 execution opens existing exit ticket.
+No inferred ownership from suggested matches; mixed allocations, subset of an
+iron condor or multiple baskets remain blocked explicitly. Existing review exit
+and whole-basket coordinator retained. Added10-second dialog countdown and
+server minimum review-age guard before initial close. Existing fresh executable
+LIMITs remain, not unconditional LTP/MARKET. Reconcile then Continue is still
+required for hedge stage; no auto monitoring added.16 isolated tests passed and
+filter JS syntax checked. No live orders. Outstanding: legacy allocation/approval,
+multi-basket coordinator, one-popup automatic polling and combined close preview.
+
+## Manual broker-position close — 4 December 2026
+Implemented explicit manual quantity acknowledgement for selected existing broker
+positions, including excess long quantities. New manual_position_close.py uses
+additive nifty_manual_closes records and existing shared close_intents executor.
+No fabricated entry fills or legacy strategy registration. Same-origin JSON route
+binds selected profile + verified broker user identity. Review obtains current
+positions and executable tick-rounded LIMITs; submit requires explicit boolean
+consent and10..120 second server review age. All shorts BUY first, then only after
+complete broker trades AND zero remaining short positions submit long SELLs.
+Unselected same-expiry shorts/pending sells block hedge disposal. Exact quantity
+and side verified before shared submission; lots use instrument master. Persist
+SUBMITTING before broker calls; ambiguity/rejection stops recovery without retry.
+Polling every10 seconds advances authorized close; Resume close status supported.
+Partial short fills retain all hedges. Broker IDs/status/fill quantities displayed.
+Uses executable depth rather than assuming LTP executable. Price worsening blocks
+submission for new review. No automated repricing/cancellation. Manual results do
+not fabricate strategy monthly accounting; normal broker reconciliation remains.
+Validation:20 focused tests passed (manual close/position UI/basket UI), then4
+manual tests rerun after boundary guard. JS syntax verified after newline fix;
+app.py AST parsed only. No LIVE API calls or runtime database edits. Deployment
+not performed; actual broker end-to-end unverified. Tests cover excess long,
+partial fill, duplicate submit, rejection, uncertain response, unselected short.
+
+## Close popup missing rows — 4 December 2026
+Price validation previously raised before returning any position rows. Popup now
+renders the selected rows immediately; broker review returns every verified leg
+with QUOTE_BLOCKED/per-leg reason instead of aborting on price failure. Missing
+quotes do not enable submit. Refresh quotes retries within the popup and starts
+a new countdown only after valid review. Active/recovery refresh uses existing
+intent, not a new review. Exit quote comparison now uses response-time plus <=1s
+clock-skew tolerance; broker timestamps are not overwritten.14 focused manual
+close/position tests passed across runs; JS syntax checked. No broker calls.
+
+
+## 2026-12-04 — Selected-position manual CMP closure
+- Scoped to NIFTY 2.0 selected-position closure: fresh positive Kite LTP creates tick-rounded LIMIT orders without a displayed-depth requirement. This explicitly relaxed manual-exit policy can leave orders resting; it never converts to MARKET or assumes fills. Quotes remain subject to a 120-second age limit (1-second future clock tolerance), valid instrument tick, account permissions, broker quantity/ownership and outstanding-order checks.
+- Popup displays CMP, individual and combined estimated P&L before costs (UNKNOWN without entry average), manual acknowledgement and ten-second countdown. Submission re-fetches prices; over 1% adverse movement requires a new review.
+- Existing durable submission path uses Kite place_order via shared close-intent deduplication. Popup reports order IDs/status/confirmed fill quantities and polls every ten seconds. Shorts must fill and reconcile before hedges, including confirmed excess longs, are sold. Timeout or rejected/cancelled orders require reconciliation; no blind retry. Keep popup open or resume status for continuation.
+- Validation: 30 focused tests passed across test_nifty_manual_position_close.py, test_nifty_position_management.py and test_nifty_basket_close_ui.py; node --check passed for extracted popup JavaScript; AST checks passed for touched Python and app route source without importing app.py. All broker calls mocked; temporary databases only.
+- No deployment, browser/live execution test or runtime data changes. Git status unavailable because repository metadata references inaccessible C:/Coding/NSE/stock-options-fetcher. Deploy/restart and verify actual broker statuses during the authorized trading session.

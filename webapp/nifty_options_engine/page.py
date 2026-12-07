@@ -99,6 +99,9 @@ def execute_action(path, form, account, db_path, config, context_loader, broker_
         from .basket_close import close_basket
         if not ack or get('basket_close_ack') != 'yes':
             raise PermissionError('Confirm the execution risk and whole-basket close consent.')
+        review_at=(record.get('close_review') or {}).get('at')
+        if not record.get('basket_close_intent') and (not review_at or (datetime.now(timezone.utc)-datetime.fromisoformat(review_at)).total_seconds()<10):
+            raise PermissionError('Review fresh exit prices and wait ten seconds before closing.')
         record = close_basket(repo, account, record['id'], broker, validate,
                               authorized=True, sync_fills=lambda row: sync_execution_fills(db_path, row))
     elif path == '/nifty-2/review-exit':

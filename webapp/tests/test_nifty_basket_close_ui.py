@@ -34,7 +34,8 @@ def test_paper_is_explicitly_unavailable():
 
 
 def test_route_requires_both_consents_and_uses_shared_coordinator(monkeypatch):
-    row=record(); calls=[]
+    from datetime import datetime,timedelta,timezone
+    row=record(); row['close_review']={'at':(datetime.now(timezone.utc)-timedelta(seconds=11)).isoformat()}; calls=[]
     class Repo:
         def __init__(self,path): pass
         def get(self,account,eid): return deepcopy(row)

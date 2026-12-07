@@ -104,3 +104,30 @@ def test_live_positions_display_does_not_change_paper_execution(market, tmp_path
     assert 'manage_action=CREATE_HEDGE' in html
     assert 'manage_action=ROLL_SELL' in html
     assert 'href="/positions"' in html
+
+
+def test_page_prioritizes_positions_and_collapses_secondary_sections(market,tmp_path):
+    from nifty_options_engine.page import page_data
+    from nifty_options_engine.ui import render_page
+    from html.parser import HTMLParser
+    selection,context,config=market
+    form={key:[str(value)] for key,value in selection.items()}
+    form['structure']=['PE']
+    data=page_data('A',tmp_path/'layout.db',config,lambda _:context,form)
+    html=render_page(data).decode("utf-8")
+    assert html.index('<section id="market-risk"') < html.index('<section id="active-positions"') < html.index('<section id="nifty-ai"')
+    assert '<details class="nifty-page-section"><summary>Current NIFTY 2.0 decision' in html
+    class Layout(HTMLParser):
+        def __init__(self):super().__init__();self.sections=[];self.depth=0
+        def handle_starttag(self,tag,attrs):
+            if tag=='details':
+                self.depth+=1
+                a=dict(attrs)
+                if a.get('class')=='nifty-page-section':self.sections.append(a)
+        def handle_endtag(self,tag):
+            if tag=='details':
+                self.depth-=1
+                assert self.depth>=0
+    layout=Layout();layout.feed(html)
+    assert layout.depth==0 and len(layout.sections)>=5
+    assert all('open' not in attrs for attrs in layout.sections)

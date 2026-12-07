@@ -51917,6 +51917,23 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 message = "NIFTY loss cap saved. Unsubmitted reviews cleared; review again using the new risk budget."
             stage = "NFO instrument master"
             instruments = cached_kite_instruments(kite, "NFO")
+            if action and action.startswith('/nifty-2/selected-close/'):
+                from urllib.parse import urlparse
+                from nifty_options_engine.manual_position_close import dispatch as close_selected
+                try:
+                    if urlparse(self.headers.get('Origin','')).netloc != self.headers.get('Host',''):
+                        raise PermissionError('Same-origin close request required')
+                    body=json.loads(first(form,'payload') or '{}')
+                    result=close_selected(APP_DB_PATH,account,action.rsplit('/',1)[-1],body,kite,instruments,
+                        datetime.now(INDIA_TIME_ZONE),not test_mode and profile.get('KITE_CONFIRM_LIVE_ORDER')=='YES')
+                    self.send_json(result)
+                except (ValueError,PermissionError) as exc:
+                    self.send_json({'error':str(exc)})
+                except Exception as exc:
+                    logger.warning('NIFTY_SELECTED_CLOSE_FAILED type=%s',type(exc).__name__)
+                    self.send_json({'error':'Close response unavailable; reconcile before retrying.'})
+                return
+
             if action == "/nifty-2/live-settings":
                 if first(form, "settings_ack") != "yes":
                     raise PermissionError("Confirm the LIVE setting change explicitly.")

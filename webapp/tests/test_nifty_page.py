@@ -71,11 +71,12 @@ def test_market_adapter_uses_read_only_kite_and_temporary_database(tmp_path, mar
     from nifty_options_engine.service import load_market_context
     selection, context, config = market
 
+    broker_rows = []
     class KiteReadOnly:
         def orders(self):
             return []
         def positions(self):
-            return {'net': []}
+            return {'net': list(broker_rows)}
         def quote(self, keys):
             return {**context['quotes'], 'NSE:NIFTY 50': {'last_price':23000, 'timestamp':context['now']},
                     'NSE:INDIA VIX': {'last_price':15, 'timestamp':context['now']}}
@@ -92,6 +93,19 @@ def test_market_adapter_uses_read_only_kite_and_temporary_database(tmp_path, mar
     assert loaded['margin']==50000 and loaded['market_open']
     assert loaded['monthly']['risk_state'] in {'GREEN','AMBER','ORANGE','RED'}
     assert loaded['positions']==[] and loaded['orders']==[]
+    instrument = next(r for r in context['instruments'] if r.get('name')=='NIFTY' and r.get('instrument_type')=='PE')
+    broker_rows.append(dict(tradingsymbol=instrument['tradingsymbol'],exchange='NFO',product='NRML',
+                            quantity=65,average_price=100,last_price=105,pnl=325))
+    refreshed=load_market_context(KiteReadOnly(),'A',tmp_path/'context.db',selection,config,
+                                  context['now'],context['instruments'])
+    assert len(refreshed['broker_positions'])==1
+    assert refreshed['broker_positions'][0]['pnl']==325
+    assert refreshed['positions_refreshed_at']
+    broker_rows.clear()
+    closed=load_market_context(KiteReadOnly(),'A',tmp_path/'context.db',selection,config,
+                               context['now'],context['instruments'])
+    assert closed['broker_positions']==[]
+
 
 
 def test_actions_require_ack_and_account_ownership(tmp_path, market):

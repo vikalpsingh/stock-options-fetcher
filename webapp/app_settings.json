@@ -2,24 +2,24 @@
   "TRADE_ENVIRONMENT": "NORMAL",
   "eod_pnl_snapshot_scheduler": {
     "enabled": true,
-    "last_attempt_at": "2026-12-01T16:00:21+05:30",
-    "last_run_at": "01 Dec 2026 16:00:21 IST",
-    "last_success_date": "2026-12-01",
-    "message": "NSE market timestamp verified at 16:00:22 IST. Saved 7 P&L row(s) for Shanti; monthly state GREEN; fresh positions allowed.",
-    "profile": "Shanti",
+    "last_attempt_at": "2026-12-04T16:43:17+05:30",
+    "last_run_at": "04 Dec 2026 16:43:17 IST",
+    "last_success_date": "2026-12-04",
+    "message": "NSE market timestamp verified at 16:43:17 IST. Saved 8 P&L row(s) for Monika; monthly state GREEN; fresh positions allowed.",
+    "profile": "Monika",
     "results": [
       {
-        "account_id": "Shanti",
+        "account_id": "Monika",
         "booked_mtd_pnl": 0.0,
         "daily_realized_pnl": 0.0,
-        "daily_unrealized_pnl": 5723.75,
+        "daily_unrealized_pnl": 757.25,
         "fresh_positions_blocked": false,
-        "monthly_loss_limit": 60001.0,
-        "remaining_loss_budget": 60001.0,
-        "risk_mtd_pnl": 5723.75,
+        "monthly_loss_limit": 200000.0,
+        "remaining_loss_budget": 200000.0,
+        "risk_mtd_pnl": 757.25,
         "risk_state": "GREEN",
-        "saved_rows": 7,
-        "trade_date": "2026-12-01"
+        "saved_rows": 8,
+        "trade_date": "2026-12-04"
       }
     ],
     "schedule_time": "16:00",
@@ -660,17 +660,18 @@
       ]
     },
     "Monika": {
-      "KITE_ACCESS_TOKEN": "h1jBZeGtuD2ADmxMO5xqBI2stOwM4xkE",
+      "KITE_ACCESS_TOKEN": "1XUfRpZARfXvNwCWTjM8YWeRED3SAjdW",
       "KITE_API_KEY": "tnaa26kee3iza58w",
       "KITE_API_SECRET": "pk55c56ih0ak3pd6cfmk24z14yt22946",
       "KITE_CONFIRM_LIVE_ORDER": "YES",
-      "NIFTY_GROW_ENABLED": false,
+      "NIFTY_GROW_ENABLED": true,
       "NIFTY_INCOME_ENABLED": true,
       "VISIBLE_TABS": [
         "home",
         "kite-setup",
         "positions",
         "research",
+        "chart",
         "trade",
         "place",
         "order-management",
@@ -680,6 +681,7 @@
         "pnl",
         "ipo",
         "nifty-2",
+        "nifty3",
         "nifty-grow",
         "analytics"
       ]
@@ -1938,5 +1940,5 @@
   },
   "position_close_sell_markup_percent": 40.0,
   "position_stop_option_sell": true,
-  "selected_kite_profile": "Shanti"
+  "selected_kite_profile": "Monika"
 }

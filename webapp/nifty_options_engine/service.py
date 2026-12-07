@@ -24,6 +24,7 @@ def load_market_context(kite, account, db_path, selection, config, now, instrume
     ledger.ensure_schema()
     master = {row["tradingsymbol"]: row for row in instruments if row.get("name") == "NIFTY"}
     raw_positions = list((kite.positions() or {}).get("net") or [])
+    positions_refreshed_at = datetime.now(now.tzinfo).isoformat()
     mode = selection.get("mode", "PAPER")
     session_fingerprint = None
     if mode == "LIVE":
@@ -92,6 +93,7 @@ def load_market_context(kite, account, db_path, selection, config, now, instrume
         pass
     context = dict(now=now, instruments=instruments, quotes=quotes, positions=positions,
                    broker_positions=broker_positions, broker_orders=broker_orders,
+                   positions_refreshed_at=positions_refreshed_at,
                    broker_allocations=ledger.position_allocations(account, "LIVE"),
                    allocations=allocations, orders=orders, monthly=monthly, margin=None, funds=funds,
                    broker_available_margin=broker_available_margin, broker_available_funds=broker_available_funds,
