@@ -26,8 +26,6 @@ def validator_for(repo,account,master,context_loader,risk_config,now,kite=None):
             raise PermissionError('Kite LIVE permission/account identity changed or TEST mode is active')
         if not get_nse_market_session(c['now']).get('new_entries_allowed'):
             raise PermissionError('Exchange session does not allow new entries')
-        if not '10:00'<=c['now'].strftime('%H:%M')<'11:30':
-            raise PermissionError('Entry continuation is allowed only 10:00–11:30 IST')
         for leg in record['legs']:
             if leg['filled'] < leg['payload']['quantity']:
                 quote=c['quotes'].get('NFO:'+leg['payload']['tradingsymbol'],{})

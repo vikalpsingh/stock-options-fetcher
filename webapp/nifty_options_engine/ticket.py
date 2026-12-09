@@ -115,6 +115,7 @@ def build_ticket(selection, context, config, *, for_execution=True):
     except (ValueError, TypeError):
         expiry, dte = None, -1
     check("Expiry", dte > config["force_exit_dte"], f"Expiry must be beyond the {config['force_exit_dte']}-DTE exit threshold.")
+    check("Minimum entry DTE", dte >= 20, "New NIFTY positions require at least 20 calendar days to expiry.")
     for side in selected_sides:
         for action, field in (("BUY", "hedge_"), ("SELL", "short_")):
             symbol = str(selection.get(field + side.lower()) or "")

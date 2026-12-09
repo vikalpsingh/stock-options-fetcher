@@ -113,7 +113,6 @@ def evaluate(data,basket,session,now,vix=None):
     if session['status']!='MARKET_OPEN':vetoes.append('Market closed or session unverified')
     if session['status']=='MARKET_OPEN' and (not data['asof'] or now-timestamp(data['asof'])>timedelta(minutes=30)):
         vetoes.append('Stale completed 15-minute candles')
-    if not '10:00'<=now.strftime('%H:%M')<'11:30':vetoes.append('Outside entry window')
     if vix is not None and not 11<=vix<=24:vetoes.append('VIX outside readiness range')
     if bb_ready and bp<10:vetoes.append('Extreme Bollinger squeeze: wait for breakout confirmation')
     if bb_ready and br>10:vetoes.append('Rapid Bollinger width expansion')
@@ -180,4 +179,6 @@ def calculate(kite,context,basket,now,repo=None,account=None):
     from .regime import classify
     result=evaluate(data,basket,context['market_session'],now,vix)
     result['confirmed_regime']=classify(data,data['analytics'],now)
+    from .probability import NiftyProbabilityEngine
+    result['probability']=NiftyProbabilityEngine().evaluate_market(context,result)
     return result

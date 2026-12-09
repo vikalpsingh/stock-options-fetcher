@@ -1,0 +1,15 @@
+# NIFTY 3.0 Probability-First Action Intelligence
+
+Implemented within NIFTY3 only: `probability.py`, `probability_ui.py`, readiness integration and UI wiring; focused tests in `tests/test_nifty3_probability.py`.
+
+- Reuses completed DTV daily history and existing position reconciliation/risk calculations.
+- Empirical 1/3/5 trading-observation horizons, daily ADX/DMI trend, ER and ATR regime conditioning. Non-overlapping outcome windows; minimum 100 effective samples. Wilson 95% intervals. Expanding chronological, purged calibration with Brier/baseline Brier/log loss and calibration bins. Baseline validation requires at least 30 historical out-of-sample observations, no worse Brier than unconditional baseline, and bin error <=15 percentage points. These are initial research thresholds, not proof of future profitability.
+- Only data completed by evaluation timestamp enters calculations. Future observations are excluded. Threshold frequencies are empirical research; baseline directional calibration does not separately certify every tail event. Touch probabilities require actual full high/low paths and are never double-delta.
+- Four cards plus final focus. Missing positions require reconciliation. Unmatched short quantity or explicit existing mandatory-risk signals get P0 review independent of forecasts. Directional regime alone produces review, never liquidation. No speculative option buying, order buttons, broker mutation, risk-limit override or opposite-wing profit booking.
+- Optional full-group repricing uses existing Black-76 with explicit calendar time, IV and costs. It is SCENARIO_ONLY, not calibrated net option EV. It is not populated with proposed basket legs misrepresented as actual owned positions.
+- UI above Condor Readiness shows horizons, samples, intervals, cards, final focus, empirical distribution histograms when validated, and limitations. Existing expiry POP stays separate. Updated by existing Generate/Preview/Refresh Indicators operations.
+
+## Explicit limits
+Existing DTV history is limited and often cannot supply 100 independent regime samples, particularly at five days; PROBABILITY_UNVERIFIED is expected. Full daily history does not include high/low paths, breadth, VWAP, opening gaps or historic IV surfaces; no invented touch or option-profit probabilities. No real historical option backtest was run. Group IV-transition economics and strategy-specific authorized wing reductions are not connected; action scores remain INCOMPLETE. Mandatory broker risk workflows remain unchanged. No new scheduler or background order worker was activated; recommendations refresh with existing NIFTY3 indicator requests. Statistical challenger model, independent calibration acceptance, synchronized option replay and probability history charts remain research work.
+
+Validation: 36 focused mocked tests passed across probability, readiness, execution and submission; rendered JavaScript passed node --check. No runtime data, live calls, settings, or orders changed. Roll back these NIFTY3 files to remove the panel; no database migration required.

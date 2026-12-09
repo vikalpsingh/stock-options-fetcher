@@ -369,7 +369,7 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
         body += '<details class="nifty-page-section"><summary>Current NIFTY 2.0 decision<span>Market outlook and suggested trades</span></summary>'+render_ai_advisor(selection)+'</details>'
         if intraday_html:
             body += '<details class="nifty-page-section"><summary>Intraday Basket Manager<span>Basket registration and monitoring</span></summary>'+intraday_html+'</details>'
-        body += '<details class="nifty-page-section"><summary>New protected trade<span>Contracts and pair reviews</span></summary><section><h2>New protected trade</h2><p>Choose contracts, refresh the preview, then save a review. Changing a ticket requires a new review.</p><form method="post" action="/nifty-2/preview"><div class="fields">'
+        body += '<details class="nifty-page-section"><summary>New protected trade<span>Contracts and pair reviews</span></summary><section><h2>New protected trade</h2><p><strong>NIFTY expiry: Tuesday (previous trading day on a holiday).</strong> New positions require at least 20 calendar days to the broker-listed expiry; next week is usually ineligible. Entries are available throughout the verified exchange session, subject to PE/CE permissions and risk checks.</p><p>Choose contracts, refresh the preview, then save a review. Changing a ticket requires a new review.</p><form method="post" action="/nifty-2/preview"><div class="fields">'
         def select(name, label, choices, value):
             return f'<label>{e(label)}<select name="{e(name)}">' + ''.join(
                 f'<option value="{e(key)}" {"selected" if str(key)==str(value) else ""}>{e(text)}</option>' for key, text in choices) + '</select></label>'

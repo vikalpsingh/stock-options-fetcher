@@ -11012,16 +11012,16 @@ def place_income_covered_call_order(underlying: str) -> dict[str, Any]:
     }
 
 
-def place_income_cash_secured_put_order(underlying: str, target_strike: Any = None) -> dict[str, Any]:
+def place_income_cash_secured_put_order(underlying: str, target_strike: Any = None, *, verified_snapshot=None, bound_kite=None, live_ack=None) -> dict[str, Any]:
     if kite_orders is None:
         raise RuntimeError(f"Could not import kite_place_order.py: {IMPORT_ERROR}")
-    if os.getenv("KITE_CONFIRM_LIVE_ORDER") != "YES":
+    if (live_ack if live_ack is not None else os.getenv("KITE_CONFIRM_LIVE_ORDER")) != "YES":
         raise PermissionError(
             'Cash-secured PE order refused. Set KITE_CONFIRM_LIVE_ORDER to "YES" first.'
         )
     clean_underlying = underlying.strip().upper()
-    kite = kite_orders.kite_client()
-    snapshot = income_pe_order_snapshot(clean_underlying, target_strike)
+    kite = bound_kite if bound_kite is not None else kite_orders.kite_client()
+    snapshot = verified_snapshot if verified_snapshot is not None else income_pe_order_snapshot(clean_underlying, target_strike)
     lot_size = int(snapshot.get("quantity") or 0)
     if lot_size <= 0:
         raise ValueError(f"Could not read lot size for {snapshot['symbol']}.")
@@ -11052,7 +11052,7 @@ def place_income_cash_secured_put_order(underlying: str, target_strike: Any = No
         "order_id": order_id,
         "detail": (
             f"SELL cash-secured PE {lot_size} qty at LIMIT {price:.2f}, "
-            f"{float(snapshot.get('markup_percent') or option_sell_markup_percent_setting()):.2f}% above current premium {current_price:.2f}. "
+            f"Reviewed LIMIT {price:.2f}; current reference {current_price:.2f}. "
             f"Assignment value about {assignment_value:.0f}. Kite action: {action}."
         ),
         "kite_response": action,
@@ -33518,257 +33518,57 @@ def render_commodity_panel(state: PageState) -> str:
     </div>"""
 
 
-def render_income_panel(state: PageState) -> str:
-    rows = state.income_rows or []
-    summary = state.income_summary or {"overall_pnl": 0, "by_symbol": {}}
-    option_sell_markup = option_sell_markup_percent_setting()
-    positions = state.income_positions or []
-    pe_top = state.income_pe_top or []
-    pe_watch = state.income_pe_watch or []
-    pe_avoid = state.income_pe_avoid or []
-    blocked_pe_symbols = {
-        str(item.get("symbol") or item.get("stock") or "").upper()
-        for item in pe_avoid
-        if "existing active pe position" in str(item.get("reject_reason") or "").lower()
-    }
-    panel_style = "" if state.active_tab == "income" else ' style="display:none"'
-    overall_pnl = float(summary.get("overall_pnl") or 0)
-    pnl_cards = [
-        ("Current option P&L", fmt_number(overall_pnl), "pnl-positive" if overall_pnl >= 0 else "pnl-negative"),
-        ("Active short positions", str(summary.get("active_short_positions") or 0), ""),
-        (
-            "PE / CE exposure",
-            f"{summary.get('active_pe_positions') or 0} PE / {summary.get('active_ce_positions') or 0} CE",
-            "",
-        ),
-        (
-            "Profitable / Review",
-            f"{summary.get('profitable_positions') or 0} / {summary.get('review_positions') or 0}",
-            "pnl-positive" if int(summary.get("review_positions") or 0) == 0 else "pnl-negative",
-        ),
-    ]
-    pnl_summary_html = "".join(
-        f'<div class="income-pnl-card"><span>{html.escape(label)}</span><strong class="{css_class}">{html.escape(value)}</strong></div>'
-        for label, value, css_class in pnl_cards
-    )
-    rule_cards = "".join(
-        f'<div class="income-rule"><span>{html.escape(label)}</span><strong>{html.escape(value)}</strong></div>'
-        for label, value in [
-            ("Strategy", "Sell monthly 10% OTM PUT"),
-            ("Entry", "~5 trading days before monthly expiry"),
-            ("Exit", "50-70% premium decay OR roll 5 days before next expiry"),
-            ("Position", "Cash-secured, assignment allowed"),
-            ("Capital", "Start 15L conservative, 20L comfortable, 25L+ scaling"),
-            ("Risk", "Active deployed <=60%, emergency reserve >=40%"),
-        ]
-    )
-    stock_cards = "".join(
-        f"""
-        <article class="income-stock">
-          <div><span>{html.escape(item['symbol'])}</span><strong>{html.escape(item['name'])}</strong></div>
-          <p>{html.escape(item['notes'])}</p>
-          <div class="income-stock-metrics">
-            <span>Capital {html.escape(item['capital'])}</span>
-            <span>Return {html.escape(item['annual_return'])}</span>
-            <span>Stress {html.escape(item['stress'])}</span>
-          </div>
-        </article>
-        """
-        for item in INCOME_UNDERLYINGS
-    )
-    candidate_rows = "".join(
-        "<tr>"
-        f"<td><strong>{html.escape(str(row.get('symbol', '')))}</strong><span>{html.escape(str(row.get('name', '')))}</span></td>"
-        f"<td>{render_symbol_value('tradingsymbol', row.get('candidate', ''))}<small>{html.escape(str(row.get('roll_note', '')))}</small></td>"
-        f"<td>{html.escape(fmt_number(row.get('spot')))}</td>"
-        f"<td>{html.escape(fmt_number(row.get('strike')))}</td>"
-        f"<td>{html.escape(str(row.get('expiry', '')))}</td>"
-        f"<td>{html.escape(str(row.get('trading_days', '')))}</td>"
-        f"<td>{html.escape(fmt_number(row.get('option_price')))}</td>"
-        f"<td>{html.escape(fmt_number(row.get('sell_limit_price')))}</td>"
-        f"<td>{html.escape(fmt_number(row.get('max_profit')))}</td>"
-        f"<td>{html.escape(fmt_number(row.get('otm_distance')))}%</td>"
-        f"<td>{html.escape(fmt_number(row.get('sell_pop')))}%</td>"
-        f"<td>{html.escape(fmt_number(row.get('delta')))}</td>"
-        f"<td>{html.escape(fmt_number(row.get('iv_percent')))}%</td>"
-        f"<td>{html.escape(fmt_number(row.get('pcr')))}</td>"
-        f"<td>{html.escape(str(row.get('event_status', '')))}<small>{html.escape(str(row.get('event_detail', '')))}</small></td>"
-        "<td>"
-        + (
-            f'<button type="button" class="book-profit-button income-pe-order-button" data-underlying="{html.escape(str(row.get("symbol", "")), quote=True)}" data-strike="{html.escape(str(row.get("strike") or 0), quote=True)}">SELL PE</button>'
-            if not row.get("error") and str(row.get("symbol") or "").upper() not in blocked_pe_symbols
-            else '<span class="commodity-wait">Existing PE position - blocked</span>'
-            if str(row.get("symbol") or "").upper() in blocked_pe_symbols
-            else '<span class="commodity-wait">Review error</span>'
-        )
-        + f'<small>{html.escape(str(row.get("action", "")))}</small>'
-        + f'<small>{html.escape(str(row.get("error", "")))}</small>'
-        + "</td>"
-        "</tr>"
-        for row in rows
-    )
-    position_rows = "".join(
-        "<tr>"
-        f"<td>{render_symbol_value('tradingsymbol', position.get('tradingsymbol', ''))}</td>"
-        f"<td>{html.escape(str(position.get('quantity') or 0))}</td>"
-        f"<td>{html.escape(fmt_number(position.get('average_price')))}</td>"
-        f"<td>{html.escape(fmt_number(position.get('ltp')))}</td>"
-        f'<td class="{"pnl-positive" if float(position.get("pnl") or 0) >= 0 else "pnl-negative"}"><strong>{html.escape(fmt_number(position.get("pnl")))}</strong></td>'
-        "</tr>"
-        for position in positions
-    )
-    position_rows_html = position_rows or '<tr><td colspan="5">No active short option positions.</td></tr>'
-    positions_table = (
-        '<section class="panel income-current-positions"><div class="panel-title">Current Income Positions &amp; P&amp;L</div>'
-        '<div class="status">Live short-option exposure used by this decision dashboard.</div>'
-        '<div class="table-wrap"><table><thead><tr><th>Position</th><th>Qty</th><th>Avg</th><th>LTP</th><th>P&amp;L</th>'
-        f'</tr></thead><tbody>{position_rows_html}</tbody></table></div></section>'
-    )
-    candidate_table = (
-        '<section class="panel income-candidates"><div class="panel-title">PFC / CAMS Monthly PE Candidates</div>'
-        '<div class="table-wrap"><table><thead><tr>'
-        '<th>Stock</th><th>Candidate PE</th><th>CMP</th><th>Strike</th><th>Expiry</th><th>Trading Days</th>'
-        '<th>Premium</th><th>Sell Limit +20%</th><th>Maximum Profit</th><th>OTM</th><th>SELL POP</th><th>Delta</th><th>IV</th><th>PCR</th><th>Event Risk</th><th>Action</th>'
-        f'</tr></thead><tbody>{candidate_rows}</tbody></table></div></section>'
-        if rows
-        else ""
-    )
-    def pe_candidate_card(item: dict[str, Any], actionable: bool) -> str:
-        symbol = str(item.get("symbol") or item.get("stock") or "")
-        status = str(item.get("status") or "")
-        event_risk = str(item.get("event_risk") or "AMBER")
-        card_class = (
-            "validation-green"
-            if status == "TOP_3"
-            else "validation-red"
-            if status == "AVOID_TODAY"
-            else "validation-yellow"
-        )
-        content = (
-            f'<div class="pe-rank-card-head"><strong>{html.escape(symbol)}</strong>'
-            f'<span>Score {html.escape(fmt_number(item.get("final_pe_score"), 0))}/100</span></div>'
-            f'<div class="pe-score-split"><span>Stock quality <strong>{html.escape(fmt_number(item.get("stock_quality_score"), 0))}/35</strong></span>'
-            f'<span>PE trade <strong>{html.escape(fmt_number(item.get("pe_trade_score"), 0))}/45</strong></span>'
-            f'<span>Recovery <strong>{html.escape(fmt_number(item.get("assignment_recovery_score"), 0))}/20</strong></span></div>'
-            f'<div class="pe-rank-metrics"><span>Selected PE<strong>{html.escape(str(item.get("option_symbol") or "N/A"))}</strong></span>'
-            f'<span>Target zone<strong>{html.escape(fmt_number(item.get("target_strike")))}</strong></span>'
-            f'<span>Tradable strike<strong>{html.escape(fmt_number(item.get("strike")))}</strong></span>'
-            f'<span>CMP<strong>{html.escape(fmt_number(item.get("cmp")))}</strong></span>'
-            f'<span>OTM<strong>{html.escape(fmt_number(item.get("otm_percent"), 2))}%</strong></span>'
-            f'<span>Expiry / DTE<strong>{html.escape(str(item.get("expiry") or "N/A"))} / {html.escape(str(item.get("dte") or "N/A"))}</strong></span>'
-            f'<span>Lot size<strong>{html.escape(str(item.get("lot_size") or "N/A"))}</strong></span>'
-            f'<span>Premium / LTP<strong>{html.escape(fmt_number(item.get("premium")))}</strong></span>'
-            f'<span>Sell limit<strong>{html.escape(fmt_number(item.get("sell_limit_price")))}</strong></span>'
-            f'<span>Max profit<strong>{html.escape(format_buy_amount(item.get("max_profit")))}</strong></span>'
-            f'<span>Assignment cash<strong>{html.escape(format_buy_amount(item.get("assignment_cash")))}</strong></span>'
-            f'<span>Yield<strong>{html.escape(fmt_number(item.get("premium_yield_percent"), 2))}%</strong></span>'
-            f'<span>Delta / SELL POP<strong>{html.escape(fmt_number(item.get("delta"), 2))} / {html.escape(fmt_number(item.get("sell_pop"), 1))}%</strong></span>'
-            f'<span>IVP / IVR<strong>{html.escape(fmt_number(item.get("iv_percentile"), 0))} / {html.escape(fmt_number(item.get("iv_rank"), 0))}</strong></span>'
-            f'<span>OI / Volume<strong>{html.escape(str(item.get("oi") or 0))} / {html.escape(str(item.get("volume") or 0))}</strong></span>'
-            f'<span>Spread<strong>{html.escape(fmt_number(item.get("bid_ask_spread_percent"), 2))}%</strong></span>'
-            f'<span>Event / Action<strong>{html.escape(event_risk)} / {html.escape(str(item.get("corporate_action_risk") or "CHECK"))}</strong></span>'
-            f'<span>Knife / Macro<strong>{html.escape(str(item.get("falling_knife_risk") or "CHECK"))} / {html.escape(str(item.get("macro_risk") or "CHECK"))}</strong></span>'
-            f'<span>Next-leg CE<strong>{html.escape(str(item.get("next_leg_ce_candidate") or "N/A"))}</strong></span></div>'
-            f'<p>{html.escape(str(item.get("reject_reason") or item.get("explanation") or ""))}</p>'
-        )
-        if actionable:
-            return (
-                f'<button type="button" class="pe-rank-card income-pe-order-button {card_class}" '
-                f'data-underlying="{html.escape(symbol, quote=True)}" '
-                f'data-strike="{html.escape(str(item.get("strike") or 0), quote=True)}">{content}'
-                '<em>Open reviewed SELL order</em></button>'
-            )
-        return f'<article class="pe-rank-card {card_class}">{content}</article>'
+def income_cash_client(profile):
+    from kiteconnect import KiteConnect
+    saved=load_kite_profiles()[profile]
+    if not saved.get('KITE_API_KEY') or not saved.get('KITE_ACCESS_TOKEN'):
+        raise PermissionError('Connect this profile in Kite Setup.')
+    client=KiteConnect(api_key=saved['KITE_API_KEY'])
+    client.set_access_token(saved['KITE_ACCESS_TOKEN'])
+    return client,saved
 
-    top_cards = "".join(pe_candidate_card(item, True) for item in pe_top)
-    watch_cards = "".join(pe_candidate_card(item, False) for item in pe_watch)
-    avoid_cards = "".join(pe_candidate_card(item, False) for item in pe_avoid)
-    growth_pe_section = (
-        '<section class="panel income-growth-pe-panel"><div class="panel-title">Top 3 PE Sell Candidates For Today</div>'
-        '<div class="status pe-scoring-note">PE candidates are first filtered for assignment cash, tradable option contract, liquidity, premium yield, event risk, corporate actions, F&amp;O ban and falling-knife risk. Valid candidates are then scored using 35 points for stock quality, 45 points for PE trade quality and 20 points for assignment recovery. Click an approved card to review a live SELL order.</div>'
-        f'<div class="pe-candidate-grid">{top_cards or "<div class=\"status\">No candidate passed every hard filter today.</div>"}</div></section>'
-        f'<details class="panel income-growth-pe-panel"><summary>Watch / Review <span>{len(pe_watch)}</span></summary>'
-        f'<div class="pe-candidate-grid">{watch_cards or "<div class=\"status\">No additional valid candidates.</div>"}</div></details>'
-        f'<details class="panel income-growth-pe-panel avoid-today-panel"><summary>Avoid Today <span>{len(pe_avoid)}</span></summary>'
-        f'<div class="pe-candidate-grid">{avoid_cards or "<div class=\"status\">No hard-rejected candidates.</div>"}</div></details>'
-    )
-    ce_rows = "".join(
-        "<tr>"
-        f"<td><strong>{html.escape(str(row.get('symbol', '')))}</strong><span>{html.escape(str(row.get('name', '')))}</span></td>"
-        f"<td>{html.escape(fmt_number(row.get('spot')))}</td>"
-        f"<td>{html.escape(str(row.get('held_qty', '')))}</td>"
-        f"<td class=\"{'pnl-positive' if (row.get('stock_pnl') or 0) >= 0 else 'pnl-negative'}\">{html.escape(fmt_number(row.get('stock_pnl')))}</td>"
-        f"<td>{html.escape(fmt_number(row.get('stock_return_pct')))}%</td>"
-        f"<td>{render_symbol_value('tradingsymbol', row.get('ce_candidate', ''))}<small>{html.escape(str(row.get('ce_roll_note', '')))}</small></td>"
-        f"<td>{html.escape(fmt_number(row.get('ce_strike')))}</td>"
-        f"<td>{html.escape(str(row.get('ce_expiry', '')))}</td>"
-        f"<td>{html.escape(str(row.get('ce_lot_size', '')))}</td>"
-        f"<td>{html.escape(str(row.get('covered_qty', '')))}</td>"
-        f"<td>{html.escape(fmt_number(row.get('ce_premium')))}</td>"
-        f"<td>{html.escape(fmt_number(row.get('ce_max_profit')))}</td>"
-        f"<td>{html.escape(fmt_number(row.get('ce_otm_distance')))}%</td>"
-        f"<td>{html.escape(fmt_number(row.get('ce_sell_pop')))}%</td>"
-        f'<td class="{strength_class(row.get("ce_action_color"))}"><strong>{html.escape(str(row.get("ce_action", "")))}</strong></td>'
-        "<td>"
-        + (
-            f'<button type="submit" class="book-profit-button" formaction="/income/sell-ce" name="income_underlying" value="{html.escape(str(row.get("symbol", "")), quote=True)}">SELL CE</button>'
-            if int(row.get("covered_qty") or 0) > 0
-            else '<span class="commodity-wait">Need shares</span>'
-        )
-        + "</td>"
-        "</tr>"
-        for row in rows
-    )
-    ce_table = (
-        '<section class="panel income-candidates"><div class="panel-title">Covered CALL Candidates From Current Holdings</div>'
-        '<div class="status">SELL CE only when actual share holding covers the full option quantity.</div>'
-        '<div class="table-wrap"><table><thead><tr>'
-        '<th>Stock</th><th>CMP</th><th>Held Shares</th><th>Stock P&L</th><th>Stock Return</th><th>Candidate CE</th><th>Strike</th><th>Expiry</th>'
-        '<th>Lot Size</th><th>Covered Qty</th><th>Premium</th><th>Maximum Profit</th><th>OTM</th><th>SELL POP</th><th>Status</th><th>Action</th>'
-        f'</tr></thead><tbody>{ce_rows}</tbody></table></div></section>'
-        if rows
-        else ""
-    )
-    filters = [
-        ("OTM distance", ">=10%", "Do not chase premium at close strikes."),
-        ("Timing", "Around 5 trading days before expiry", "Avoid weekly expiry and high gamma pressure."),
-        ("Event risk", "No results/dividend/split/news in next 5 days", "Mandatory gap-risk filter."),
-        ("Structure", "Neutral/bullish, above 200 DMA preferred", "Avoid vertical breakdown and macro panic."),
-        ("Exit", "Close at 50-70% premium decay", "Roll 5 trading days before next expiry if tested."),
-        ("Assignment", "Allowed, cash secured", "If assigned, hold shares; later covered calls are allowed."),
-    ]
-    filter_html = "".join(
-        f'<div class="income-filter"><strong>{html.escape(name)}</strong><span>{html.escape(rule)}</span><small>{html.escape(note)}</small></div>'
-        for name, rule, note in filters
-    )
-    return f"""
-    <form id="income-panel" method="post" action="/income/load"{panel_style}>
-      {env_hidden_fields_for_render()}
-      <section class="panel income-hero">
-        <div>
-          <div class="panel-title">INCOME - Monthly PE Sell Strategy</div>
-          <p class="status">Cached decision dashboard for current option exposure and the strongest cash-secured PE opportunities. Recalculate only when you need a fresh market scan.</p>
-        </div>
-        <div class="actions">
-          <button type="submit" formaction="/income/load">Recalculate Best 3 PE SELL</button>
-        </div>
-      </section>
-      <section class="panel income-pnl-panel"><div class="panel-title">Income Decision Summary</div><div class="income-pnl-grid">{pnl_summary_html}</div></section>
-      {positions_table}
-      {growth_pe_section}
+
+def income_cash_evaluate(profile,with_ai=False):
+    from income_cash_service import evaluate
+    client,_=income_cash_client(profile)
+    ai=None
+    if with_ai:
+        def ai(prompt,facts,schema):
+            return call_openai_responses_api(env_value('OPENAI_API_KEY'),env_value('OPENAI_MODEL') or DEFAULT_OPENAI_MODEL,prompt,facts,schema=schema,timeout=25)[0]
+    return evaluate(client,profile,APP_DB_PATH,cached_kite_instruments(client,'NFO'),
+                    cached_kite_instruments(client,'NSE'),option_analytics_for_symbol,
+                    datetime.now(INDIA_TIME_ZONE),ai)
+
+
+def render_income_panel(state: PageState) -> str:
+    if state.active_tab != 'income':
+        return '<div id="income-panel" style="display:none"></div>'
+    from income_cash_repository import Repository
+    from income_cash_ui import render
+    profile=selected_kite_profile_name(state.kite_profile)
+    repo=Repository(APP_DB_PATH)
+    config,watch,sources=repo.settings(profile)
+    data=getattr(state,'income_cash_data',None) or repo.snapshot(profile)
+    content=render(profile,load_kite_profiles(),config,watch,sources,data)
+    content+='<details class="panel"><summary>Discover official NIFTY 100 F&amp;O stocks</summary><button formaction="/income/cash/discover">Load dated official constituents</button><p>Watch only. Use Add Stock and explicitly approve ownership; nothing is auto-added.</p>'
+    for item in getattr(state,'income_discoveries',[]):
+        content+='<p>'+html.escape(item['symbol']+' · '+item['sector']+' · '+item['asof']+' · WATCH ONLY')+'</p>'
+    content+='</details>'
+    return f"""<form id="income-panel" method="post" action="/income/load">
+      {content}
       {render_results(state.income_results)}
       <div class="live-modal-backdrop" id="income-pe-order-modal">
         <div class="live-modal income-pe-order-modal-card">
           <h2 id="income-pe-order-title">Cash-Secured PE SELL</h2>
-          <p class="status">Fresh Kite premium is loaded when the candidate opens. The limit order is set {option_sell_markup:.2f}% above LTP.</p>
+          <p class="status">Fresh Kite premium is loaded when the candidate opens. The limit order is set at the executable bid.</p>
           <div class="quote-loading-state active" id="income-pe-loading" role="status" aria-live="polite">
             <span class="backend-spinner" aria-hidden="true"></span>
             <strong>Recalculating PE contract, premium, cash requirement, and risk...</strong>
           </div>
           <div class="income-equity-metrics">
             <div><span>Option</span><strong id="income-pe-option">--</strong></div>
-            <div><span>Fresh LTP</span><strong id="income-pe-ltp">--</strong></div>
-            <div><span>SELL limit +{option_sell_markup:.2f}%</span><strong id="income-pe-limit">--</strong></div>
+            <div><span>Executable bid</span><strong id="income-pe-ltp">--</strong></div>
+            <div><span>SELL LIMIT · bid</span><strong id="income-pe-limit">--</strong></div>
             <div><span>Quantity</span><strong id="income-pe-quantity">--</strong></div>
             <div><span>Expiry</span><strong id="income-pe-expiry">--</strong></div>
             <div><span>Assignment cash</span><strong id="income-pe-assignment">--</strong></div>
@@ -33777,6 +33577,7 @@ def render_income_panel(state: PageState) -> str:
           </div>
           <div class="option-position-info" id="income-pe-active-position-info">Checking active PE/CE SELL positions...</div>
           <div class="income-equity-order-summary" id="income-pe-summary">Loading fresh PE contract and premium...</div>
+          <input type="hidden" name="income_cash_review" id="income-cash-review">
           <input type="hidden" name="income_underlying" id="income-pe-underlying">
           <input type="hidden" name="income_target_strike" id="income-pe-target-strike">
           <input type="hidden" name="income_pe_confirmed" id="income-pe-confirmed" value="0">
@@ -33790,15 +33591,7 @@ def render_income_panel(state: PageState) -> str:
           </div>
         </div>
       </div>
-      <details class="panel income-playbook">
-        <summary>Strategy Rules &amp; Entry / Exit Playbook</summary>
-        <div class="income-rule-grid">{rule_cards}</div>
-        <div class="income-filter-grid">{filter_html}</div>
-      </details>
-      {('<section class="panel">' + render_graceful_error(state.income_error, "INCOME Error") + '</section>') if state.income_error else ''}
-      {render_collapsed_console(state.console_log)}
-    </form>"""
-
+</form>"""
 
 def render_nifty_grow_panel(state: PageState) -> str:
     panel_style = "" if state.active_tab == "nifty-grow" else ' style="display:none"'
@@ -44808,6 +44601,9 @@ def render_page(state: PageState) -> bytes:
       resetIncomePeConfirmation();
       const underlying = button.dataset.underlying || '';
       const strike = button.dataset.strike || '';
+      const candidate = button.dataset.candidate || '';
+      const profile = document.querySelector('#income-panel input[name="kite_profile"]').value;
+      document.getElementById('income-cash-review').value='';
       incomePeModal.style.display = 'flex';
       if (incomePeTitle) incomePeTitle.textContent = `${{underlying}} Cash-Secured PE SELL`;
       if (incomePeUnderlying) incomePeUnderlying.value = underlying;
@@ -44819,9 +44615,10 @@ def render_page(state: PageState) -> bytes:
       }}
       setQuoteLoading(incomePeModal, incomePeLoading, true, 'Recalculating PE SELL candidate...');
       try {{
-        const response = await fetch(`/income/pe-quote?underlying=${{encodeURIComponent(underlying)}}&strike=${{encodeURIComponent(strike)}}`, {{ cache: 'no-store' }});
+        const response = await fetch(`/income/pe-quote?underlying=${{encodeURIComponent(underlying)}}&strike=${{encodeURIComponent(strike)}}&candidate=${{encodeURIComponent(candidate)}}&kite_profile=${{encodeURIComponent(profile)}}`, {{ cache: 'no-store' }});
         const data = await response.json();
         if (!data.ok) throw new Error(data.error || 'Could not load PE quote');
+        document.getElementById('income-cash-review').value=data.review_id || '';
         if (incomePeOption) incomePeOption.textContent = data.symbol || '--';
         if (incomePeLtp) incomePeLtp.textContent = Number(data.ltp || 0).toFixed(2);
         if (incomePeLimit) incomePeLimit.textContent = Number(data.limit_price || 0).toFixed(2);
@@ -44834,7 +44631,7 @@ def render_page(state: PageState) -> bytes:
           incomePeActiveInfo.textContent = data.active_sell_summary || 'No active PE/CE SELL position found for this stock.';
           incomePeActiveInfo.classList.toggle('has-risk', Boolean(data.has_active_pe_sell || data.has_active_ce_sell));
         }}
-        if (incomePeSummary) incomePeSummary.textContent = `SELL ${{data.quantity}} ${{data.symbol}} at LIMIT ${{Number(data.limit_price || 0).toFixed(2)}} | ${{Number(data.markup_percent || 0).toFixed(2)}}% above fresh LTP ${{Number(data.ltp || 0).toFixed(2)}} | Assignment value ${{Number(data.assignment_value || 0).toFixed(0)}} | Maximum profit ${{Number(data.max_profit || 0).toFixed(0)}}`;
+        if (incomePeSummary) incomePeSummary.textContent = `SELL ${{data.quantity}} ${{data.symbol}} at LIMIT ${{Number(data.limit_price || 0).toFixed(2)}} | Executable bid LIMIT | Maximum loss at zero ${{Number(data.maximum_loss || 0).toFixed(0)}} | Assignment value ${{Number(data.assignment_value || 0).toFixed(0)}} | Maximum profit ${{Number(data.max_profit || 0).toFixed(0)}}`;
         if (incomePeReview) incomePeReview.disabled = false;
       }} catch (error) {{
         if (incomePeActiveInfo) {{
@@ -47424,14 +47221,20 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             return
         if parsed_url.path == "/income":
             state = PageState(active_tab="income")
+            from income_cash_repository import Repository
+            profile=selected_kite_profile_name(state.kite_profile)
+            saved=Repository(APP_DB_PATH).snapshot(profile)
             try:
-                calculated_at = apply_income_dashboard_snapshot(state)
-                state.message = (
-                    f"Loaded cached INCOME decision dashboard calculated at {calculated_at}. "
-                    "Use Recalculate Best 3 PE SELL for a fresh scan."
-                )
+                from income_cash_service import recent_review
+                if recent_review(saved,datetime.now(INDIA_TIME_ZONE)):
+                    state.income_cash_data=saved
+                    state.message='Loaded recent INCOME candidates and OpenAI review. Orders always require fresh checks.'
+                else:
+                    state.income_cash_data=income_cash_evaluate(profile,with_ai=True)
+                    state.message='INCOME candidates and OpenAI review refreshed. No orders submitted.'
             except Exception as exc:
-                state.income_error = f"{friendly_external_error(exc, 'INCOME PE ranking')}\n\n{traceback.format_exc()}"
+                state.income_cash_data=saved
+                state.message='INCOME refresh unavailable ('+type(exc).__name__+'). Any displayed results are saved, not a fresh execution approval.'
             self.send_page(state)
             return
         if parsed_url.path == "/nifty3" or parsed_url.path.startswith("/nifty3/"):
@@ -47498,10 +47301,12 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         if parsed_url.path == "/income/pe-quote":
             query = parse_qs(parsed_url.query, keep_blank_values=True)
             try:
-                snapshot = income_pe_order_snapshot(
-                    first(query, "underlying"),
-                    first(query, "strike"),
-                )
+                from income_cash_repository import Repository
+                from income_cash_service import order_snapshot
+                profile=selected_kite_profile_name(first(query,'kite_profile'))
+                evaluated=income_cash_evaluate(profile)
+                snapshot=order_snapshot(evaluated,first(query,'candidate'))
+                snapshot['review_id']=Repository(APP_DB_PATH).review(profile,dict(candidate_id=snapshot['candidate_id'],at=datetime.now(INDIA_TIME_ZONE).isoformat(),symbol=snapshot['symbol'],broker_identity=evaluated['broker_identity'],limit_price=snapshot['limit_price']))
                 self.send_json({"ok": True, **snapshot})
             except Exception as exc:
                 self.send_json(
@@ -51355,12 +51160,29 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                     f"{(outcome.get('expiry_policy') or {}).get('target_month_name') or 'monthly contract'}."
                 )
             elif request_path == "/income/load":
-                calculated_at = apply_income_dashboard_snapshot(state, True)
-                state.message = (
-                    f"Fresh INCOME scan completed at {calculated_at}. "
-                    f"Ranked {len(state.income_pe_top or [])} Top PE candidate(s); "
-                    f"{len(state.income_pe_avoid or [])} blocked today."
-                )
+                state.income_cash_data=income_cash_evaluate(selected_kite_profile_name(state.kite_profile),first(form,'income_ai')=='yes')
+                state.message='Cash-secured PE evaluation complete. No orders submitted.'
+            elif request_path.startswith('/income/cash/'):
+                from income_cash_repository import Repository
+                from income_cash_policy import DEFAULTS,stock_master
+                profile=selected_kite_profile_name(state.kite_profile)
+                repo=Repository(APP_DB_PATH)
+                if request_path=='/income/cash/config':
+                    repo.configure(profile,{**repo.settings(profile)[0],'buffer':first(form,'cash_buffer')})
+                elif request_path=='/income/cash/watch':
+                    client,_=income_cash_client(profile)
+                    master=stock_master(cached_kite_instruments(client,'NFO'),cached_kite_instruments(client,'NSE'))
+                    repo.watch(profile,first(form,'watch_stock'),first(form,'watch_approved')=='yes',first(form,'watch_ceiling'),{m['name'] for m in master.values()})
+                elif request_path=='/income/cash/source':
+                    repo.source(profile,first(form,'source_key'),first(form,'source_kind'),first(form,'source_amount'),first(form,'source_deadline'))
+                elif request_path=='/income/cash/discover':
+                    from income_cash_discovery import fetch
+                    client,_=income_cash_client(profile)
+                    master=stock_master(cached_kite_instruments(client,'NFO'),cached_kite_instruments(client,'NSE'))
+                    state.income_discoveries=fetch({m['name'] for m in master.values()},datetime.now(INDIA_TIME_ZONE).date())
+                elif request_path!='/income/cash/profile':
+                    raise ValueError('Unknown INCOME action')
+                state.message='INCOME configuration loaded/saved for '+profile+'. Evaluate before reviewing an order.'
             elif request_path == "/nifty-income/load":
                 state.nifty_income_snapshot, state.console_log = call_with_console(
                     nifty_income_snapshot,
@@ -51588,20 +51410,31 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 if result.get("status") == "LIVE_SENT":
                     state.message = f"Submitted covered CE order for {underlying.upper()}."
             elif request_path == "/income/sell-pe":
-                if first(form, "income_pe_confirmed") != "1":
-                    raise PermissionError("Income PE SELL order needs 10-second breathe confirmation.")
-                underlying = first(form, "income_underlying")
-                result, order_log = call_with_console(
-                    place_income_cash_secured_put_order,
-                    underlying,
-                    first(form, "income_target_strike"),
-                )
-                state.income_results = [result]
-                invalidate_kite_trade_cache()
-                refresh_at = apply_income_dashboard_snapshot(state, True)
-                state.console_log = f"{order_log}{state.console_log}\nDashboard refreshed at {refresh_at}."
-                if result.get("status") == "LIVE_SENT":
-                    state.message = f"Submitted cash-secured PE order for {underlying.upper()}."
+                from income_cash_repository import Repository
+                from income_cash_service import order_snapshot
+                if first(form,'income_pe_confirmed')!='1':
+                    raise PermissionError('Complete the ten-second reviewed order confirmation.')
+                profile=selected_kite_profile_name(state.kite_profile)
+                repo=Repository(APP_DB_PATH)
+                review=repo.claim(profile,first(form,'income_cash_review'))
+                age=(datetime.now(INDIA_TIME_ZONE)-datetime.fromisoformat(review['at'])).total_seconds()
+                if not 10<=age<=120:raise PermissionError('Review expired or countdown incomplete. Open a new review.')
+                evaluated=income_cash_evaluate(profile)
+                snapshot=order_snapshot(evaluated,review['candidate_id'])
+                if snapshot['symbol']!=review['symbol'] or evaluated['broker_identity']!=review['broker_identity']:raise PermissionError('Contract or broker account changed; review again')
+                if snapshot['limit_price']<review['limit_price']:raise PermissionError('Executable bid fell below reviewed limit; review fresh terms again')
+                client,saved=income_cash_client(profile)
+                # Permanent pending intent prevents a duplicate or cross-review cash
+                # allocation until broker reconciliation establishes the outcome.
+                repo.reserve_submission(evaluated['broker_identity'],review,snapshot)
+                result,order_log=call_with_console(place_income_cash_secured_put_order,
+                    snapshot['underlying'],snapshot['strike'],verified_snapshot=snapshot,
+                    bound_kite=client,live_ack=saved.get('KITE_CONFIRM_LIVE_ORDER'))
+                repo.record_order(evaluated['broker_identity'],result)
+                state.income_results=[result]
+                state.income_cash_data=evaluated
+                state.console_log=order_log
+                state.message='Kite response received. Order acceptance is not fill confirmation; reconcile in Kite before another entry.'
             elif request_path == "/positions-research/load":
                 (
                     state.positions_rows,

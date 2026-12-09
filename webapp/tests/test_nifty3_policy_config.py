@@ -17,7 +17,7 @@ def test_scoped_otm_policy_preserves_legacy(market):
 
 def test_configurable_limits():
     c=configuration()
-    assert (c['min_dte'],c['portfolio_loss_cap'],c['min_net_credit'],c['max_loss_per_lot'])==(21,60000,2000,10000)
+    assert (c['min_dte'],c['portfolio_loss_cap'],c['min_net_credit'],c['max_loss_per_lot'])==(20,60000,2000,10000)
     assert execution_risk_config({},dict(portfolio_loss_cap=70000))['max_total_nifty_defined_loss_inr']==70000
-    for change in [dict(min_dte=20),dict(min_dte=21.5),dict(min_net_credit=-1),dict(max_loss_per_lot=float('nan'))]:
+    for change in [dict(min_dte=19),dict(min_dte=21.5),dict(min_net_credit=-1),dict(max_loss_per_lot=float('nan'))]:
         with pytest.raises(ValueError):configuration(change)

@@ -14,9 +14,9 @@ NIFTY_INCOME_V2_DEFAULTS: dict[str, Any] = {
     "allowed_lots": [1, 2, 3, 4],
     "default_hedge_width_points": 300,
     "use_live_instrument_lot_size": True,
-    "preferred_entry_dte_min": 21,
+    "preferred_entry_dte_min": 20,
     "preferred_entry_dte_max": 35,
-    "alternate_entry_dte_min": 18,
+    "alternate_entry_dte_min": 20,
     "alternate_entry_dte_max": 24,
     "allowed_strategies": ["BULL_PUT_SPREAD", "BEAR_CALL_SPREAD", "IRON_CONDOR"],
     "entry_mode": "SUGGESTION_ONLY",
@@ -67,6 +67,7 @@ def income_v2_config(overrides=None):
     if result["default_lots"] > result["maximum_lots_per_new_trade"]:
         raise ValueError("Default lots exceed the configured maximum.")
     for prefix in ("preferred", "alternate"):
+        result[f"{prefix}_entry_dte_min"] = max(20, result[f"{prefix}_entry_dte_min"])
         if result[f"{prefix}_entry_dte_min"] > result[f"{prefix}_entry_dte_max"]:
             raise ValueError("Minimum entry DTE exceeds maximum.")
     if result["entry_mode"] not in {"SUGGESTION_ONLY", "PAPER", "LIVE_CONFIRMED"}:

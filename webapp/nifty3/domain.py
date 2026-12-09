@@ -4,7 +4,7 @@ import math
 from app_time import to_ist, is_quote_fresh
 from nifty_options_engine.ticket import build_ticket, depth_limit
 
-DEFAULTS=dict(min_dte=21,portfolio_loss_cap=60000.,min_net_credit=2000.,max_loss_per_lot=10000.,strategy='IRON_CONDOR',expiry='',lots=1,otm_points=500.,min_otm_pct=2.,
+DEFAULTS=dict(min_dte=20,portfolio_loss_cap=60000.,min_net_credit=2000.,max_loss_per_lot=10000.,strategy='IRON_CONDOR',expiry='',lots=1,otm_points=500.,min_otm_pct=2.,
     hedge_width=300.,profit_target=1200.,loss_trigger=2450.,scaling='PER_SETUP',
     execution_mode='PAPER',holding_mode='INTRADAY',entries_enabled=True,
     analytics_rate_pct=6.,analytics_rate_date='',directional_stress_budget=5000.,iv_stress_budget=3000.,
@@ -30,7 +30,7 @@ def configuration(raw=None, now=None):
         if isinstance(c[k],bool):raise ValueError('Invalid '+k)
         c[k]=float(c[k])
         if not math.isfinite(c[k]) or c[k]<=0:raise ValueError('Positive finite '+k+' required')
-    if isinstance(c['min_dte'],bool) or float(c['min_dte'])!=int(float(c['min_dte'])) or not 21<=int(float(c['min_dte']))<=45:raise ValueError('Minimum DTE must be an integer from 21 to 45')
+    if isinstance(c['min_dte'],bool) or float(c['min_dte'])!=int(float(c['min_dte'])) or not 20<=int(float(c['min_dte']))<=45:raise ValueError('Minimum DTE must be an integer from 20 to 45')
     c['min_dte']=int(float(c['min_dte']))
     if c['otm_points']<500 or c['min_otm_pct']<2:raise ValueError('Minimum OTM is both 500 points and 2%')
     if c['scaling'] not in {'PER_SETUP','PER_LOT'}:raise ValueError('Invalid scaling')
@@ -41,7 +41,7 @@ def configuration(raw=None, now=None):
     return c
 
 
-def expiries(master,now,min_dte=21):
+def expiries(master,now,min_dte=20):
     grouped={}
     for r in master:
         if r.get('name')!='NIFTY' or r.get('exchange')!='NFO' or r.get('instrument_type') not in {'PE','CE'}:continue
@@ -146,7 +146,6 @@ def preview(basket,context,risk_config):
     if net is None or net<basket['target']:reasons.append('Target exceeds attainable estimated net profit')
     if not context.get('margin') or not context.get('funds') or context['margin']>context['funds']:reasons.append('Verified basket margin must fit available funds')
     if not context.get('market_session',{}).get('new_entries_allowed'):reasons.append('Exchange session does not permit new entries')
-    if not '10:00'<=now.strftime('%H:%M')<'11:30':reasons.append('Entry window is 10:00–11:30 IST exclusive')
     if not basket['config']['entries_enabled']:reasons.append('New entries disabled')
     # Conservative executable prices can increase loss beyond the LTP-based
     # shared ticket: compare the additional amount with its remaining budget.
@@ -169,7 +168,9 @@ def preview(basket,context,risk_config):
                 breakevens[side]=level
                 probabilities.append(terminal_otm_probability(basket['spot'],level,basket['dte'],vix/100,side))
         if all(p is not None for p in probabilities):pop=max(0,min(100,sum(probabilities)-(100 if len(probabilities)==2 else 0)))
-    return {**basket,'legs':legs,'gross_credit':credit if prices_complete else None,'estimated_costs':costs,'net_credit':net,
+    from .direction import suggestion
+    direction=suggestion(context.get('dtv'), context.get('market_session'), context['now'])
+    return {**basket,'directional_guidance':direction,'legs':legs,'gross_credit':credit if prices_complete else None,'estimated_costs':costs,'net_credit':net,
         'maximum_profit':net,'pop_pct':pop,'breakevens':breakevens,
         'pop_basis':'Expiry-only lognormal estimate using India VIX as a constant volatility proxy, 6.5% rate, net-credit breakevens; not intraday target probability or historical win rate.',
         'valuation_status':'MARKET CLOSED — INDICATIVE LAST AVAILABLE PRICES' if indicative else 'CURRENT QUOTED DEPTH',
