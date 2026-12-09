@@ -76,6 +76,10 @@ def evaluate(kite,profile,path,instruments,nse,analytics,now,ai=None):
 def order_snapshot(data,candidate_id):
     r=next((r for r in data['funded'] if r['id']==candidate_id),None)
     if not r:raise PermissionError('Candidate is not currently eligible and simultaneously cash-funded; evaluate again')
+    # Recheck independently of cached eligibility: another expiry or pending SELL
+    # on the same stock must never permit a second INCOME entry.
+    if r['symbol'] in data.get('cash',{}).get('blocked',[]):
+        raise PermissionError('A PE SELL position or working SELL order already exists for this stock')
     return dict(underlying=r['symbol'],symbol=r['contract'],strike=float(r['strike']),expiry=r['expiry'],quantity=r['lot'],ltp=float(r['bid']),limit_price=float(r['bid']),markup_percent=0,assignment_value=float(r['assignment']),max_profit=float(r['net']),maximum_loss=float(r['maximum_loss']),premium_yield_percent=float(r['yield_pct']),active_sell_summary='Fresh positions and working orders checked. Full delivery cash reserved; reviewed LIMIT at bid.',candidate_id=r['id'])
 
 
@@ -85,3 +89,42 @@ def recent_review(snapshot,now):
         age=(now-datetime.fromisoformat(snapshot['at'])).total_seconds()
         return snapshot.get('ai_requested') is True and 0<=age<=300
     except (TypeError,ValueError,KeyError):return False
+
+
+def review_selected(kite,profile,path,instruments,nse,candidate_id,now):
+    """Manual review of one displayed contract; never rerank or call GPT/analytics.
+
+    Research evidence is advisory in this explicitly acknowledged manual flow.
+    Reuse cash allocation, liquidity policy and the durable pending-order guard.
+    """
+    import hashlib
+    repo=Repository(path)
+    saved=repo.snapshot(profile) or {}
+    row=next((r for r in saved.get('shortlist',[])+saved.get('research',[]) if r['id']==candidate_id),None)
+    if not row:raise PermissionError('Displayed contract unavailable; refresh INCOME cards')
+    identity=str(kite.profile().get('user_id') or '')
+    if not identity:raise PermissionError('Kite account identity unavailable')
+    broker_identity=hashlib.sha256(identity.encode()).hexdigest()
+    if saved.get('broker_identity')!=broker_identity:raise PermissionError('Broker account changed; reload cards')
+    config,watch,_=repo.settings(profile)
+    master=stock_master(instruments,nse);m=master.get(row['contract'])
+    if not m or m.get('instrument_token')!=row.get('token') or m['name']!=row['symbol']:
+        raise PermissionError('Selected instrument changed or is no longer listed')
+    quotes=kite.quote(['NFO:'+m['tradingsymbol'],'NSE:'+m['name']])
+    r=assess(m,quotes.get('NFO:'+m['tradingsymbol'],{}),quotes.get('NSE:'+m['name'],{}),watch.get(m['name'],{}),{'sector':row.get('sector','UNKNOWN')},now,config,manual_review=True)
+    if not r['eligible']:raise PermissionError('; '.join(r['reasons']))
+    positions=kite.positions()['net'];orders=kite.orders()
+    cash=cash_state(kite.margins(),positions,orders,master,config)
+    if not repo.reconcile_pending(broker_identity,orders,positions):raise PermissionError('Previous submission requires reconciliation')
+    if r['symbol'] in cash['blocked']:raise PermissionError('PE SELL already open or pending for this stock')
+    _,funded=plan([r],cash,config)
+    if not funded:raise PermissionError(r.get('funding_reason','Assignment cash unavailable'))
+    margin=kite.basket_order_margins([dict(exchange='NFO',tradingsymbol=r['contract'],transaction_type='SELL',variety='regular',product='NRML',order_type='LIMIT',quantity=r['lot'],price=float(r['bid']))])
+    required=dec(margin['initial']['total'])
+    if required<0 or cash.get('margin') is None or required>dec(cash['margin']):raise PermissionError('Broker margin unavailable or shortfall')
+    tick=dec(m['tick_size'])
+    if dec(r['bid']) % tick:raise PermissionError('Executable bid is not an exchange tick price')
+    data=dict(saved,cash=cash,funded=funded,broker_identity=broker_identity)
+    snapshot=order_snapshot(data,candidate_id)
+    snapshot['active_sell_summary']='Manual PE SELL review: research signals are advisory. Confirm willingness to own one lot at the strike. Fresh cash, margin and duplicate checks passed.'
+    return snapshot,data

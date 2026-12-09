@@ -33540,6 +33540,14 @@ def income_cash_evaluate(profile,with_ai=False):
                     datetime.now(INDIA_TIME_ZONE),ai)
 
 
+def income_cash_review_selected(profile, candidate_id):
+    from income_cash_service import review_selected
+    client, _ = income_cash_client(profile)
+    return review_selected(client, profile, APP_DB_PATH,
+        cached_kite_instruments(client, 'NFO'), cached_kite_instruments(client, 'NSE'),
+        candidate_id, datetime.now(INDIA_TIME_ZONE))
+
+
 def render_income_panel(state: PageState) -> str:
     if state.active_tab != 'income':
         return '<div id="income-panel" style="display:none"></div>'
@@ -44608,12 +44616,12 @@ def render_page(state: PageState) -> bytes:
       if (incomePeTitle) incomePeTitle.textContent = `${{underlying}} Cash-Secured PE SELL`;
       if (incomePeUnderlying) incomePeUnderlying.value = underlying;
       if (incomePeTargetStrike) incomePeTargetStrike.value = strike;
-      if (incomePeSummary) incomePeSummary.textContent = 'Loading fresh monthly PE contract and premium from Kite...';
+      if (incomePeSummary) incomePeSummary.textContent = 'Loading the selected OTM PE contract and fresh premium from Kite...';
       if (incomePeActiveInfo) {{
         incomePeActiveInfo.textContent = 'Checking active PE/CE SELL positions...';
         incomePeActiveInfo.classList.remove('has-risk');
       }}
-      setQuoteLoading(incomePeModal, incomePeLoading, true, 'Recalculating PE SELL candidate...');
+      setQuoteLoading(incomePeModal, incomePeLoading, true, 'Loading selected PE contract, quote and account checks...');
       try {{
         const response = await fetch(`/income/pe-quote?underlying=${{encodeURIComponent(underlying)}}&strike=${{encodeURIComponent(strike)}}&candidate=${{encodeURIComponent(candidate)}}&kite_profile=${{encodeURIComponent(profile)}}`, {{ cache: 'no-store' }});
         const data = await response.json();
@@ -47304,8 +47312,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 from income_cash_repository import Repository
                 from income_cash_service import order_snapshot
                 profile=selected_kite_profile_name(first(query,'kite_profile'))
-                evaluated=income_cash_evaluate(profile)
-                snapshot=order_snapshot(evaluated,first(query,'candidate'))
+                snapshot,evaluated=income_cash_review_selected(profile,first(query,'candidate'))
                 snapshot['review_id']=Repository(APP_DB_PATH).review(profile,dict(candidate_id=snapshot['candidate_id'],at=datetime.now(INDIA_TIME_ZONE).isoformat(),symbol=snapshot['symbol'],broker_identity=evaluated['broker_identity'],limit_price=snapshot['limit_price']))
                 self.send_json({"ok": True, **snapshot})
             except Exception as exc:
@@ -51419,8 +51426,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 review=repo.claim(profile,first(form,'income_cash_review'))
                 age=(datetime.now(INDIA_TIME_ZONE)-datetime.fromisoformat(review['at'])).total_seconds()
                 if not 10<=age<=120:raise PermissionError('Review expired or countdown incomplete. Open a new review.')
-                evaluated=income_cash_evaluate(profile)
-                snapshot=order_snapshot(evaluated,review['candidate_id'])
+                snapshot,evaluated=income_cash_review_selected(profile,review['candidate_id'])
                 if snapshot['symbol']!=review['symbol'] or evaluated['broker_identity']!=review['broker_identity']:raise PermissionError('Contract or broker account changed; review again')
                 if snapshot['limit_price']<review['limit_price']:raise PermissionError('Executable bid fell below reviewed limit; review fresh terms again')
                 client,saved=income_cash_client(profile)

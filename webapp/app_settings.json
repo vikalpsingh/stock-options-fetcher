@@ -2,14 +2,28 @@
   "TRADE_ENVIRONMENT": "NORMAL",
   "eod_pnl_snapshot_scheduler": {
     "enabled": true,
-    "last_attempt_at": "2026-12-09T17:00:58+05:30",
-    "last_run_at": "09 Dec 2026 17:00:58 IST",
-    "last_success_date": "2026-12-08",
-    "message": "Scheduled EOD P&L snapshot authentication failed: open Kite Setup, confirm the active profile, and regenerate today's access token.",
-    "profile": "Monika",
-    "results": [],
+    "last_attempt_at": "2026-12-09T17:21:10+05:30",
+    "last_run_at": "09 Dec 2026 17:21:10 IST",
+    "last_success_date": "2026-12-09",
+    "message": "NSE market timestamp verified at 17:21:10 IST. Saved 9 P&L row(s) for Shanti; monthly state GREEN; fresh positions allowed.",
+    "profile": "Shanti",
+    "results": [
+      {
+        "account_id": "Shanti",
+        "booked_mtd_pnl": 0.0,
+        "daily_realized_pnl": 0.0,
+        "daily_unrealized_pnl": -48726.25,
+        "fresh_positions_blocked": false,
+        "monthly_loss_limit": 60001.0,
+        "remaining_loss_budget": 60001.0,
+        "risk_mtd_pnl": -48726.25,
+        "risk_state": "GREEN",
+        "saved_rows": 9,
+        "trade_date": "2026-12-09"
+      }
+    ],
     "schedule_time": "16:00",
-    "status": "ERROR"
+    "status": "SAVED"
   },
   "etf_buy_amount": 10000.0,
   "home_tickers": [
@@ -504,7 +518,7 @@
       ]
     },
     "Shanti": {
-      "KITE_ACCESS_TOKEN": "XRWpgXnOLEfL2pAmQDMK1ohcDBbwcVTV",
+      "KITE_ACCESS_TOKEN": "KXaYTfR1W1z9pzowXxOj1gtn7OKjVmND",
       "KITE_API_KEY": "vr6yz47r650vum8p",
       "KITE_API_SECRET": "vgbk58nvcdmtjc68mbrwoebkbldmm4oj",
       "KITE_CONFIRM_LIVE_ORDER": "YES",
@@ -1825,5 +1839,5 @@
   },
   "position_close_sell_markup_percent": 40.0,
   "position_stop_option_sell": true,
-  "selected_kite_profile": "Monika"
+  "selected_kite_profile": "Shanti"
 }

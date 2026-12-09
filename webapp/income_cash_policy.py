@@ -60,14 +60,14 @@ def cash_state(margins,positions,orders,master,config):
     except (KeyError,ValueError,TypeError,ArithmeticError):
         return dict(cash=None,reserve=None,remaining=None,positions=rows,blocked=sorted(blocked),error='Cash/obligation data incomplete; funding UNKNOWN')
 
-def assess(m,q,spot,approval,evidence,now,config):
+def assess(m,q,spot,approval,evidence,now,config,*,manual_review=False):
     """Require dated independently verified facts; no missing-value defaults to pass."""
     reasons=[];r=dict(symbol=m['name'],contract=m['tradingsymbol'],expiry=str(m['expiry'])[:10],lot=m['lot_size'],strike=str(m['strike']),token=m.get('instrument_token'),tick=str(m.get('tick_size')),sector=evidence.get('sector','UNKNOWN'))
     r['id']=hashlib.sha256((r['contract']+'|'+str(r['token'])).encode()).hexdigest()[:24]
     try:
         dte=(date.fromisoformat(r['expiry'])-now.astimezone(IST).date()).days;r['dte']=dte
         if dte<25:reasons.append('Minimum 25 calendar DTE')
-        if not approval.get('approved'):reasons.append('Ownership approval required')
+        if not manual_review and not approval.get('approved'):reasons.append('Ownership approval required')
         if not fresh(q,now) or not fresh(spot,now):reasons.append('Fresh spot and option quotes required')
         bidrow=q.get('depth',{}).get('buy',[]);askrow=q.get('depth',{}).get('sell',[])
         bid=dec(bidrow[0]['price']);ask=dec(askrow[0]['price']);cmp=dec(spot['last_price']);strike=dec(m['strike']);qty=int(m['lot_size'])
@@ -77,27 +77,30 @@ def assess(m,q,spot,approval,evidence,now,config):
         if spread>dec(config['spread_pct']) or int(bidrow[0]['quantity'])<qty:reasons.append('Spread or one-lot bid depth fails')
         if dec(q.get('oi',0))<dec(config['min_oi']) or dec(q.get('volume',0))<dec(config['min_volume']):reasons.append('OI/volume below floor')
         if approval.get('ceiling') and strike>dec(approval['ceiling']):reasons.append('Above approved purchase ceiling')
-        if not evidence.get('source') or not fresh({'timestamp':evidence.get('timestamp')},now):reasons.append('Dated verified analytics unavailable')
-        if evidence.get('contract')!=r['contract']:reasons.append('Analytics contract identity mismatch')
-        if evidence.get('delta') is None or abs(dec(evidence['delta']))>Decimal('.20'):reasons.append('Verified |delta| <=0.20 required')
-        if evidence.get('support') is None or strike>=dec(evidence['support']) or evidence.get('stabilization_confirmed') is not True or evidence.get('breakdown') is not False:reasons.append('Confirmed support/reclaim required; breakdown blocked')
-        for name in ('ownership_quality_verified','valuation_verified','fundamentals_healthy','events_clear','fno_allowed'):
-            if evidence.get(name) is not True:reasons.append(name.replace('_',' '))
-        # Conservative v1 research policy; dated financial observations are separate
-        # from the fresh option/technical snapshot. Lenders never use industrial leverage.
-        try:
-            financial_age=(now.date()-date.fromisoformat(str(evidence['fundamentals_asof'])[:10])).days
-            if not 0<=financial_age<=180:raise ValueError()
-            if dec(evidence['growth_pct'])<=0 or dec(evidence['profit'])<=0:raise ValueError()
-            if evidence.get('financial_type')=='LENDER':
-                if dec(evidence['gnpa_pct'])>3 or dec(evidence['nnpa_pct'])>1 or dec(evidence['capital_adequacy_pct'])<15 or dec(evidence['credit_cost_pct'])>2:raise ValueError()
-            elif evidence.get('financial_type')=='INDUSTRIAL':
-                if dec(evidence['operating_cash_flow'])<=0 or dec(evidence['debt_equity'])>Decimal('1.5'):raise ValueError()
-            else:raise ValueError()
-        except (KeyError,ValueError,TypeError,ArithmeticError):reasons.append('Dated growth/profitability and sector-specific financial health unverified or failed')
-        if not fresh({'timestamp':evidence.get('events_checked_at')},now,86400):reasons.append('Fresh event verification required')
-        if str(evidence.get('events_through',''))<r['expiry']:reasons.append('Event coverage must include holding period')
-        if r['sector']=='UNKNOWN':reasons.append('Verified sector missing')
+        # Explicit INCOME manual card review does not rerun research eligibility.
+        # Cash, contract, liquidity and purchase-ceiling checks above still apply.
+        if not manual_review:
+            if not evidence.get('source') or not fresh({'timestamp':evidence.get('timestamp')},now):reasons.append('Dated verified analytics unavailable')
+            if evidence.get('contract')!=r['contract']:reasons.append('Analytics contract identity mismatch')
+            if evidence.get('delta') is None or abs(dec(evidence['delta']))>Decimal('.20'):reasons.append('Verified |delta| <=0.20 required')
+            if evidence.get('support') is None or strike>=dec(evidence['support']) or evidence.get('stabilization_confirmed') is not True or evidence.get('breakdown') is not False:reasons.append('Confirmed support/reclaim required; breakdown blocked')
+            for name in ('ownership_quality_verified','valuation_verified','fundamentals_healthy','events_clear','fno_allowed'):
+                if evidence.get(name) is not True:reasons.append(name.replace('_',' '))
+            # Conservative v1 research policy; dated financial observations are separate
+            # from the fresh option/technical snapshot. Lenders never use industrial leverage.
+            try:
+                financial_age=(now.date()-date.fromisoformat(str(evidence['fundamentals_asof'])[:10])).days
+                if not 0<=financial_age<=180:raise ValueError()
+                if dec(evidence['growth_pct'])<=0 or dec(evidence['profit'])<=0:raise ValueError()
+                if evidence.get('financial_type')=='LENDER':
+                    if dec(evidence['gnpa_pct'])>3 or dec(evidence['nnpa_pct'])>1 or dec(evidence['capital_adequacy_pct'])<15 or dec(evidence['credit_cost_pct'])>2:raise ValueError()
+                elif evidence.get('financial_type')=='INDUSTRIAL':
+                    if dec(evidence['operating_cash_flow'])<=0 or dec(evidence['debt_equity'])>Decimal('1.5'):raise ValueError()
+                else:raise ValueError()
+            except (KeyError,ValueError,TypeError,ArithmeticError):reasons.append('Dated growth/profitability and sector-specific financial health unverified or failed')
+            if not fresh({'timestamp':evidence.get('events_checked_at')},now,86400):reasons.append('Fresh event verification required')
+            if str(evidence.get('events_through',''))<r['expiry']:reasons.append('Event coverage must include holding period')
+            if r['sector']=='UNKNOWN':reasons.append('Verified sector missing')
         assignment=strike*qty;net=bid*qty-dec(config['charges']);yield_pct=net/assignment*100
         if yield_pct<dec(config['min_yield_pct']):reasons.append('Net bid yield below floor')
         r.update(cmp=str(cmp),bid=str(bid),ask=str(ask),delta=evidence.get('delta'),otm=str(otm),assignment=str(assignment),net=str(net),effective_entry=str(strike-net/qty),yield_pct=str(yield_pct),timestamp=str(q.get('timestamp')),scenario20=str(net-max(Decimal(0),strike-cmp*Decimal('.8'))*qty),scenario35=str(net-max(Decimal(0),strike-cmp*Decimal('.65'))*qty),maximum_loss=str(assignment-net))

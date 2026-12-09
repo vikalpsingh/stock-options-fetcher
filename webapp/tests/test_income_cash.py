@@ -180,10 +180,67 @@ def test_page_load_display_cache_does_not_extend_execution():
     assert not recent_review(None,NOW)
 
 
-def test_research_card_never_exposes_order_button():
+def test_research_card_offers_review_without_granting_execution():
     from income_cash_ui import card
     r=assess_one();r.update(eligible=False,reasons=['Financial evidence missing'])
     html=card(r,[dict(id=r['id'],ownership_case='Watch only',key_risk='unverified',invalidation='breakdown')])
     assert 'RESEARCH · NOT ELIGIBLE' in html
-    assert 'class="income-pe-order-button"' not in html
+    assert 'class="income-pe-order-button"' in html
+    assert 'Research signals are advisory' in html
     assert 'Expected net premium' in html
+
+
+def test_existing_short_pe_card_grey_and_server_blocks_duplicate():
+    from income_cash_ui import render
+    from income_cash_service import order_snapshot
+    r=assess_one();r['fundable']=True
+    data=dict(cash={'blocked':[r['symbol']]},shortlist=[r],funded=[r])
+    html=render('A',['A'],DEFAULTS,{},[],data)
+    assert 'class="income-cash-card income-held"' in html
+    assert 'class="income-pe-order-button"' not in html
+    assert 'PE SELL already open / pending' in html
+    with pytest.raises(PermissionError,match='already exists'):
+        order_snapshot(data,r['id'])
+
+
+def test_manual_selected_contract_without_research_recalculation(tmp_path):
+    from income_cash_service import review_selected
+    import hashlib
+    m,q,spot,_,_=fixture()
+    repo=Repository(tmp_path/'manual.db')
+    row=assess_one();row['eligible']=False
+    repo.snapshot('A',dict(broker_identity=hashlib.sha256(b'ACCOUNT').hexdigest(),research=[row]))
+    class Kite:
+        def profile(self):return {'user_id':'ACCOUNT'}
+        def quote(self,keys):
+            assert keys==['NFO:INFYPUT','NSE:INFY']
+            return {'NFO:INFYPUT':q,'NSE:INFY':spot}
+        def positions(self):return {'net':[]}
+        def orders(self):return []
+        def margins(self):return funds()
+        def basket_order_margins(self,orders):
+            assert len(orders)==1 and orders[0]['tradingsymbol']=='INFYPUT'
+            return {'initial':{'total':10000}}
+    args=(Kite(),'A',tmp_path/'manual.db',[m],[dict(exchange='NSE',instrument_type='EQ',tradingsymbol='INFY')],row['id'],NOW)
+    snap,_=review_selected(*args)
+    assert snap['symbol']=='INFYPUT' and snap['quantity']==100
+    assert 'research signals are advisory' in snap['active_sell_summary']
+    q['timestamp']=NOW-timedelta(seconds=121)
+    with pytest.raises(PermissionError,match='Fresh spot'):review_selected(*args)
+
+
+def test_manual_review_keeps_quote_cash_and_selection_policy():
+    m,q,spot,a,_=fixture()
+    r=assess(m,q,spot,a,{},NOW,DEFAULTS,manual_review=True)
+    assert r['eligible']
+    q['depth']['buy'][0]['quantity']=1
+    assert not assess(m,q,spot,a,{},NOW,DEFAULTS,manual_review=True)['eligible']
+
+
+def test_income_review_routes_do_not_rerun_universe():
+    from pathlib import Path
+    s=Path('app.py').read_text(encoding='utf-8-sig')
+    for start,end in [('if parsed_url.path == "/income/pe-quote":','if parsed_url.path == "/ce-scan/quote":'),('elif request_path == "/income/sell-pe":','elif request_path == "/positions-research/load":')]:
+        block=s[s.index(start):s.index(end,s.index(start))]
+        assert 'income_cash_evaluate(' not in block
+        assert 'income_cash_review_selected(' in block

@@ -46,3 +46,17 @@ Deploy the changed code together using the existing serialized deployment proced
 - Eligible cards are followed by distinctly labelled non-executable research cards when fewer than five are eligible. Research never counts as eligible or exposes an order button. The UI does not force five recommendations from inadequate evidence.
 - Cards highlight expected net premium, gross delivery cash, bid/ask, DTE, OTM, delta, OpenAI explanation and collapsed scenario/evidence details. Screenshot funding shortfall remains visible.
 - Validation: 22 focused INCOME tests passed, including an isolated AST-extracted order adapter with mocked sender, page-cache boundaries, removed controls and blocked research cards. Modified popup JavaScript passed node --check. No live APIs/orders or runtime database changes during tests. Verified fundamentals/event source gaps remain as documented above.
+
+### 2026-12-09 — INCOME card order review
+- Cards with an existing or pending short PE on the underlying are grey, labelled, and cannot open another SELL review (across expiries).
+- Other displayed cards expose the existing simple PE review popup; its existing ten-second countdown and broker adapter are reused.
+- Research cards may request fresh review, but this does not override missing evidence, delivery cash, margin, or execution checks. Such reviews can still fail before countdown; no unconditional order authorization was added.
+- Server order snapshot independently rejects an underlying present in the current blocked-position/order set.
+- Focused validation: tests/test_income_cash.py; no live broker calls or runtime database changes.
+
+### 2026-12-09 — Direct manual card review
+- INCOME quote and submit routes now refresh only the exact displayed candidate through review_selected; no universe evaluation, GPT call or analytics reranking.
+- Explicit manual-review policy: ownership/research evidence gates are advisory for this manual flow, with ownership acceptance text in the existing popup. Automated recommendation eligibility is unchanged.
+- Preserved exact master identity, OTM/DTE, tick, quote freshness/depth/spread/OI/volume, purchase ceiling, yield, assignment cash/concentration, broker margin, duplicate PE/pending-intent guards, account binding, one-use review and ten-second confirmation.
+- Existing SELL LIMIT broker adapter remains unchanged. No live orders or runtime data mutations during checks.
+- Focused tests cover exact one-contract quote request, missing research in manual review, stale/depth rejection and route exclusion of full evaluation.
