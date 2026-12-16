@@ -155,11 +155,57 @@ def execution_guidance(record):
     }.get(state, 'Reconcile execution before continuing.')
 
 
+def hedge_hint(row):
+    missing = number(row.get('unmatched_short_qty'))
+    strike = number(row.get('strike'))
+    kind = row.get('option_type') or row['tradingsymbol'][-2:]
+    if not missing or missing <= 0 or row['quantity'] >= 0:
+        return ''
+    label = 'UNHEDGED SHORT' if missing == abs(row['quantity']) else 'PARTIALLY HEDGED'
+    message = f'{label} · {missing:g} uncovered'
+    if strike and kind in ('PE', 'CE') and row.get('expiry'):
+        target = strike + (-300 if kind == 'PE' else 300)
+        direction = 'below' if kind == 'PE' else 'above'
+        message += (f' · Review BUY {target:,.0f} {kind} × {missing:g} · 300 points {direction} '
+                    f'{strike:,.0f} · {row["expiry"]} · Indicative, verify listing and liquidity.')
+    return '<div style="background:#fff0f0;color:#a31524;padding:8px;border-left:4px solid #be2133;margin:6px 0">'+e(message)+'</div>'
+
+
+def strike_map(positions, spot):
+    spot = number(spot)
+    result = ''
+    for expiry in sorted({str(r.get('expiry') or '') for r in positions}):
+        rows = [r for r in positions if str(r.get('expiry') or '') == expiry and (number(r.get('strike')) or 0)>0]
+        if not rows:
+            continue
+        strikes = [number(r['strike']) for r in rows]
+        low, high = min(strikes), max(strikes)
+        mid = (low+high)/2
+        left, right = (min(low,spot),max(high,spot)) if spot and spot>0 else (low,high)
+        def offset(value):
+            return 50 if right == left else 100*(value-left)/(right-left)
+        result += f'<div data-match-expiry="{e(expiry)}" style="padding:12px;border:1px solid #c9dfe1;border-radius:10px;margin:8px 0"><strong>Strike range · {e(expiry)}</strong> · Midpoint {mid:,.1f}'
+        result += f' · NIFTY {spot:,.2f} ({spot-mid:+,.1f} pts from midpoint)' if spot and spot>0 else ' · Spot unavailable'
+        result += '<div style="margin:18px 8px;height:5px;background:#c8dcdf;position:relative">'
+        for value,color,height in [(mid,'#536478',19)]+([(spot,'#2563eb',29)] if spot and spot>0 else []):
+            result += f'<i style="position:absolute;left:{offset(value):.3f}%;top:50%;transform:translate(-50%,-50%);height:{height}px;border-left:3px solid {color}"></i>'
+        for row,strike in zip(rows,strikes):
+            color = '#bd1d30' if row['unmatched_short_qty'] else '#08786b' if row['quantity']>0 else '#935617'
+            result += f'<span title="{e(row["tradingsymbol"])}" style="position:absolute;left:{offset(strike):.3f}%;top:50%;transform:translate(-50%,-50%);background:{color};width:12px;height:12px;border-radius:50%"></span>'
+        result += '</div><small>Grey │ range midpoint · Blue │ spot · Midpoint is not breakeven</small><div style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0">'
+        for row,strike in zip(rows,strikes):
+            color = '#bd1d30' if row['unmatched_short_qty'] else '#08786b' if row['quantity']>0 else '#935617'
+            result += f'<strong style="color:{color};border:1px solid currentColor;padding:5px;border-radius:6px;font-size:12px">{strike:,.0f} {e(row.get("option_type") or row["tradingsymbol"][-2:])} · {"BUY" if row["quantity"]>0 else "SELL"} {abs(row["quantity"]):g}</strong>'
+        result += '</div>'+''.join(hedge_hint(row) for row in rows)+'</div>'
+    return result
+
+
 def active_positions_section(data):
     """One broker snapshot, one positions table, existing ticket for linked exits."""
     from datetime import date
     from urllib.parse import urlencode
     positions = (data.get('active_positions') or {}).get('positions', [])
+    positions = sorted(positions, key=lambda r: number(r.get('strike')) or float('inf'))
     context = data['context']
     mode = data.get('active_positions_mode', data['selection']['mode'])
     result = '<section id="active-positions"><h2>NIFTY Active Positions &amp; Management</h2>'
@@ -182,8 +228,9 @@ def active_positions_section(data):
     result += '<div class="metrics">'+''.join(f'<div class="metric"><small>{e(k)}</small><strong>{e(v)}</strong></div>' for k,v in metrics)+'</div>'
     from .expiry_positions import filter_controls
     result += filter_controls(positions,data.get("executions",[]),mode)
-    result += '<h3>All positions</h3><div style="overflow-x:auto"><table class="positions-table"><thead><tr>'
-    for label,css in [('Select',''),('Symbol',''),('Side',''),('Qty',''),('Lots','detail'),('Avg / LTP','detail'),('Day %','detail'),('P&L',''),('Expiry / DTE','detail'),('Hedge status',''),('Available qty','detail'),('Action','')]:
+    result += '<h3>All positions</h3>' + strike_map(positions,context.get('spot'))
+    result += '<div style="overflow-x:auto"><table class="positions-table"><thead><tr>'
+    for label,css in [('Select',''),('Symbol',''),('Strike',''),('Side',''),('Qty',''),('Lots','detail'),('Avg / LTP','detail'),('Day %','detail'),('P&L',''),('Expiry / DTE','detail'),('Hedge status',''),('Available qty','detail'),('Action','')]:
         result += f'<th class="{css}">{label}</th>'
     result += '</tr></thead><tbody>'
     dialogs = ''
@@ -199,11 +246,12 @@ def active_positions_section(data):
             dte = 'UNKNOWN'
         status = row['hedge_status']
         tone = 'block' if status in {'UNHEDGED_SHORT','UNKNOWN'} else 'partial' if status in {'PARTIALLY_HEDGED','SUGGESTED_HEDGE_MATCH'} else 'pass'
-        values = [(symbol,''),('BUY' if qty>0 else 'SELL',''),(qty,''),(lots,'detail'),
+        values = [(symbol,''),(row['strike'],''),('BUY' if qty>0 else 'SELL',''),(qty,''),(lots,'detail'),
             (money(number(row.get('average_price')))+' / '+money(number(quote.get('last_price'))),'detail')]
         result += f'<tr data-position-expiry="{e(row.get("expiry",""))}" data-position-pnl="{e(pnl if pnl is not None else "")}" data-position-qty="{e(qty)}" data-position-lots="{e(lots)}"><td><input type="checkbox" class="close-position-choice" value="{e(symbol)}" aria-label="Select {e(symbol)} for close"></td>'+''.join(f'<td class="{css}">{e(value)}</td>' for value,css in values)
         result += f'<td class="detail">{day_change_badge(quote)}</td><td class="{"block" if pnl is not None and pnl<0 else "pass"}">{money(pnl)}</td><td class="detail">{e(row["expiry"])} / {e(dte)}</td><td class="{tone}">{e(status.replace("_"," "))}</td><td class="detail">{e(row["free_long_qty"] if qty>0 else row["unmatched_short_qty"])}</td><td><button type="button" data-open-execution="position-{index}">Manage</button></td></tr>'
         dialogs += f'<article hidden id="execution-position-{index}" data-position-management="true"><h3>{e(symbol)}</h3><p>{"BUY" if qty>0 else "SELL"} · Qty {e(qty)} · Average {money(number(row.get("average_price")))} · P&amp;L {money(pnl)} · Strike {e(row["strike"])} · Expiry {e(row["expiry"])} · DTE {e(dte)}</p>{contract_quote(quote)}<p>{e(status)} · Confirmed protection {e(row["confirmed_hedge_qty"])} · Suggested protection {e(row["suggested_hedge_qty"])} · Unmatched short {e(row["unmatched_short_qty"])} · Free long {e(row["free_long_qty"])}</p>'
+        dialogs += hedge_hint(row)
         if row['suggested_matches']:
             dialogs += '<p class="partial">Suggested Hedge Match — ownership confirmation is required. These quantities are reserved and cannot support an additional SELL.</p>'
         if qty>0 and not row['free_long_qty']:
@@ -211,7 +259,6 @@ def active_positions_section(data):
         if qty<0:
             avg = number(row.get('average_price'))
             dialogs += '<p>20% short-premium capture target: '+money(avg*.8 if avg is not None else None)+'. Existing close orders must be reconciled before submitting.</p>'
-            dialogs += '<p>Suggested repair quantity: '+e(row['unmatched_short_qty'])+' at the same expiry, default 300-point protective width. Suggested matches require confirmation first.</p>'
         from .analytics import position_close_preview
         close = position_close_preview(row, quote, context.get('broker_orders',context.get('orders')) or [], context['now'])
         dialogs += '<h4>Close preview — estimate only</h4><p>'+e(close['side'] or 'UNKNOWN')+' close · Qty '+e(close['quantity'])+' · Executable reference '+money(close['price'])+'</p>'

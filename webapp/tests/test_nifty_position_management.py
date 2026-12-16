@@ -131,3 +131,18 @@ def test_page_prioritizes_positions_and_collapses_secondary_sections(market,tmp_
     layout=Layout();layout.feed(html)
     assert layout.depth==0 and len(layout.sections)>=5
     assert all('open' not in attrs for attrs in layout.sections)
+
+
+def test_strike_range_and_uncovered_hedge_direction():
+    from nifty_options_engine.ui import active_positions_section
+    rows = [dict(positions()[2], strike=26700, quantity=-130),
+            dict(positions()[0], strike=24700)]
+    data=dict(active_positions=reconcile_nifty_hedge_allocations(rows,[]),
+        context={'quotes':{},'now':datetime.now(timezone.utc),'spot':25650},selection={'mode':'LIVE'},
+        risk={'current_defined_max_loss':None},config={'max_total_nifty_defined_loss_inr':60000},executions=[])
+    html=active_positions_section(data)
+    assert 'Midpoint 25,700.0' in html and '-50.0 pts' in html
+    assert html.count('BUY 24,400 PE')==2 and html.count('BUY 27,000 CE')==2
+    table=html.split('<tbody>')[1].split('</tbody>')[0]
+    assert table.index('NIFTY_SHORT') < table.index('NIFTY_CALL')
+    assert '195 uncovered' in html and '130 uncovered' in html
