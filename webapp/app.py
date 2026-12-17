@@ -6115,9 +6115,9 @@ def build_nifty_screen_decision_audit(snapshot: dict[str, Any]) -> dict[str, Any
     }
 
 
-def nifty_income_snapshot(force: bool = False) -> dict[str, Any]:
+def nifty_income_snapshot(force: bool = False, *, bound_kite=None) -> dict[str, Any]:
     cache_key = "nifty-income:snapshot"
-    if not force:
+    if bound_kite is None and not force:
         cached = APP_CACHE.get(cache_key)
         if cached and time.time() - cached[0] < 120:
             return copy.deepcopy(cached[1])
@@ -6150,7 +6150,7 @@ def nifty_income_snapshot(force: bool = False) -> dict[str, Any]:
         "warnings": [],
     }
     try:
-        kite = kite_orders.kite_client() if kite_orders else None
+        kite = bound_kite if bound_kite is not None else (kite_orders.kite_client() if kite_orders else None)
         if kite is None:
             raise RuntimeError(f"Could not import kite_place_order.py: {IMPORT_ERROR}")
         positions = enrich_nifty_positions_with_margin(kite, nifty_option_positions(kite))
@@ -6829,7 +6829,8 @@ def nifty_income_snapshot(force: bool = False) -> dict[str, Any]:
     except Exception as exc:
         result["error"] = friendly_external_error(exc, "NIFTY income snapshot")
         result["nifty_screen_decision_audit"] = build_nifty_screen_decision_audit(result)
-    APP_CACHE[cache_key] = (time.time(), copy.deepcopy(result))
+    if bound_kite is None:
+        APP_CACHE[cache_key] = (time.time(), copy.deepcopy(result))
     return result
 
 
@@ -51610,10 +51611,20 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 testing = test_environment_active(
                     load_app_settings().get("TRADE_ENVIRONMENT", os.getenv("TRADE_ENVIRONMENT", "NORMAL")),
                     self.headers.get("Host", ""), self.client_address[0])
-                return load_market_context(kite_factory(),account,APP_DB_PATH,selection,config,
+                gate = None
+                if selection.get("mode") == "LIVE":
+                    from nifty_options_engine.service import live_snapshot_gate
+                    pe, ce = selection.get("include_pe"), selection.get("include_ce")
+                    gate = live_snapshot_gate(nifty_income_snapshot(force=True, bound_kite=kite_factory()),
+                        lots=int(selection["lots"]), maximum_lots=config["maximum_lots_per_new_trade"],
+                        strategy_type="IRON_CONDOR" if pe and ce else "BULL_PUT_SPREAD" if pe else "BEAR_CALL_SPREAD")
+                context = load_market_context(kite_factory(),account,APP_DB_PATH,selection,config,
                     datetime.now(INDIA_TIME_ZONE),master,
                     live_ack_enabled=not testing and profile.get("KITE_CONFIRM_LIVE_ORDER") == "YES",
-                    cache=cached_value)
+                    cache=cached_value, quote_clock=lambda: datetime.now(INDIA_TIME_ZONE))
+                if gate is not None:
+                    context["live_risk_gate"] = gate
+                return context
             result = dispatch(Repository(APP_DB_PATH),account,path.rsplit("/",1)[-1],body,
                 now,kite_factory,lambda:cached_kite_instruments(kite_factory(),"NFO"),context_loader,config)
             self.send_json(result)

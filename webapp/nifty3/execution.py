@@ -85,7 +85,7 @@ def status(record):
     phase='COMPLETE' if complete else 'REVIEW_REQUIRED' if blocked else 'SELL_EXECUTION' if hedged else 'BUY_HEDGES'
     instruction={'COMPLETE':'All basket legs have confirmed fills.',
         'REVIEW_REQUIRED':'Execution needs review. No automatic retry; retain filled hedges.',
-        'SELL_EXECUTION':'Both hedges filled. Revalidate before submitting unsent SELL legs.',
+        'SELL_EXECUTION':'All selected hedges filled. Revalidate before submitting unsent SELL legs.',
         'BUY_HEDGES':'Waiting for every BUY hedge to fill. SELL legs remain withheld.'}[phase]
     return dict(execution_id=record['id'],state=record['state'],all_filled=complete,
         phase=phase,progress_message=instruction,hedges_filled=hedged,

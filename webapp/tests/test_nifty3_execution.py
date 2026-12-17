@@ -137,3 +137,37 @@ def test_real_kite_adapter_buy_fill_sell_sequence(tmp_path,market,monkeypatch):
     assert status(result)['all_filled']
     advance(restarted,'A',eid,kite,validate,now)
     assert len(broker.orders)==4
+
+
+@pytest.mark.parametrize("kind", ["PE", "CE"])
+def test_directional_pair_only(tmp_path,market,kind):
+    from nifty3.direction import suggestion
+    from nifty3.domain import generate
+    from test_nifty3 import NOW, EXPIRY, master
+    dtv=dict(calculated_at=NOW.isoformat(),market_regime="TREND",
+             pe_status="ALLOW" if kind=="PE" else "BLOCK",
+             ce_status="ALLOW" if kind=="CE" else "BLOCK")
+    strategy=suggestion(dtv,dict(new_entries_allowed=True),NOW)["strategy"]
+    basket=generate(dict(strategy=strategy,expiry=EXPIRY),master(),26000,NOW)
+    assert [l["option_type"] for l in basket["legs"]]==[kind,kind]
+    assert [l["side"] for l in basket["legs"]]==["BUY","SELL"]
+    repo,original,broker,now=setup(tmp_path,market)
+    ticket=deepcopy(original["preview"])
+    for name in ("legs","order_payloads"):
+        ticket[name]=[l for l in ticket[name] if l["tradingsymbol"].endswith(kind)]
+    ticket["strategy_type"]=strategy
+    ticket["selection"].update(include_pe=kind=="PE",include_ce=kind=="CE")
+    row=repo.create_basket_review("A",ticket,"LIVE")
+    row["origin"]="NIFTY3"
+    repo.save(row)
+    def step():
+        advance(repo,"A",row["id"],broker,lambda *args:None,now,confirmed=True)
+    step()
+    assert [o["transaction_type"] for o in broker.orders]==["BUY"]
+    broker.fill("1",65)
+    step()
+    assert len(broker.orders)==1
+    broker.fill("1")
+    step()
+    assert [o["transaction_type"] for o in broker.orders]==["BUY","SELL"]
+    assert all(o["tradingsymbol"].endswith(kind) for o in broker.orders)

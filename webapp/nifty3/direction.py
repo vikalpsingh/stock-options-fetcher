@@ -12,6 +12,10 @@ def suggestion(dtv, session, now):
         from nifty_options_engine.directional_trend import timestamp
         stamp = timestamp(dtv['calculated_at'])
         fresh = timedelta(0) <= to_ist(now)-stamp <= timedelta(minutes=5)
+        if dtv.get('valid_until'):
+            fresh = fresh and to_ist(now) <= timestamp(dtv['valid_until'])
+        if dtv.get('freshness'):
+            fresh = fresh and dtv['freshness'].get('status') == 'FRESH'
     except (KeyError, ValueError, TypeError):
         fresh = False
     if not fresh or not session.get('new_entries_allowed') or result['regime'] in {'UNKNOWN', 'DISABLED'}:

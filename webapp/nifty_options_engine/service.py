@@ -12,7 +12,7 @@ from trade_protected_execution import ProtectedExecutionRepository, basket_remai
 
 @tracked("nifty_options_engine.service:load_market_context", boundary="load_market_context")
 def load_market_context(kite, account, db_path, selection, config, now, instruments,
-                        live_ack_enabled=False, cache=None, mmi=None):
+                        live_ack_enabled=False, cache=None, mmi=None, quote_clock=None):
     """Read broker data using the existing session; never submits orders."""
     from collections import defaultdict
     from datetime import datetime
@@ -68,6 +68,18 @@ def load_market_context(kite, account, db_path, selection, config, now, instrume
     quotes = kite.quote(keys)
     spot_quote = quotes.get("NSE:NIFTY 50") or {}
     from .market_session import get_nse_market_session
+    if quote_clock is not None:
+        # NIFTY 3 only. Compare broker timestamps to receipt, not request start.
+        from app_time import is_quote_fresh
+        now = quote_clock()
+        selected = ['NSE:NIFTY 50'] + ['NFO:'+selection[k] for k in
+            ('short_pe','hedge_pe','short_ce','hedge_ce') if selection.get(k)]
+        if get_nse_market_session(now).get('regular_session_open') and any(
+                not is_quote_fresh(quotes.get(key) or {},15,now) for key in selected):
+            latest = kite.quote(selected)
+            now = quote_clock()
+            quotes.update({key: latest.get(key) or {} for key in selected})
+            spot_quote = quotes['NSE:NIFTY 50']
     market_session = get_nse_market_session(now)
     market_open = market_session['regular_session_open']
     # Reuse the existing monthly ledger and its actual-position P&L snapshot.
@@ -111,6 +123,10 @@ def load_market_context(kite, account, db_path, selection, config, now, instrume
             context['margin'] = max(amounts) if all(value is not None and value > 0 for value in amounts) else None
         except Exception:
             context['margin'] = None
+    if quote_clock is not None:
+        context['now'] = quote_clock()
+        context['market_session'] = get_nse_market_session(context['now'])
+        context['market_open'] = context['market_session']['regular_session_open']
     return context
 
 

@@ -3,7 +3,7 @@ from html import escape
 import json
 
 
-def filter_controls(positions,executions=(),mode='LIVE'):
+def filter_controls(positions,executions=(),mode='LIVE',*,overview=''):
     from trade_protected_execution import basket_remaining
     groups=[]
     for r in executions:
@@ -29,15 +29,33 @@ def filter_controls(positions,executions=(),mode='LIVE'):
         '@media(max-width:600px){#active-positions .expiry-picker{flex-basis:100%}#active-positions .expiry-metrics{grid-template-columns:repeat(2,minmax(100px,1fr))}#active-positions .expiry-metric strong{font-size:18px}}'
         '</style><div class="expiry-overview"><label class="expiry-picker" for="position-expiry">Position expiry<select id="position-expiry">'+options+'</select></label><div id="expiry-position-summary" class="expiry-metrics" role="status" aria-live="polite" aria-atomic="true"></div></div>'
         '<small>Filtered P&amp;L is broker position P&amp;L before closing costs. Expiry POP and maximum loss: UNKNOWN. Risk metrics above remain account-wide.</small>'
-        '<div id="expiry-close-groups" data-groups="'+escape(json.dumps(groups),quote=True)+'" class="actions">'
+        +overview+'<div id="expiry-close-groups" data-groups="'+escape(json.dumps(groups),quote=True)+'" class="actions">'
         '<button type="button" id="select-expiry-all">Select all visible</button><button type="button" id="select-expiry-pe">Select PE pair</button><button type="button" id="select-expiry-ce">Select CE pair</button><button type="button" id="review-selected-close">Close positions</button><button type="button" id="resume-selected-close" hidden>Resume close status</button></div><p id="selected-close-note" role="status"></p>'
         '<dialog id="selected-close-dialog" style="width:min(760px,94vw);max-height:85vh;overflow:auto;border:1px solid #aacdcb;border-radius:12px;padding:20px"><h3>Review selected position closure</h3><p>Manage risk deliberately. Closing can realise a loss. Buy back shorts and verify fills before selling protective hedges. Prices may change; displayed P&amp;L is not guaranteed.</p><div style="overflow-x:auto"><table><thead><tr><th>Contract</th><th>Close action</th><th>Quantity</th><th>CMP</th><th>Est. P&amp;L</th><th>Order status</th></tr></thead><tbody id="selected-close-legs"></tbody></table></div><p id="selected-close-pnl"></p><small>CMP-based LIMIT orders may remain unfilled. Combined P&amp;L is estimated before costs, not booked profit. Recheck permits up to 1% adverse movement; larger changes require review.</small><label><input type="checkbox" id="manual-close-ack">I manually verify these LIVE quantities, including excess longs, and authorize short-first closure of all selected legs.</label><p id="selected-close-status" role="status"></p><pre id="selected-close-response" style="white-space:pre-wrap;max-height:160px;overflow:auto"></pre><button type="button" id="cancel-selected-close">Cancel</button> <button type="button" id="refresh-selected-close">Refresh quotes</button> <button type="button" id="submit-selected-close" disabled>Submit close orders</button></dialog>')
 
 
 def filter_script():
     return '''<script>(()=>{const root=document.getElementById('active-positions'),get=id=>root.querySelector('#'+id),select=get('position-expiry');
+const table=root.querySelector('.positions-table');
+if(table) for(const row of table.tBodies[0].rows) for(const cell of row.cells)
+    cell.dataset.label=table.tHead.rows[0].cells[cell.cellIndex].textContent;
+const refresh=document.getElementById('nifty-market-refresh'),key='nifty2.positions.refresh';
+refresh?.addEventListener('submit',event=>{
+    const button=get('refresh-positions');
+    try{sessionStorage.setItem(key,JSON.stringify({expiry:select.value,focus:event.submitter===button}));}catch{}
+    if(button){button.disabled=true;button.textContent='Refreshing positions…';}
+});
+try{
+    const saved=JSON.parse(sessionStorage.getItem(key));
+    sessionStorage.removeItem(key);
+    if(saved){
+        if([...select.options].some(o=>o.value===saved.expiry))select.value=saved.expiry;
+        else get('selected-close-note').textContent='Selected expiry no longer available. Showing all expiries.';
+        if(saved.focus)requestAnimationFrame(()=>root.scrollIntoView());
+    }
+}catch{}
 const choices=()=>[...root.querySelectorAll('.close-position-choice')];
-function update(){let count=0,total=0,known=true,longs=0,shorts=0;for(const row of root.querySelectorAll('[data-position-expiry]')){row.hidden=!!select.value&&row.dataset.positionExpiry!==select.value;if(row.hidden)continue;count++;const p=row.dataset.positionPnl;if(p===''||!Number.isFinite(Number(p)))known=false;else total+=Number(p);const q=Number(row.dataset.positionQty);if(q>0)longs+=q;else shorts-=q;}for(const r of root.querySelectorAll('[data-match-expiry]'))r.hidden=!!select.value&&r.dataset.matchExpiry!==select.value;const summary=get('expiry-position-summary');summary.replaceChildren();const fmt=n=>n.toLocaleString('en-IN',{maximumFractionDigits:2});for(const [label,value,tone] of [['Open positions',fmt(count),''],['BUY quantity',fmt(longs),''],['SELL quantity',fmt(shorts),''],['Filtered P&L',known?(total>0?'+':total<0?'−':'')+'₹'+fmt(Math.abs(total)):'UNKNOWN',known&&total>0?'profit':known&&total<0?'loss':'']]){const card=document.createElement('div');card.className='expiry-metric '+tone;const caption=document.createElement('span'),number=document.createElement('strong');caption.textContent=label;number.textContent=value;card.append(caption,number);summary.append(card);}summary.setAttribute('aria-label',(select.value||'All expiries')+' position summary');}
+function update(){let count=0,total=0,known=true,longs=0,shorts=0;for(const row of root.querySelectorAll('[data-position-expiry]')){row.hidden=!!select.value&&row.dataset.positionExpiry!==select.value;if(row.hidden)continue;count++;const p=row.dataset.positionPnl;if(p===''||!Number.isFinite(Number(p)))known=false;else total+=Number(p);const q=Number(row.dataset.positionQty);if(q>0)longs+=q;else shorts-=q;}for(const r of root.querySelectorAll('[data-match-expiry]'))r.hidden=!!select.value&&r.dataset.matchExpiry!==select.value;const summary=get('expiry-position-summary');summary.replaceChildren();const fmt=n=>n.toLocaleString('en-IN',{maximumFractionDigits:2});for(const [label,value,tone] of [['Open positions',fmt(count),''],['BUY quantity',fmt(longs),''],['SELL quantity',fmt(shorts),''],['Total P&L · '+(select.value||'All expiries'),known?(total>0?'+':total<0?'−':'')+'₹'+fmt(Math.abs(total)):'UNKNOWN',known&&total>0?'profit':known&&total<0?'loss':'']]){const card=document.createElement('div');card.className='expiry-metric '+tone;const caption=document.createElement('span'),number=document.createElement('strong');caption.textContent=label;number.textContent=value;card.append(caption,number);summary.append(card);}summary.setAttribute('aria-label',(select.value||'All expiries')+' position summary');}
 select.onchange=()=>{choices().forEach(c=>c.checked=false);update();};
 for(const [id,kind] of [['select-expiry-all',''],['select-expiry-pe','PE'],['select-expiry-ce','CE']])get(id).onclick=()=>{choices().forEach(c=>c.checked=!c.closest('tr').hidden&&(!kind||c.value.endsWith(kind)));get('selected-close-note').textContent='Selected '+choices().filter(c=>c.checked).length+' contracts.';};
 const dialog=get('selected-close-dialog'),submit=get('submit-selected-close'),status=get('selected-close-status'),ack=get('manual-close-ack');let timer=null,poll=null,review=null,busy=false,seconds=10,version=0;

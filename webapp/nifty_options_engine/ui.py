@@ -50,7 +50,7 @@ def get_day_change_color(change_pct):
             return '#' + ''.join(f'{channel:02X}' for channel in channels)
 
 
-def day_change_badge(quote):
+def day_change_badge(quote, *, compact=False):
     last = number(quote.get('last_price'))
     close = number((quote.get('ohlc') or {}).get('close'))
     change = last-close if last is not None and close is not None and close > 0 else None
@@ -61,7 +61,7 @@ def day_change_badge(quote):
     luminance = sum(x*w for x,w in zip(linear, (.2126,.7152,.0722)))
     foreground = '#000000' if luminance > .179 else '#FFFFFF'
     text = 'N/A' if pct is None else f'{change:+.2f} ({pct:+.2f}%)'
-    return f'<span class="day-change" style="background:{color};color:{foreground};padding:3px 7px;border-radius:4px">Today {e(text)}</span>'
+    return f'<span class="day-change" style="background:{color};color:{foreground};padding:3px 7px;border-radius:4px">{"" if compact else "Today "}{e(text)}</span>'
 
 
 def contract_border_class(action, quote):
@@ -180,19 +180,44 @@ def strike_map(positions, spot):
             continue
         strikes = [number(r['strike']) for r in rows]
         low, high = min(strikes), max(strikes)
-        mid = (low+high)/2
+        groups = {}
+        for row, strike in zip(rows, strikes):
+            groups.setdefault(strike, []).append(row)
+        weights = {k: sum(abs(r['quantity']) for r in group) for k, group in groups.items()}
+        peak = max(weights.values()) or 1
+        total_qty = sum(weights.values())
+        if not total_qty:
+            continue
+        mid = sum(k*q for k,q in weights.items()) / total_qty
         left, right = (min(low,spot),max(high,spot)) if spot and spot>0 else (low,high)
         def offset(value):
             return 50 if right == left else 100*(value-left)/(right-left)
-        result += f'<div data-match-expiry="{e(expiry)}" style="padding:12px;border:1px solid #c9dfe1;border-radius:10px;margin:8px 0"><strong>Strike range · {e(expiry)}</strong> · Midpoint {mid:,.1f}'
-        result += f' · NIFTY {spot:,.2f} ({spot-mid:+,.1f} pts from midpoint)' if spot and spot>0 else ' · Spot unavailable'
-        result += '<div style="margin:18px 8px;height:5px;background:#c8dcdf;position:relative">'
-        for value,color,height in [(mid,'#536478',19)]+([(spot,'#2563eb',29)] if spot and spot>0 else []):
-            result += f'<i style="position:absolute;left:{offset(value):.3f}%;top:50%;transform:translate(-50%,-50%);height:{height}px;border-left:3px solid {color}"></i>'
-        for row,strike in zip(rows,strikes):
-            color = '#bd1d30' if row['unmatched_short_qty'] else '#08786b' if row['quantity']>0 else '#935617'
-            result += f'<span title="{e(row["tradingsymbol"])}" style="position:absolute;left:{offset(strike):.3f}%;top:50%;transform:translate(-50%,-50%);background:{color};width:12px;height:12px;border-radius:50%"></span>'
-        result += '</div><small>Grey │ range midpoint · Blue │ spot · Midpoint is not breakeven</small><div style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0">'
+        result += f'<div data-match-expiry="{e(expiry)}" style="padding:12px;border:1px solid #c9dfe1;border-radius:10px;margin:8px 0"><strong>Strike range · {e(expiry)}</strong> · Weighted midpoint {mid:,.2f}'
+        result += f' · NIFTY CMP {spot:,.2f} ({spot-mid:+,.1f} pts from weighted midpoint)' if spot and spot>0 else ' · Spot unavailable'
+        points = sorted(groups)
+        # Alternate labels and preserve strike spacing even on narrow screens.
+        gap = min((b-a for a,b in zip(points,points[1:])), default=1)
+        width = max(1, int(34*(right-left)/gap)) if len(points)>1 else 1
+        result += f'<div style="overflow-x:auto"><div style="padding:78px 34px;min-width:{max(width,180)}px;box-sizing:content-box"><div style="height:5px;background:#c8dcdf;position:relative">'
+        markers = [(mid, 'Weighted', '#475569', 'top')]
+        if spot and spot > 0:
+            markers.append((spot, 'NIFTY CMP', '#1d4ed8', 'bottom'))
+        for value, label, color, edge in markers:
+            x = offset(value)
+            result += (f'<span style="position:absolute;left:{x:.4f}%;{edge}:50%;height:49px;border-left:2px dashed {color}"></span>'
+                       f'<strong style="position:absolute;left:{x:.4f}%;{edge}:51px;transform:translateX(-{x:.4f}%);background:{color};color:white;padding:4px 8px;border-radius:5px;white-space:nowrap;font:600 12px/16px sans-serif">{label} {value:,.2f}</strong>')
+        for index, strike in enumerate(points):
+            group = groups[strike]
+            color = '#bd1d30' if any(r['unmatched_short_qty'] for r in group) else (
+                '#08786b' if all(r['quantity']>0 for r in group) else
+                '#935617' if all(r['quantity']<0 for r in group) else '#645599')
+            # Area represents absolute quantity. Opposite legs never cancel visually.
+            size = 26*(weights[strike]/peak)**0.5
+            title = ' · '.join(f"{r['tradingsymbol']} qty {r['quantity']:+g}" for r in group)
+            label_y = -29 if index%2==0 else 29
+            result += (f'<span title="{e(title)}" style="position:absolute;left:{offset(strike):.3f}%;top:50%;transform:translate(-50%,-50%);background:{color};width:{size:.2f}px;height:{size:.2f}px;border-radius:50%">'
+                       f'<b style="position:absolute;left:50%;top:50%;transform:translate(-50%,{label_y-8}px);color:{color};background:white;font:700 12px/16px sans-serif;white-space:nowrap">{strike:,.0f}</b></span>')
+        result += '</div></div></div><small>Dot area and weighted midpoint use absolute BUY and SELL quantities for this expiry. The midpoint is not breakeven.</small><div style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0">'
         for row,strike in zip(rows,strikes):
             color = '#bd1d30' if row['unmatched_short_qty'] else '#08786b' if row['quantity']>0 else '#935617'
             result += f'<strong style="color:{color};border:1px solid currentColor;padding:5px;border-radius:6px;font-size:12px">{strike:,.0f} {e(row.get("option_type") or row["tradingsymbol"][-2:])} · {"BUY" if row["quantity"]>0 else "SELL"} {abs(row["quantity"]):g}</strong>'
@@ -209,6 +234,10 @@ def active_positions_section(data):
     context = data['context']
     mode = data.get('active_positions_mode', data['selection']['mode'])
     result = '<section id="active-positions"><h2>NIFTY Active Positions &amp; Management</h2>'
+    result += '<button type="submit" form="nifty-market-refresh" id="refresh-positions">Refresh positions &amp; P&amp;L</button>'
+    def whole(value):
+        n = number(value)
+        return f'{n:.0f}' if n is not None else 'UNKNOWN'
     result += '<p>'+e(mode)+' positions · Suggested matches reserve quantity but need confirmed ownership before new short exposure.</p>'
     if context.get('positions_refreshed_at'):
         from app_time import to_ist
@@ -227,10 +256,10 @@ def active_positions_section(data):
         ('Next expiry',expiries[0] if expiries else 'None')]
     result += '<div class="metrics">'+''.join(f'<div class="metric"><small>{e(k)}</small><strong>{e(v)}</strong></div>' for k,v in metrics)+'</div>'
     from .expiry_positions import filter_controls
-    result += filter_controls(positions,data.get("executions",[]),mode)
-    result += '<h3>All positions</h3>' + strike_map(positions,context.get('spot'))
+    overview = '<h3>All positions</h3>' + strike_map(positions,context.get('spot'))
+    result += filter_controls(positions,data.get("executions",[]),mode,overview=overview)
     result += '<div style="overflow-x:auto"><table class="positions-table"><thead><tr>'
-    for label,css in [('Select',''),('Symbol',''),('Strike',''),('Side',''),('Qty',''),('Lots','detail'),('Avg / LTP','detail'),('Day %','detail'),('P&L',''),('Expiry / DTE','detail'),('Hedge status',''),('Available qty','detail'),('Action','')]:
+    for label,css in [('Select',''),('Symbol',''),('Strike',''),('Side',''),('Qty',''),('Lots','detail'),('Avg','detail'),('LTP','detail'),('Day %','detail'),('P&L',''),('Expiry','detail'),('DTE','detail'),('Hedge status',''),('Available qty','detail'),('Action','')]:
         result += f'<th class="{css}">{label}</th>'
     result += '</tr></thead><tbody>'
     dialogs = ''
@@ -246,10 +275,10 @@ def active_positions_section(data):
             dte = 'UNKNOWN'
         status = row['hedge_status']
         tone = 'block' if status in {'UNHEDGED_SHORT','UNKNOWN'} else 'partial' if status in {'PARTIALLY_HEDGED','SUGGESTED_HEDGE_MATCH'} else 'pass'
-        values = [(symbol,''),(row['strike'],''),('BUY' if qty>0 else 'SELL',''),(qty,''),(lots,'detail'),
-            (money(number(row.get('average_price')))+' / '+money(number(quote.get('last_price'))),'detail')]
+        values = [(symbol,''),(whole(row['strike']),''),('BUY' if qty>0 else 'SELL',''),(whole(qty),''),(whole(lots),'detail'),
+            (money(number(row.get('average_price'))),'detail'),(money(number(quote.get('last_price'))),'detail')]
         result += f'<tr data-position-expiry="{e(row.get("expiry",""))}" data-position-pnl="{e(pnl if pnl is not None else "")}" data-position-qty="{e(qty)}" data-position-lots="{e(lots)}"><td><input type="checkbox" class="close-position-choice" value="{e(symbol)}" aria-label="Select {e(symbol)} for close"></td>'+''.join(f'<td class="{css}">{e(value)}</td>' for value,css in values)
-        result += f'<td class="detail">{day_change_badge(quote)}</td><td class="{"block" if pnl is not None and pnl<0 else "pass"}">{money(pnl)}</td><td class="detail">{e(row["expiry"])} / {e(dte)}</td><td class="{tone}">{e(status.replace("_"," "))}</td><td class="detail">{e(row["free_long_qty"] if qty>0 else row["unmatched_short_qty"])}</td><td><button type="button" data-open-execution="position-{index}">Manage</button></td></tr>'
+        result += f'<td class="detail">{day_change_badge(quote, compact=True)}</td><td class="{"block" if pnl is not None and pnl<0 else "pass"}">{money(pnl)}</td><td class="detail">{e(row["expiry"])}</td><td class="detail">{e(dte)}</td><td class="{tone}">{e(status.replace("_"," "))}</td><td class="detail">{whole(row["free_long_qty"] if qty>0 else row["unmatched_short_qty"])}</td><td><button type="button" data-open-execution="position-{index}">Manage</button></td></tr>'
         dialogs += f'<article hidden id="execution-position-{index}" data-position-management="true"><h3>{e(symbol)}</h3><p>{"BUY" if qty>0 else "SELL"} · Qty {e(qty)} · Average {money(number(row.get("average_price")))} · P&amp;L {money(pnl)} · Strike {e(row["strike"])} · Expiry {e(row["expiry"])} · DTE {e(dte)}</p>{contract_quote(quote)}<p>{e(status)} · Confirmed protection {e(row["confirmed_hedge_qty"])} · Suggested protection {e(row["suggested_hedge_qty"])} · Unmatched short {e(row["unmatched_short_qty"])} · Free long {e(row["free_long_qty"])}</p>'
         dialogs += hedge_hint(row)
         if row['suggested_matches']:
@@ -588,7 +617,21 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
 
 .spread-row{display:grid;grid-template-columns:1fr 1fr;gap:18px;border:1px solid #d7e1eb;border-radius:8px;padding:16px;margin:14px 0}.spread-row h4{grid-column:1/-1;margin:0}.contract-quote{display:flex;flex-wrap:wrap;gap:8px 16px;margin-top:10px}.contract-quote small{width:100%}@media(max-width:650px){.spread-row{grid-template-columns:1fr}}dialog{width:min(1100px,92vw);max-height:88vh;overflow:auto;border:1px solid #afbfce;border-radius:12px;padding:24px}dialog::backdrop{background:#102439aa}dialog header{display:flex;align-items:center;justify-content:space-between;gap:20px}body{margin:0;background:#f3f6fa;color:#15283d;font:15px system-ui,sans-serif}main{max-width:1440px;margin:auto;padding:24px}nav{display:flex;gap:20px;padding:16px 24px;background:#142b43}nav a{color:white;text-decoration:none}nav .active{border-bottom:3px solid #57d5bd}h1{margin-bottom:8px}h2{font-size:21px}section{background:white;border:1px solid #d7e1eb;border-radius:12px;padding:22px;margin:20px 0}.metrics,.fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(185px,1fr));gap:14px}.metric{background:#f3f7fb;padding:14px;border-radius:8px}.metric small{display:block;color:#52677b}.metric strong{display:block;font-size:22px;margin-top:8px}label{display:block;font-weight:600}input,select,button{box-sizing:border-box;padding:10px;border:1px solid #afbfce;border-radius:6px;font:inherit}label select,label input{display:block;width:100%;margin-top:6px}button{background:#163e63;color:white;cursor:pointer}button:disabled{opacity:.5;cursor:wait}.actions{display:flex;gap:12px;flex-wrap:wrap;margin:16px 0}.ack input{display:inline;width:auto}table{width:100%;border-collapse:collapse;font-size:14px}th,td{text-align:left;padding:12px;border-bottom:1px solid #dce4ec}article{border:1px solid #cddae5;border-radius:8px;padding:16px;margin:16px 0;overflow:auto}.block,.error{color:#9b2431}.error{padding:16px;background:#fff0f0}.pass{color:#216148}.checks{padding-left:20px;line-height:1.8}p{line-height:1.6;color:#53677b}@media(max-width:650px){main{padding:10px}section{padding:14px}table{min-width:600px}section{overflow:auto}}
 #order-ticket{width:min(810px,94vw);padding:24px 14px 0;border:0;border-radius:14px}#order-ticket header{justify-content:center;position:relative}#ticket-title{font-size:28px;margin:8px 0 24px}#close-ticket{position:absolute;right:0;top:0;background:transparent;color:#405166;border:0}#order-ticket article{border:0;padding:0;margin:0;overflow:visible}#order-ticket article>h3,#order-ticket article>h3+p{font-size:12px;color:#60718b}.ticket-mindset{background:#eff6ff;border:1px solid #8db8ff;border-radius:10px;padding:14px 18px;color:#244493;text-align:center;font-weight:750}.ticket-intro{text-align:center;font-size:14px}.risk-heading{text-align:center;font-size:15px;color:#008679}.risk-grid{display:grid;grid-template-columns:repeat(4,1fr);gap:9px}.risk-cell{border:1px solid #b1e5e8;background:#f7fafb;border-radius:10px;padding:12px;text-align:center}.risk-cell small{font-size:12px;font-weight:800;color:#647792}.risk-cell strong{display:block;font-size:20px;color:#0c394b;margin-top:8px}.risk-fail,.risk-banner{background:#fee2e2!important;color:#a91515!important}.risk-pass{background:#d8f5e9}.risk-banner{text-align:center;padding:10px;font-weight:750;border-radius:5px}.spread-choices{display:grid;grid-template-columns:1fr 1fr;gap:12px;margin:16px 0}.spread-choice{display:flex;align-items:center;gap:16px;border:1px solid #c8d5e5;background:#f1f5f9;border-radius:9px;padding:12px;text-align:center}.spread-choice>div{flex:1}.spread-choice p{margin:5px 0}.spread-choice.selected{border-color:#45d6bd;background:#ecfdf5}.coverage{background:#f0fdfa;border:1px solid #91e7da;border-radius:10px;padding:14px;margin:18px 0;color:#087b72}.ticket-footer{position:sticky;bottom:0;background:#f1f5f9;padding:14px 0;display:flex;gap:10px;justify-content:center;z-index:2;border-top:1px solid #d8e3ed}#ticket-cancel{background:#4b5563}#ticket-refresh{background:#137d89}#ticket-go{background:#a52525}#order-ticket .refresh-ticket,#order-ticket [data-countdown]{display:none}@media(max-width:550px){.risk-grid{grid-template-columns:1fr 1fr}.ticket-footer{flex-wrap:wrap}.spread-choices{grid-template-columns:1fr}}
-.inactive-leg{opacity:.55}.ticket-legs td{padding:7px;overflow-wrap:anywhere}.contract-card{border:3px solid #94a3b8;border-radius:9px;padding:14px}.contract-green{border-color:#15803d}.contract-red{border-color:#dc2626}.contract-neutral{border-color:#94a3b8}.partial{color:#92400e}.positions-table{table-layout:fixed}.positions-table td{overflow-wrap:anywhere;padding:7px}.positions-table button{padding:6px}@media(max-width:900px){.positions-table .detail{display:none}.positions-table{min-width:0;font-size:12px}}
+.inactive-leg{opacity:.55}.ticket-legs td{padding:7px;overflow-wrap:anywhere}.contract-card{border:3px solid #94a3b8;border-radius:9px;padding:14px}.contract-green{border-color:#15803d}.contract-red{border-color:#dc2626}.contract-neutral{border-color:#94a3b8}.partial{color:#92400e}#active-positions .positions-table{table-layout:fixed;width:100%;min-width:0;font-size:clamp(11px,.89vw,13px);font-variant-numeric:tabular-nums}
+#active-positions .positions-table :is(th,td){padding:6px 3px;white-space:normal;overflow-wrap:anywhere;line-height:1.35;box-sizing:border-box;font-size:inherit}
+#active-positions .positions-table button{padding:6px 4px;font-size:inherit;min-width:0;width:100%}
+#active-positions .positions-table .day-change{display:inline-block;padding:2px!important}
+#active-positions .positions-table th:is(:nth-child(1),:nth-child(4),:nth-child(5),:nth-child(6),:nth-child(12)){width:4.5%}
+#active-positions .positions-table th:nth-child(2){width:13%}
+#active-positions .positions-table th:nth-child(10){width:9%}
+#active-positions .positions-table th:nth-child(13){width:9%}
+@media(max-width:1050px){
+#active-positions .positions-table,#active-positions .positions-table tbody{display:block}
+#active-positions .positions-table thead{display:none}
+#active-positions .positions-table tr:not([hidden]){display:grid;grid-template-columns:repeat(auto-fit,minmax(min(105px,100%),1fr));gap:3px;border-bottom:2px solid #cbdfe2;padding:6px 0}
+#active-positions .positions-table td{display:block;font-size:12px;padding:4px}
+#active-positions .positions-table td:before{content:attr(data-label);display:block;font-size:10px;color:#526b78}
+}
 
 :root{--ink:#17202a;--muted:#627084;--line:#d6e6e3;--accent:#0f766e;--panel-soft:#f8fdfc}*{box-sizing:border-box}body{font-family:Arial,Helvetica,sans-serif;background:linear-gradient(135deg,#eef7f6 0%,#f7fbff 42%,#f2fbf4 100%);color:var(--ink)}main{max-width:1440px;width:calc(100% - 32px);padding:20px 0;margin:auto}.desk-header{background:radial-gradient(circle at 16% 12%,#2dd4bf33,transparent 26%),linear-gradient(120deg,#0b1220,#123b52 48%,#0f766e);padding:7px 18px;color:white;box-shadow:0 10px 26px #0f172a29}.desk-header-inner{max-width:1440px;margin:auto;display:grid;grid-template-columns:1.2fr 1fr 1fr;gap:14px;align-items:center}.desk-brand{display:flex;align-items:center;gap:10px}.desk-mark{display:grid;place-items:center;min-width:92px;height:38px;border-radius:12px;background:linear-gradient(135deg,#38bdf8,#14b8a6);font-size:21px;font-weight:900}.desk-header h1{margin:0 0 2px;font-size:22px}.desk-header p{margin:0;color:#d5eef3;font-size:11.5px}.desk-profile{display:inline-block;margin-top:5px;padding:4px 9px;border:1px solid #ffffff40;border-radius:20px;font-size:11px}.desk-blessing{color:#fef3c7;font-size:15px;font-weight:900;text-align:center;border-radius:999px;padding:8px 12px;background:#ffffff14;border:1px solid #fef3c72e}.desk-quote{text-align:right;padding:8px 10px;border:1px solid #bae6fd33;border-radius:12px;background:#ffffff14}.desk-tabs{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:6px;margin-bottom:10px;padding:7px;border:1px solid #bde8e3;border-radius:16px;background:linear-gradient(135deg,#ffffffe6,#ecfeffd6);align-items:stretch}.desk-tabs .desk-tab{display:flex;align-items:center;justify-content:center;min-width:0;min-height:38px;border:1px solid #94a3b857;border-radius:12px;background:linear-gradient(135deg,#e0f2fe,#ecfeff);color:#0f3b65;padding:7px 5px;font-size:12px;line-height:1.3;text-align:center;text-decoration:none;font-weight:800;white-space:normal;overflow-wrap:anywhere}.desk-tabs .desk-tab.active{background:linear-gradient(135deg,#0f4c5c,#0f766e);color:#fff;border-color:#083f49;box-shadow:inset 0 -3px 0 #a7f3d0;font-weight:900}@media(max-width:1100px){.desk-tabs{grid-template-columns:repeat(5,minmax(0,1fr))}}@media(max-width:650px){.desk-tabs{grid-template-columns:repeat(3,minmax(0,1fr))}}.desk-tab:hover{filter:brightness(.96)}.desk-tab:focus-visible,button:focus-visible{outline:3px solid #38bdf8;outline-offset:2px}section{border-color:var(--line);box-shadow:0 14px 34px #0f172a0d}section h2{color:#134e4a}.metric{background:var(--panel-soft);border:1px solid var(--line)}button{background:var(--accent);border-color:#0f766e}input,select{border-color:#b5ceca}p{color:var(--muted)}@media(max-width:900px){.desk-header-inner{grid-template-columns:1fr}.desk-blessing,.desk-quote{display:none}main{width:calc(100% - 20px)}.desk-tabs{gap:6px}.desk-tabs .desk-tab{padding:7px 5px}}
 

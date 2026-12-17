@@ -141,7 +141,8 @@ def test_strike_range_and_uncovered_hedge_direction():
         context={'quotes':{},'now':datetime.now(timezone.utc),'spot':25650},selection={'mode':'LIVE'},
         risk={'current_defined_max_loss':None},config={'max_total_nifty_defined_loss_inr':60000},executions=[])
     html=active_positions_section(data)
-    assert 'Midpoint 25,700.0' in html and '-50.0 pts' in html
+    assert 'Weighted 25,500.00</strong>' in html and '+150.0 pts' in html
+    assert 'NIFTY CMP 25,650.00</strong>' in html
     assert html.count('BUY 24,400 PE')==2 and html.count('BUY 27,000 CE')==2
     table=html.split('<tbody>')[1].split('</tbody>')[0]
     assert table.index('NIFTY_SHORT') < table.index('NIFTY_CALL')

@@ -88,6 +88,23 @@ def test_market_adapter_uses_read_only_kite_and_temporary_database(tmp_path, mar
         def place_order(self, *args, **kwargs):
             pytest.fail('Market context must never submit orders')
 
+    # NIFTY 3 reads may straddle a quote update. Retry stale data only once.
+    from datetime import timedelta
+    received = context['now'] + timedelta(seconds=2)
+    class DelayedKite(KiteReadOnly):
+        calls = 0
+        def quote(self, keys):
+            self.calls += 1
+            quotes = super().quote(keys)
+            quotes['NSE:NIFTY 50']['timestamp'] = (received if self.calls == 3
+                else received - timedelta(seconds=20))
+            return quotes
+    delayed = DelayedKite()
+    result = load_market_context(delayed, 'A', tmp_path/'n3.db', selection, config,
+        context['now'], context['instruments'], quote_clock=lambda: received)
+    assert delayed.calls == 3 and result['now'] == received
+    assert result['quotes']['NSE:NIFTY 50']['timestamp'] == received
+
     loaded = load_market_context(KiteReadOnly(), 'A', tmp_path/'context.db', selection, config,
                                   context['now'], context['instruments'])
     assert loaded['margin']==50000 and loaded['market_open']
