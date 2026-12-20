@@ -66,7 +66,7 @@ def ema(values,period):
     return result
 
 
-def technical(raw,now,frame,scripts=None):
+def technical(raw,now,frame,scripts=None,*,limit=500):
     if frame not in FRAMES:raise ValueError('Unsupported timeframe')
     unique={}
     for row in raw:
@@ -91,28 +91,34 @@ def technical(raw,now,frame,scripts=None):
     candles=[dict(time=int(b['date'].timestamp()),**{k:b[k] for k in ('open','high','low','close')}) for b in bars]
     line=lambda values:[dict(time=c['time'],value=v) for c,v in zip(candles,values) if v is not None]
     from chart_overlays import overlays
-    overlay=overlays(candles,atr[-1],rsi,scripts or {})
-    return dict(overlays=overlay,candles=candles[-500:],ema20=line(fast)[-500:],ema200=line(slow)[-500:],
-        volume=[dict(time=c['time'],value=b['volume']) for c,b in zip(candles,bars) if b['volume'] is not None][-500:],
+    overlay=overlays(candles,atr[-1],rsi,scripts or {},limit=limit)
+    return dict(overlays=overlay,candles=candles[-limit:],ema50=line(ema(closes,50))[-limit:],ema20=line(fast)[-limit:],ema200=line(slow)[-limit:],
+        volume=[dict(time=c['time'],value=b['volume']) for c,b in zip(candles,bars) if b['volume'] is not None][-limit:],
         status='READY' if len(bars)>=200 else 'INSUFFICIENT EMA200 WARM-UP',
         indicators=dict(EMA20=fast[-1],EMA200=slow[-1],RSI14=rsi,ATR14=atr[-1],
             ATR_percent=atr[-1]/closes[-1]*100 if atr[-1] is not None else None,regime=regime),
         asof=latest['date'].isoformat(),bars_loaded=len(bars))
 
 
-def load_chart(item,kite,masters,now,frame,cache,scripts=None):
+def load_chart(item,kite,masters,now,frame,cache,scripts=None,*,months=0,interval='day'):
     resolved=resolve(item,masters,now)
     if resolved['status']!='RESOLVED':return resolved
     row=resolved['instrument']
     if frame not in FRAMES:raise ValueError('Unsupported timeframe')
-    days=450 if frame=='day' else 90 if frame=='60minute' else 60
-    start=now-timedelta(days=days);raw=[]
-    while start<now:
-        end=min(now,start+timedelta(days=450 if frame=='day' else 30))
-        raw+=cache('chart-v2:'+row['id']+':'+frame+':'+start.date().isoformat()+':'+end.date().isoformat(),
-            lambda start=start,end=end:kite.historical_data(row['instrument_token'],start,end,interval=frame),30)
-        start=end
-    result=technical(raw,now,frame,scripts)
+    if months:
+        if frame!='day' or row['provider_symbol']!='NIFTY BANK' or row['segment']!='INDICES':
+            raise ValueError('BANKNIFTY daily history required')
+        from banknifty.chart import history
+        result=history(kite,row['instrument_token'],now,months,interval,cache,scripts)
+    else:
+        days=450 if frame=='day' else 90 if frame=='60minute' else 60
+        start=now-timedelta(days=days);raw=[]
+        while start<now:
+            end=min(now,start+timedelta(days=450 if frame=='day' else 30))
+            raw+=cache('chart-v2:'+row['id']+':'+frame+':'+start.date().isoformat()+':'+end.date().isoformat(),
+                lambda start=start,end=end:kite.historical_data(row['instrument_token'],start,end,interval=frame),30)
+            start=end
+        result=technical(raw,now,frame,scripts)
     quote=kite.quote([row['exchange']+':'+row['provider_symbol']]).get(row['exchange']+':'+row['provider_symbol'],{})
     last=quote.get('last_price');previous=(quote.get('ohlc') or {}).get('close')
     has_options=row['asset_type']=='Equity' and any(r.get('name')==row['provider_symbol'] and r.get('instrument_type') in {'CE','PE'} and str(r.get('expiry') or '')[:10]>=now.date().isoformat() for r in masters)

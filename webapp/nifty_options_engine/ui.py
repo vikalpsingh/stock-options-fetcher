@@ -155,74 +155,30 @@ def execution_guidance(record):
     }.get(state, 'Reconcile execution before continuing.')
 
 
-def hedge_hint(row):
+def hedge_hint(row, *, preview=False):
     missing = number(row.get('unmatched_short_qty'))
     strike = number(row.get('strike'))
     kind = row.get('option_type') or row['tradingsymbol'][-2:]
     if not missing or missing <= 0 or row['quantity'] >= 0:
         return ''
     label = 'UNHEDGED SHORT' if missing == abs(row['quantity']) else 'PARTIALLY HEDGED'
-    message = f'{label} · {missing:g} uncovered'
-    if strike and kind in ('PE', 'CE') and row.get('expiry'):
-        target = strike + (-300 if kind == 'PE' else 300)
-        direction = 'below' if kind == 'PE' else 'above'
-        message += (f' · Review BUY {target:,.0f} {kind} × {missing:g} · 300 points {direction} '
-                    f'{strike:,.0f} · {row["expiry"]} · Indicative, verify listing and liquidity.')
-    return '<div style="background:#fff0f0;color:#a31524;padding:8px;border-left:4px solid #be2133;margin:6px 0">'+e(message)+'</div>'
-
-
-def strike_map(positions, spot):
-    spot = number(spot)
-    result = ''
-    for expiry in sorted({str(r.get('expiry') or '') for r in positions}):
-        rows = [r for r in positions if str(r.get('expiry') or '') == expiry and (number(r.get('strike')) or 0)>0]
-        if not rows:
-            continue
-        strikes = [number(r['strike']) for r in rows]
-        low, high = min(strikes), max(strikes)
-        groups = {}
-        for row, strike in zip(rows, strikes):
-            groups.setdefault(strike, []).append(row)
-        weights = {k: sum(abs(r['quantity']) for r in group) for k, group in groups.items()}
-        peak = max(weights.values()) or 1
-        total_qty = sum(weights.values())
-        if not total_qty:
-            continue
-        mid = sum(k*q for k,q in weights.items()) / total_qty
-        left, right = (min(low,spot),max(high,spot)) if spot and spot>0 else (low,high)
-        def offset(value):
-            return 50 if right == left else 100*(value-left)/(right-left)
-        result += f'<div data-match-expiry="{e(expiry)}" style="padding:12px;border:1px solid #c9dfe1;border-radius:10px;margin:8px 0"><strong>Strike range · {e(expiry)}</strong> · Weighted midpoint {mid:,.2f}'
-        result += f' · NIFTY CMP {spot:,.2f} ({spot-mid:+,.1f} pts from weighted midpoint)' if spot and spot>0 else ' · Spot unavailable'
-        points = sorted(groups)
-        # Alternate labels and preserve strike spacing even on narrow screens.
-        gap = min((b-a for a,b in zip(points,points[1:])), default=1)
-        width = max(1, int(34*(right-left)/gap)) if len(points)>1 else 1
-        result += f'<div style="overflow-x:auto"><div style="padding:78px 34px;min-width:{max(width,180)}px;box-sizing:content-box"><div style="height:5px;background:#c8dcdf;position:relative">'
-        markers = [(mid, 'Weighted', '#475569', 'top')]
-        if spot and spot > 0:
-            markers.append((spot, 'NIFTY CMP', '#1d4ed8', 'bottom'))
-        for value, label, color, edge in markers:
-            x = offset(value)
-            result += (f'<span style="position:absolute;left:{x:.4f}%;{edge}:50%;height:49px;border-left:2px dashed {color}"></span>'
-                       f'<strong style="position:absolute;left:{x:.4f}%;{edge}:51px;transform:translateX(-{x:.4f}%);background:{color};color:white;padding:4px 8px;border-radius:5px;white-space:nowrap;font:600 12px/16px sans-serif">{label} {value:,.2f}</strong>')
-        for index, strike in enumerate(points):
-            group = groups[strike]
-            color = '#bd1d30' if any(r['unmatched_short_qty'] for r in group) else (
-                '#08786b' if all(r['quantity']>0 for r in group) else
-                '#935617' if all(r['quantity']<0 for r in group) else '#645599')
-            # Area represents absolute quantity. Opposite legs never cancel visually.
-            size = 26*(weights[strike]/peak)**0.5
-            title = ' · '.join(f"{r['tradingsymbol']} qty {r['quantity']:+g}" for r in group)
-            label_y = -29 if index%2==0 else 29
-            result += (f'<span title="{e(title)}" style="position:absolute;left:{offset(strike):.3f}%;top:50%;transform:translate(-50%,-50%);background:{color};width:{size:.2f}px;height:{size:.2f}px;border-radius:50%">'
-                       f'<b style="position:absolute;left:50%;top:50%;transform:translate(-50%,{label_y-8}px);color:{color};background:white;font:700 12px/16px sans-serif;white-space:nowrap">{strike:,.0f}</b></span>')
-        result += '</div></div></div><small>Dot area and weighted midpoint use absolute BUY and SELL quantities for this expiry. The midpoint is not breakeven.</small><div style="display:flex;flex-wrap:wrap;gap:6px;margin:8px 0">'
-        for row,strike in zip(rows,strikes):
-            color = '#bd1d30' if row['unmatched_short_qty'] else '#08786b' if row['quantity']>0 else '#935617'
-            result += f'<strong style="color:{color};border:1px solid currentColor;padding:5px;border-radius:6px;font-size:12px">{strike:,.0f} {e(row.get("option_type") or row["tradingsymbol"][-2:])} · {"BUY" if row["quantity"]>0 else "SELL"} {abs(row["quantity"]):g}</strong>'
-        result += '</div>'+''.join(hedge_hint(row) for row in rows)+'</div>'
-    return result
+    tone = 'uncovered' if label == 'UNHEDGED SHORT' else 'partial-cover'
+    expiry = e(row.get('expiry') or 'Expiry unknown')
+    source = f'{strike:,.0f} {kind}' if strike and kind in ('PE','CE') else row['tradingsymbol']
+    result = (f'<div class="hedge-alert {tone}"><strong>{label} · {missing:g} uncovered</strong>'
+              f'<span>Existing <b class="short-strike">SELL {e(source)}</b></span>')
+    target = strike + (-300 if kind == 'PE' else 300) if strike else None
+    if target and target > 0 and kind in ('PE', 'CE') and row.get('expiry'):
+        direction = '↓ 300 pts below' if kind == 'PE' else '↑ 300 pts above'
+        button = ''
+        if preview and (row.get('product') or 'NRML') == 'NRML':
+            button = (f'<button type="button" data-repair="{e(row["tradingsymbol"])}" '
+                      f'data-units="{missing:g}">Preview BUY hedge</button>')
+        result += (f'<span>Review hedge <b class="buy-strike">BUY {target:,.0f} {kind} × {missing:g}</b></span>{button}'
+                   f'<span>{direction} · {expiry}</span><small>Indicative · Verify listing and liquidity</small>')
+    else:
+        result += '<span>Verify strike and expiry before choosing protection.</span>'
+    return result+'</div>'
 
 
 def active_positions_section(data):
@@ -233,8 +189,8 @@ def active_positions_section(data):
     positions = sorted(positions, key=lambda r: number(r.get('strike')) or float('inf'))
     context = data['context']
     mode = data.get('active_positions_mode', data['selection']['mode'])
-    result = '<section id="active-positions"><h2>NIFTY Active Positions &amp; Management</h2>'
-    result += '<button type="submit" form="nifty-market-refresh" id="refresh-positions">Refresh positions &amp; P&amp;L</button>'
+    result = '<section id="active-positions"><div class="positions-head"><h2>NIFTY Active Positions &amp; Management</h2>'
+    result += '<button type="submit" form="nifty-market-refresh" id="refresh-positions">Refresh positions &amp; P&amp;L</button></div><div class="positions-meta">'
     def whole(value):
         n = number(value)
         return f'{n:.0f}' if n is not None else 'UNKNOWN'
@@ -244,6 +200,7 @@ def active_positions_section(data):
         from datetime import datetime
         stamp = to_ist(datetime.fromisoformat(context['positions_refreshed_at'])).strftime('%d %b %Y %H:%M:%S IST')
         result += '<p class="snapshot-meta" role="status">Positions refreshed from Kite · '+e(stamp)+'</p>'
+    result += '</div>'
     mtms = [number(row.get('unrealised')) for row in positions]
     total = sum(mtms) if all(value is not None for value in mtms) else None
     expiries = sorted(row['expiry'] for row in positions if row.get('expiry'))
@@ -256,10 +213,17 @@ def active_positions_section(data):
         ('Next expiry',expiries[0] if expiries else 'None')]
     result += '<div class="metrics">'+''.join(f'<div class="metric"><small>{e(k)}</small><strong>{e(v)}</strong></div>' for k,v in metrics)+'</div>'
     from .expiry_positions import filter_controls
-    overview = '<h3>All positions</h3>' + strike_map(positions,context.get('spot'))
+    from .payoff_panel import panels, payoff_key
+    from .payoff_chart import SCRIPT as payoff_script
+    overview = '<h3>All positions <small>· Iron Condor Payoff &amp; Risk</small></h3>' + panels(positions,context,data['config'],defer_script=True)
     result += filter_controls(positions,data.get("executions",[]),mode,overview=overview)
+    # Keep broker coverage independent of the hypothetical checkbox subset.
+    alerts = ''.join(f'<div data-hedge-row="{i}">{hint}</div>'
+                     for i, row in enumerate(positions) if (hint := hedge_hint(row, preview=mode=="LIVE")))
+    if alerts:
+        result += f'<div class="hedge-alerts" aria-live="polite">{alerts}</div>'
     result += '<div style="overflow-x:auto"><table class="positions-table"><thead><tr>'
-    for label,css in [('Select',''),('Symbol',''),('Strike',''),('Side',''),('Qty',''),('Lots','detail'),('Avg','detail'),('LTP','detail'),('Day %','detail'),('P&L',''),('Expiry','detail'),('DTE','detail'),('Hedge status',''),('Available qty','detail'),('Action','')]:
+    for label,css in [('Select',''),('Symbol',''),('Strike',''),('Side',''),('Qty',''),('Lots','detail'),('Avg','detail'),('LTP','detail'),('Day %','detail'),('P&L',''),('Projected P&L','projection'),('Expiry','detail'),('DTE','detail'),('Hedge status',''),('Available qty','detail'),('Action','')]:
         result += f'<th class="{css}">{label}</th>'
     result += '</tr></thead><tbody>'
     dialogs = ''
@@ -277,8 +241,8 @@ def active_positions_section(data):
         tone = 'block' if status in {'UNHEDGED_SHORT','UNKNOWN'} else 'partial' if status in {'PARTIALLY_HEDGED','SUGGESTED_HEDGE_MATCH'} else 'pass'
         values = [(symbol,''),(whole(row['strike']),''),('BUY' if qty>0 else 'SELL',''),(whole(qty),''),(whole(lots),'detail'),
             (money(number(row.get('average_price'))),'detail'),(money(number(quote.get('last_price'))),'detail')]
-        result += f'<tr data-position-expiry="{e(row.get("expiry",""))}" data-position-pnl="{e(pnl if pnl is not None else "")}" data-position-qty="{e(qty)}" data-position-lots="{e(lots)}"><td><input type="checkbox" class="close-position-choice" value="{e(symbol)}" aria-label="Select {e(symbol)} for close"></td>'+''.join(f'<td class="{css}">{e(value)}</td>' for value,css in values)
-        result += f'<td class="detail">{day_change_badge(quote, compact=True)}</td><td class="{"block" if pnl is not None and pnl<0 else "pass"}">{money(pnl)}</td><td class="detail">{e(row["expiry"])}</td><td class="detail">{e(dte)}</td><td class="{tone}">{e(status.replace("_"," "))}</td><td class="detail">{whole(row["free_long_qty"] if qty>0 else row["unmatched_short_qty"])}</td><td><button type="button" data-open-execution="position-{index}">Manage</button></td></tr>'
+        result += f'<tr data-payoff-key="{payoff_key(row.get("account_id",""),row.get("expiry",""))}" data-position-expiry="{e(row.get("expiry",""))}" data-position-pnl="{e(pnl if pnl is not None else "")}" data-position-qty="{e(qty)}" data-position-lots="{e(lots)}"><td><input type="checkbox" class="close-position-choice" value="{e(symbol)}" aria-label="Select {e(symbol)} for close"></td>'+''.join(f'<td class="{css}">{e(value)}</td>' for value,css in values)
+        result += f'<td class="detail">{day_change_badge(quote, compact=True)}</td><td class="{"block" if pnl is not None and pnl<0 else "pass"}">{money(pnl)}</td><td class="projection" data-product="{e(row.get("product") or "NRML")}" title="Move over the payoff chart for expiry P&amp;L before fees">&mdash;</td><td class="detail">{e(row["expiry"])}</td><td class="detail">{e(dte)}</td><td class="{tone}">{e(status.replace("_"," "))}</td><td class="detail">{whole(row["free_long_qty"] if qty>0 else row["unmatched_short_qty"])}</td><td><button type="button" data-open-execution="position-{index}">Manage</button></td></tr>'
         dialogs += f'<article hidden id="execution-position-{index}" data-position-management="true"><h3>{e(symbol)}</h3><p>{"BUY" if qty>0 else "SELL"} · Qty {e(qty)} · Average {money(number(row.get("average_price")))} · P&amp;L {money(pnl)} · Strike {e(row["strike"])} · Expiry {e(row["expiry"])} · DTE {e(dte)}</p>{contract_quote(quote)}<p>{e(status)} · Confirmed protection {e(row["confirmed_hedge_qty"])} · Suggested protection {e(row["suggested_hedge_qty"])} · Unmatched short {e(row["unmatched_short_qty"])} · Free long {e(row["free_long_qty"])}</p>'
         dialogs += hedge_hint(row)
         if row['suggested_matches']:
@@ -310,14 +274,15 @@ def active_positions_section(data):
         if not linked:
             dialogs += '<p>No NIFTY 2.0 execution record is linked. Use the existing management screens above; no order is sent by opening them.</p>' 
         dialogs += '<p>Opening-order proceeds are cash flow, not realised profit. Closing P&amp;L uses entry cost and confirmed exit fills.</p></article>'
-    result += '</tbody></table></div>'
+    result += '</tbody></table></div><div id="payoff-details"></div>' + payoff_script
     if not positions:
         result += '<p>No open positions in this execution mode.</p>'
     result += '<details><summary>Grouped strategies / hedge matches</summary><ul>'
     for match in (data.get('active_positions') or {}).get('matches',[]):
         result += '<li data-match-expiry="'+e(next((r.get('expiry','') for r in positions if r['tradingsymbol']==match['short_symbol']),''))+'">'+e(f"{match['short_symbol']} + {match['long_symbol']} · {match['quantity']} qty · "+('Confirmed' if match['confirmed'] else 'Suggested Hedge Match'))+'</li>'
     from .expiry_positions import filter_script
-    return result+'</ul></details>'+dialogs+filter_script()+'</section>'
+    from .hedge_repair_ui import DIALOG
+    return result+'</ul></details>'+dialogs+filter_script()+(DIALOG if mode=='LIVE' else '')+'</section>'
 
 
 def nearer_liquidity_form(data):
@@ -542,6 +507,11 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
             body += '<details><summary>Saved review checks</summary><ul>' + ''.join(
                 '<li>'+e(check['status'])+' · '+e(check['name'])+': '+e(check['reason'])+'</li>'
                 for check in saved.get('checks', [])) + '</ul></details>'
+            balance = saved.get('selection', {}).get('balance_source')
+            if balance:
+                if record.get('balance_auto_until') and record['state'] in {'HEDGE_PENDING','HEDGE_PARTIAL','HEDGE_FILLED','SHORT_PENDING','SHORT_PARTIAL'}:
+                    body += '<span data-balance-watch hidden></span>'
+                body += '<p data-balance-status role="status">Keep this ticket open. GO authorizes BUY first and automatic SELL at fresh CMP LIMIT after full hedge fills, within 120 seconds. Closing pauses monitoring and does not cancel submitted orders.</p>'
             body += '<table><thead><tr><th>Stage</th><th>Side / contract</th><th>Filled / quantity</th><th>Average</th><th>Status / order ID</th></tr></thead><tbody>'
             for stage, legs in [('ENTRY',record['legs']),('EXIT',record.get('exit_legs',[]))]:
                 for leg in legs:
@@ -554,6 +524,8 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
                     body += '<label>Type PLACE LIVE ORDERS for any submission<input name="live_ack" autocomplete="off" placeholder="PLACE LIVE ORDERS"></label>'
                 state = record['state']
                 if state == 'REVIEW':
+                    if balance:
+                        body += '<input type="hidden" name="balance_auto" value="yes">'
                     remaining = max(0, data['config']['countdown_seconds'] - (datetime.now(timezone.utc)-datetime.fromisoformat(record['reviewed_at'])).total_seconds())
                     body += f'<button formaction="/nifty-2/start" data-countdown="{int(remaining)+1}" disabled>GO · submit BUY hedges</button>'
                 else:
@@ -621,10 +593,30 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
 #active-positions .positions-table :is(th,td){padding:6px 3px;white-space:normal;overflow-wrap:anywhere;line-height:1.35;box-sizing:border-box;font-size:inherit}
 #active-positions .positions-table button{padding:6px 4px;font-size:inherit;min-width:0;width:100%}
 #active-positions .positions-table .day-change{display:inline-block;padding:2px!important}
-#active-positions .positions-table th:is(:nth-child(1),:nth-child(4),:nth-child(5),:nth-child(6),:nth-child(12)){width:4.5%}
+#active-positions .positions-table th:is(:nth-child(1),:nth-child(4),:nth-child(5),:nth-child(6),:nth-child(13)){width:4%}
 #active-positions .positions-table th:nth-child(2){width:13%}
-#active-positions .positions-table th:nth-child(10){width:9%}
-#active-positions .positions-table th:nth-child(13){width:9%}
+#active-positions .positions-table th:is(:nth-child(10),:nth-child(11)){width:8.5%}
+#active-positions .positions-table th:nth-child(14){width:8%}
+#active-positions .projection{background:#f2f7fa;color:#385370;font-weight:650}
+#active-positions .projection[data-tone=profit]{background:#e5f7ee;color:#08673f}
+#active-positions .projection[data-tone=loss]{background:#fff0ee;color:#af2531}
+.hedge-alert{display:flex;flex-wrap:wrap;gap:5px 16px;align-items:center;padding:7px 10px;margin:4px 0;border-radius:6px;border-left:4px solid currentColor;font-size:13px}
+.hedge-alert.uncovered{color:#a31524;background:#fff0f0}
+.hedge-alert.partial-cover{color:#894307;background:#fff7e5}
+.hedge-alert span{color:#34465a}
+.hedge-alert b{display:inline-block;padding:3px 6px;border-radius:4px;font-variant-numeric:tabular-nums}
+.hedge-alert .short-strike{color:#a31524;background:#ffe0df}
+.hedge-alert .buy-strike{color:white;background:#006653;font-size:14px}
+.hedge-alert small{color:#526170;margin-left:auto}
+@media(max-width:650px){.hedge-alert{gap:4px 9px}.hedge-alert small{margin-left:0}}
+#active-positions .positions-head,#active-positions .positions-meta{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:4px 12px}
+#active-positions .positions-head h2,#active-positions .positions-meta p{margin:0}
+#active-positions #refresh-positions{padding:7px 11px;font-size:13px}
+#active-positions .positions-meta{margin:4px 0 7px;font-size:12px}
+#active-positions>.metrics{margin:5px 0;gap:5px}
+#active-positions>.metrics .metric{padding:5px 7px}
+#active-positions>.metrics strong{font-size:16px;margin-top:2px}
+#active-positions>h3{margin:7px 0 4px}
 @media(max-width:1050px){
 #active-positions .positions-table,#active-positions .positions-table tbody{display:block}
 #active-positions .positions-table thead{display:none}
@@ -641,10 +633,13 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
 #market-risk,#active-positions{padding:14px 16px;margin:12px 0}
 #market-risk h2,#active-positions h2{margin:0 0 10px;font-size:19px}
 #active-positions>p{margin:0 0 10px;font-size:13px;line-height:1.4}
-#market-risk>.metrics,#active-positions>.metrics{grid-template-columns:repeat(8,minmax(0,1fr));gap:8px}
-#market-risk .metric,#active-positions>.metrics .metric{min-width:0;padding:10px;border-radius:7px}
+#market-risk>.metrics,#active-positions>.metrics{grid-template-columns:repeat(8,minmax(0,1fr))}
+#market-risk>.metrics{gap:8px}
+#market-risk .metric,#active-positions>.metrics .metric{min-width:0;border-radius:7px}
+#market-risk .metric{padding:10px}
 #market-risk .metric small,#active-positions>.metrics .metric small{font-size:11px;line-height:1.25}
-#market-risk .metric strong,#active-positions>.metrics .metric strong{font-size:18px;margin-top:5px;line-height:1.2;overflow-wrap:anywhere}
+#market-risk .metric strong,#active-positions>.metrics .metric strong{line-height:1.2;overflow-wrap:anywhere}
+#market-risk .metric strong{font-size:18px;margin-top:5px}
 #market-risk>.metrics{grid-template-columns:repeat(7,minmax(0,1fr))}
 .mmi-focus{--mood:#64748b;margin-top:10px;border:1px solid #c9dee5;border-top:3px solid #0d9488;border-radius:12px;padding:14px;background:#f8fcfd;color:#20384a}
 .mmi-focus[data-mood="fear"]{--mood:#926415}.mmi-focus[data-mood="greed"]{--mood:#24735b}.mmi-focus[data-mood="neutral"]{--mood:#356781}
@@ -658,7 +653,15 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
 #active-positions>h3{margin:12px 0 6px;font-size:16px}
 @media(max-width:1100px){#market-risk>.metrics,#active-positions>.metrics{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(max-width:600px){#market-risk,#active-positions{padding:12px}#market-risk>.metrics,#active-positions>.metrics{grid-template-columns:repeat(2,minmax(0,1fr))}.page-title{font-size:23px}}
-.spread-record>summary{cursor:pointer;padding:.65rem;font-weight:650}.nifty-discipline .discipline-card:first-child{outline:1px solid var(--edge)}@media(prefers-reduced-motion:no-preference){.nifty-discipline .discipline-card{animation:discipline-arrive .55s ease-out both}.nifty-discipline .discipline-card:nth-child(2){animation-delay:.08s}.nifty-discipline .discipline-card:nth-child(3){animation-delay:.16s}.nifty-discipline .discipline-card:nth-child(4){animation-delay:.24s}@keyframes discipline-arrive{from{opacity:.65;transform:translateY(4px)}to{opacity:1;transform:none}}}</style></head><body>'''
+.spread-record>summary{cursor:pointer;padding:.65rem;font-weight:650}
+.nifty-discipline .execution-discipline{grid-template-columns:repeat(4,minmax(0,1fr));gap:6px;margin:6px 0}
+.nifty-discipline .discipline-card{padding:6px 10px;border-radius:7px;border-left-width:3px}
+.nifty-discipline .discipline-card small{display:block;font-size:11px}
+.nifty-discipline .discipline-card h3{margin:2px 0 0;font-size:13px;line-height:1.3}
+.nifty-discipline .discipline-card p{display:none}
+@media(max-width:1024px){.nifty-discipline .execution-discipline{grid-template-columns:repeat(2,minmax(0,1fr))}}
+@media(max-width:540px){.nifty-discipline .execution-discipline{grid-template-columns:minmax(0,1fr)}}
+.nifty-discipline .discipline-card:first-child{outline:1px solid var(--edge)}@media(prefers-reduced-motion:no-preference){.nifty-discipline .discipline-card{animation:discipline-arrive .55s ease-out both}.nifty-discipline .discipline-card:nth-child(2){animation-delay:.08s}.nifty-discipline .discipline-card:nth-child(3){animation-delay:.16s}.nifty-discipline .discipline-card:nth-child(4){animation-delay:.24s}@keyframes discipline-arrive{from{opacity:.65;transform:translateY(4px)}to{opacity:1;transform:none}}}</style></head><body>'''
         + desk_header(account, navigation if navigation is not None else [('home','Home'),('trade','TRADE'),('nifty-2','NIFTY'),('kite-setup','Kite Setup')])
         + f'<h1 class="page-title">Nifty Income</h1><p class="page-subtitle">Protected execution &amp; strategy analytics · Profile {e(account)}'+(' · localhost TEST' if test_mode else '')+'</p>'
         + (f'<div role="alert" class="error">{e(error)}</div>' if error else '')
@@ -715,13 +718,79 @@ ticketDialog.addEventListener('click',event=>{
 document.getElementById('ticket-cancel').onclick=()=>ticketDialog.close();
 document.getElementById('ticket-refresh').onclick=()=>document.querySelector('#ticket-content .refresh-ticket')?.click();
 footerReview.onclick=()=>{const changed=document.querySelector('#ticket-content article[data-review-changed="yes"]');if(changed){const side=changed.dataset.quickPair;const buttons=[...changed.querySelectorAll('button[name="quick_pair"]')];const submit=buttons.find(b=>b.value===side);if(submit){submit.form.requestSubmit(submit);}else{footerReview.textContent='Choose Review PE or CE pair above';}return;}clearInterval(reviewTimer);let left=10;footerGo.disabled=true;footerReview.disabled=true;footerReview.textContent='Review '+left+'s';reviewTimer=setInterval(()=>{left--;footerReview.textContent='Review '+left+'s';if(left<=0){left=0;const waiting=Boolean(document.querySelector('#ticket-content [data-countdown]')?.disabled ?? true);footerReview.textContent=waiting?'Waiting for review timer':'Review complete';if(!waiting){clearInterval(reviewTimer);footerGo.disabled=false;}}},1000);};
-footerGo.onclick=()=>{if(window.confirm('Confirm this reviewed pair order in the displayed PAPER/LIVE mode? BUY hedge is submitted first; SELL requires confirmed hedge fills.'))document.querySelector('#ticket-content [data-countdown]')?.click();};
+footerGo.onclick=()=>{if(window.confirm(document.querySelector('#ticket-content [name=balance_auto]')?'Confirm both orders? BUY hedge first, then automatic SELL at fresh CMP LIMIT after full BUY fills. Keep this ticket open.':'Confirm this reviewed pair order in the displayed PAPER/LIVE mode? BUY hedge is submitted first; SELL requires confirmed hedge fills.'))document.querySelector('#ticket-content [data-countdown]')?.click();};
+ticketDialog.addEventListener('submit',event=>{
+ const form=event.target;
+ if(!form.elements.balance_auto || !event.submitter?.matches('[data-countdown]'))return;
+ event.preventDefault();
+ if(!form.elements.ack.checked || (form.elements.live_ack && form.elements.live_ack.value!=='PLACE LIVE ORDERS')){
+   form.closest('article').querySelector('[data-balance-status]').textContent='Accept the risk and complete the LIVE acknowledgement before GO.';
+   return;
+ }
+ watchBalance(form.closest('article'),form.elements.execution_id.value,new URLSearchParams(new FormData(form)));
+});
+async function watchBalance(article,id,start){
+ if(article.dataset.polling)return;
+ article.dataset.polling='yes';
+ const status=article.querySelector('[data-balance-status]');
+ const table=status.nextElementSibling;
+ const note=table.nextElementSibling;
+ const actions=note.nextElementSibling;
+ const heading=article.querySelector('h3');
+ const prefix=heading.textContent.split(' · ').slice(0,-1).join(' · ');
+ if(start){
+   footerGo.disabled=footerReview.disabled=true;
+   document.getElementById('ticket-refresh').disabled=true;
+   for(const form of article.querySelectorAll('form'))form.hidden=true;
+   status.dataset.balanceWatch='yes';
+ }
+ actions.hidden=true;
+ status.textContent='Verifying both orders. Keep this ticket open for automatic SELL after full BUY fills.';
+ status.scrollIntoView({block:'nearest'});
+ try{
+   while(ticketDialog.open && ticketDialog.contains(article)){
+     const body=start||new URLSearchParams({execution_id:id,balance_tick:'yes'});
+     const response=await fetch(start?'/nifty-2/start':'/nifty-2/reconcile',{method:'POST',body});
+     start=null;
+     const data=await response.json();
+     if(data.error){status.textContent=data.error;break;}
+     heading.textContent=prefix+' · '+data.state;
+     data.legs.forEach((leg,i)=>{
+       const cells=table.tBodies[0].rows[i].cells;
+       cells[2].textContent=leg.filled+' / '+leg.quantity;
+       cells[3].textContent=leg.filled?Number(leg.average).toFixed(2):'--';
+       cells[4].textContent=leg.status+' · '+(leg.order_id||'Awaiting ID')+' · LIMIT '+leg.limit;
+     });
+     note.textContent=data.note||'';
+     status.textContent=data.state==='OPEN'?'Both orders filled.':data.state+' · '+(data.note||'Check both legs before continuing.');
+     if(!['HEDGE_PENDING','HEDGE_PARTIAL','SHORT_PENDING','SHORT_PARTIAL'].includes(data.state)
+        ||data.legs.some(l=>['SUBMISSION_UNKNOWN','SUBMITTING'].includes(l.status))){
+       article.querySelector('[data-balance-watch]')?.removeAttribute('data-balance-watch');
+       break;
+     }
+     status.textContent=data.state+' · Checking fills every 5 seconds. Keep open for automatic SELL after hedge fill.';
+     await new Promise(resolve=>setTimeout(resolve,5000));
+   }
+ }catch{status.textContent='Status unavailable. Check Kite and reconcile before further action.';}
+ finally{
+   delete article.dataset.polling;
+   if(!article.querySelector('.balance-reload')){
+     const reload=document.createElement('form');
+     reload.className='balance-reload';reload.method='post';reload.action='/nifty-2/reconcile';
+     for(const [name,value] of Object.entries({execution_id:id,open_ticket:'yes'})){
+       const input=document.createElement('input');input.type='hidden';input.name=name;input.value=value;reload.append(input);
+     }
+     const button=document.createElement('button');button.textContent='Reconcile and refresh ticket';reload.append(button);note.after(reload);
+   }
+ }
+}
 function openTicket(id){
   const article=document.getElementById('execution-'+id);
   document.getElementById('ticket-title').textContent=article?.dataset.positionManagement?'Manage NIFTY Position':'NIFTY Order Ticket';
   if(article){article.hidden=false;originalPosition=document.createComment('execution-position');article.before(originalPosition);document.getElementById('ticket-content').append(article);}
   footerGo.disabled=true;footerReview.disabled=!document.querySelector('#ticket-content [data-countdown]');footerReview.textContent='Review & Start 10s';document.getElementById('ticket-refresh').disabled=!document.querySelector('#ticket-content .refresh-ticket');
   ticketDialog.showModal();
+  if(article?.querySelector('[data-balance-watch]'))watchBalance(article,id);
   if(article?.dataset.quickPair && !footerReview.disabled)footerReview.click();
 }
 document.getElementById('close-ticket').addEventListener('click',()=>ticketDialog.close());

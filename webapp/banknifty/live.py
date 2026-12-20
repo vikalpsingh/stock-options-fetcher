@@ -1,0 +1,350 @@
+"""Profile-bound BANKNIFTY live coordinator. No credentials or client data in audit."""
+from trade_protected_execution import ProtectedExecutionRepository
+from .setup import policy, digest, IST
+import logging
+from datetime import datetime
+from pathlib import Path
+import os
+
+from kite_broker_adapter import KiteBrokerAdapter
+from nifty_options_engine.market_session import get_nse_market_session
+from nifty3.execution import resume_unsent_hedges
+from trade_protected_execution import (basket_remaining, confirm_basket_shorts,
+    submit_basket_hedges, reconcile_basket, submit_basket_exit)
+from .journal import Journal, mark
+from .market import require, quotes
+
+LOG=logging.getLogger(__name__)
+from .index_spec import BANK
+ORIGIN='BANKNIFTY'
+TERMINAL={'COMPLETE','REJECTED','CANCELLED'}
+
+
+def checks(account,kite,settings,config,now,environment,*,diagnostic=False):
+    """Same policy for execution and read-only diagnostics. Never serialize broker data."""
+    deployment=policy(account,settings)
+    expected=deployment.get('binding')
+    bound=deployment.get('account')==account
+    today=now.astimezone(IST).date().isoformat()
+    rows=[]
+    def add(label,passed,fix,scope='entry'):
+        rows.append(dict(label=label,ok=bool(passed),fix=fix,scope=scope))
+    add('Profile LIVE switch',settings.get('BANKNIFTY_LIVE_ENABLED') is True,
+        'Kite Setup → Enable LIVE entries for this profile, then save.')
+    add('Kite order permission',settings.get('KITE_CONFIRM_LIVE_ORDER')=='YES',
+        'Review KITE_CONFIRM_LIVE_ORDER in Kite Setup.','access')
+    add('Trading environment',str(environment).upper()=='NORMAL',
+        'Verify the server is in NORMAL mode. TEST cannot trade.','access')
+    setup_hint=('Kite Setup → BANKNIFTY → Approve today to verify the saved session and enable server execution.'
+                if not deployment and 'banknifty_deployment' not in settings else
+                'Kite Setup → BANKNIFTY → Server overrides → Enable server execution and save.')
+    add('Deployment profile',bound,setup_hint,'access')
+    add('Kite account configured',expected,setup_hint,'access')
+    profile={}
+    if kite is not None and (diagnostic or all(r['ok'] for r in rows if r['scope']=='access')):
+        try:
+            profile=kite.profile() or {}
+        except Exception:
+            pass
+    add('Kite session',profile.get('user_id'),'Reconnect the selected account in Kite Setup.','access')
+    add('Account identity',expected and digest(profile.get('user_id'))==expected,
+        'Reconnect the previously bound Kite account.' if expected else setup_hint,'access')
+    for key,value in [('exchanges','NFO'),('products','NRML')]:
+        add(value+' access',value in (profile.get(key) or []),'Verify derivatives permissions with Kite.','access')
+    add('Deployment switch',deployment.get('enabled') is True,setup_hint)
+    add('Shared index LIVE permission',config.get('live_enabled') is True,'Review the shared LIVE setting on NIFTY 2.0.')
+    add('Daily operator approval',deployment.get('approval')==today,
+        'Kite Setup → BANKNIFTY → Approve today after verifying permissions, IP, events and risk for '+today+' IST.')
+    return rows,expected
+
+
+def authorization(account,kite,settings,config,clock,environment):
+    def permit(entry):
+        current=settings() if callable(settings) else settings
+        rows,expected=checks(account,kite,current,config,clock(),environment)
+        for item in rows:
+            if entry or item['scope']=='access':
+                require(item['ok'],item['fix'])
+        return expected
+    def background():
+        current=settings() if callable(settings) else settings
+        require(policy(account,current).get('worker') is True,'Enable background recovery in Kite Setup.')
+    permit.background=background
+    return permit
+
+
+def risk_path():
+    return Path(os.getenv('TRADING_APP_DB_PATH') or Path(__file__).resolve().parents[1]/'vikalp_income.db').resolve()
+
+
+def activation_report(path,account,kite,settings,config,now,environment,scheduler):
+    import sqlite3
+    from contextlib import closing
+    from monthly_risk_control import month_key
+    rows,_=checks(account,kite,settings,config,now,environment,diagnostic=True)
+    def add(label,passed,fix,scope='entry'):
+        rows.append(dict(label=label,ok=bool(passed),fix=fix,scope=scope))
+    add('Shared risk database',Path(path).resolve()==risk_path(),'Align TRADING_APP_DB_PATH with the Income Desk database.','access')
+    add('Index entries',config.get('enabled') is True,'Review the shared index entry setting.')
+    monthly=None
+    try:
+        with closing(sqlite3.connect(Path(path).resolve().as_uri()+'?mode=ro',uri=True)) as db:
+            monthly=db.execute('SELECT risk_state,hard_locked,remaining_loss_budget FROM monthly_risk_ledger WHERE account_id=? AND month_key=?',
+                               (account,month_key(now.date()))).fetchone()
+    except sqlite3.Error:
+        pass
+    add('Monthly risk snapshot',monthly,'Refresh the current account monthly risk ledger.')
+    add('Monthly loss allowance',monthly and monthly[0] in ('GREEN','AMBER') and not monthly[1] and monthly[2]>0,
+        'Check the monthly lock and remaining loss budget. Risk limits stay enforced.')
+    session=get_nse_market_session(now)
+    add('Exchange session',session['new_entries_allowed'],'Wait for an eligible NSE session. Current status is '+session['reason']+'.')
+    add('Background recovery',scheduler and policy(account,settings).get('worker') is True,
+        'Optional. Keep the LIVE page open unless both the scheduler and recovery worker are enabled.','optional')
+    return dict(checks=rows,asof=now.isoformat())
+
+
+class LiveJournal(Journal):
+    def __init__(self,path,account,desk=BANK):
+        super().__init__(path,account,desk)
+        self.owner=account
+
+    def records(self):
+        return [r for r in self.recent_baskets(self.owner)
+                if r.get('origin')==self.desk.origin and r['mode']=='LIVE']
+
+    def owned(self,key):
+        row=self.get(self.owner,key)
+        require(row.get('origin')==self.desk.origin and row['mode']=='LIVE','Wrong execution or mode.')
+        return row
+
+    def claim_basket(self,row):
+        require(row.get('basket_consent') and row['state']=='REVIEW','Missing LIVE consent.')
+        return ProtectedExecutionRepository.claim_basket(self,row)
+
+    def save(self,row):
+        # A close latch withdraws authorization for never-sent legs. A
+        # completed first short with an untouched second short is recoverable.
+        if (row.get('exit_reason') and not row.get('exit_legs')
+                and row['state'] in ('SHORT_PARTIAL','HEDGE_PARTIAL','HEDGE_PENDING')
+                and all(l['status'] in TERMINAL|{'NOT_SUBMITTED'} for l in row['legs'])):
+            row['state']='RECOVERY_READY' if any(l['filled'] for l in row['legs']) else 'CLOSED'
+        if row['state']=='CLOSED':
+            try:
+                verify_positions(row,self.broker.get_positions()['net'],self.broker.get_orders())
+            except Exception:
+                row['state']='RECONCILIATION_REQUIRED'
+                row.pop('closed_at',None)
+        LOG.info('%s_LIVE basket=%s state=%s',self.desk.origin,row['id'],row['state'])
+        return super().save(row)
+
+
+def verify_positions(row,positions,orders):
+    expected={}
+    for leg in row['legs']:
+        p=leg['payload']
+        expected[p['tradingsymbol']]=basket_remaining(row,leg)*(1 if p['transaction_type']=='BUY' else -1)
+    actual=dict.fromkeys(expected,0)
+    for p in positions:
+        s=p['tradingsymbol']
+        if s in actual and p['quantity']:
+            require(p['product']=='NRML' and p['exchange']=='NFO','Product mismatch.')
+            actual[s]+=p['quantity']
+    require(actual==expected,'Broker positions differ from confirmed basket fills. Reconcile in Kite.')
+    require(not any(o.get('tradingsymbol') in expected and o['status'] not in TERMINAL for o in orders),
+            'Open contract order. Waiting for Kite.')
+
+
+class Coordinator:
+    def __init__(self,path,account,kite,clock,permit,reprice,desk=BANK):
+        self.repo=LiveJournal(path,account,desk)
+        self.clock=clock
+        self.broker=KiteBrokerAdapter(kite=kite,paper_trading=False,account_id=account)
+        self.repo.broker=self.broker
+        self.permit=permit
+        self.identity=permit(False)
+        require(self.identity,'Missing verified account identity.')
+        self.reprice=reprice
+        require(Path(path).resolve()==risk_path(),'Shared risk database mismatch.')
+
+    def check(self,row,stage):
+        entry=stage in ('ENTRY','SELL','MODIFY')
+        require(row.get('binding')==self.identity==self.permit(entry),'Kite identity changed.')
+        session=get_nse_market_session(self.clock())
+        require(session['new_entries_allowed' if entry else 'regular_session_open'],'Outside exchange session.')
+        orders=self.broker.get_orders()
+        if stage=='MODIFY':
+            from .reprice import other_orders
+            orders=other_orders(row,orders)
+        verify_positions(row,self.broker.get_positions()['net'],orders)
+        symbols={leg['payload']['tradingsymbol'] for leg in row['legs']}
+        for trigger in self.broker.kite.get_gtts():
+            if trigger.get('status')=='active':
+                require(not any(o['tradingsymbol'] in symbols for o in trigger['orders']),
+                        'Reconcile conflicting GTT in Kite.')
+        if entry:
+            require(not row.get('exit_reason'),'Exit already requested.')
+            age=(self.clock()-datetime.fromisoformat(row['reviewed_at'])).total_seconds()
+            require(10<=age<=90,'Approval expired. Manage any filled hedges.')
+            c=row['preview']
+            fresh=self.reprice(dict(row,amending=True) if stage=='MODIFY' else row)
+            if stage=='MODIFY':
+                require(fresh['eligible'] and fresh['margin']<=c['margin'] and
+                        (self.clock()-datetime.fromisoformat(row['reviewed_at'])).total_seconds()<=90,
+                        'Repricing blocked by current margin, approval or risk checks.')
+                for old,new in zip(c['legs'],sorted(fresh['legs'],key=lambda l:l['transaction_type'])):
+                    require(all(old[k]==new[k] for k in ('instrument_token','strike','expiry','quantity','tradingsymbol','transaction_type','tick_size')),
+                            'Contract changed.')
+                return fresh
+            require(fresh['eligible'] and fresh['loss']<=c['loss']+1e-7 and fresh['credit']>=c['credit']-1e-7
+                    and fresh['margin']<=c['margin'],'Price, margin or risk changed. Review again.')
+            require((self.clock()-datetime.fromisoformat(row['reviewed_at'])).total_seconds()<=90,
+                    'Approval expired during refresh.')
+            for old,new in zip(c['legs'],sorted(fresh['legs'],key=lambda l:l['transaction_type'])):
+                require(all(old[k]==new[k] for k in ('instrument_token','strike','expiry','quantity','tradingsymbol','transaction_type','tick_size')),
+                        'Contract changed.')
+                # Weighted fills may have a sub-paise floating point residual.
+                require(new['price']<=old['price']+1e-8 if old['transaction_type']=='BUY' else new['price']>=old['price']-1e-8,
+                        'Reviewed LIMIT no longer executable.')
+        elif stage=='EXIT_HEDGES':
+            require(all(basket_remaining(row,l)==0 for l in row['legs'] if l['payload']['transaction_type']=='SELL'),
+                    'Short exposure remains.')
+
+    def review(self,c):
+        self.permit(True)
+        require(c['eligible'],'Eligible LIVE basket required.')
+        if c['policy'].get('auto'):
+            require(self.repo.desk.symbol=='NIFTY' and c['policy']['auto'] is True
+                    and c['target']>0 and c['stop']>0,'Automatic exits require a NIFTY+ target and stop.')
+            self.permit.background()
+        row=self.repo.create_basket_review(self.repo.owner,dict(c,legs=sorted(c['legs'],key=lambda l:l['transaction_type'])),'LIVE')
+        verify_positions(row,self.broker.get_positions()['net'],self.broker.get_orders())
+        return self.repo.save(dict(row,origin=self.repo.desk.origin,binding=self.identity))['id']
+
+    def submit(self,key,ack,auto_ack=False):
+        row=self.repo.owned(key)
+        require(ack is True and row['state']=='REVIEW','Explicit LIVE approval required. Do not resubmit.')
+        automatic=row['preview']['policy'].get('auto') is True
+        if automatic:
+            require(self.repo.desk.symbol=='NIFTY' and auto_ack is True,'Confirm automatic basket exits.')
+            self.permit.background()
+        self.check(row,'ENTRY')
+        self.repo.save(dict(row,basket_consent=self.clock().isoformat(),auto_exit_consent=automatic))
+        submit_basket_hedges(self.repo,self.repo.owner,key,self.broker,self.check,True,self.clock())
+        return self.advance(key)
+
+    def advance(self,key,close=False,wing=None,background=False):
+        repo=self.repo
+        args=repo,repo.owner,key,self.broker
+        row=repo.owned(key)
+        require(row.get('binding')==self.identity,'Kite profile changed.')
+        require(row['state']!='REVIEW' and row.get('basket_consent'),'No submitted basket.')
+        automatic=self.repo.desk.symbol=='NIFTY' and row.get('auto_exit_consent') is True
+        require(not (automatic and wing),'Automatic exits manage the complete basket.')
+        if row.get('amendment'):
+            from .reprice import resolve
+            row=resolve(self,row)
+            if row.get('amendment'):
+                return reconcile_basket(repo,repo.owner,key,self.broker)
+        if close:
+            require(get_nse_market_session(self.clock())['regular_session_open'],
+                    'Submit a fresh close request during the regular session.')
+        if close and background:
+            row=repo.save(dict(row,background_exit=True))
+        if wing or row.get('closing_wing'):
+            from .wing import advance_wing
+            if close:
+                require(wing,'Finish the pending wing first.')
+            return advance_wing(self,row,wing or row['closing_wing'],close)
+        if close and not row.get('exit_reason'):
+            row=repo.save(dict(row,exit_reason='MANUAL'))
+        if row['state']=='OPEN' and not row.get('exit_reason'):
+            try:
+                verify_positions(row,self.broker.get_positions()['net'],self.broker.get_orders())
+            except Exception:
+                return repo.save(dict(row,state='RECONCILIATION_REQUIRED',note='Broker quantity or order mismatch.'))
+            if not automatic:
+                return row
+            self.permit.background()
+            now=self.clock()
+            session=get_nse_market_session(now)
+            if not session['regular_session_open']:
+                return row
+            value=self.view(row)
+            net=value['net']
+            if net is None or not value['covered'] or len(value['prices'])!=len(row['legs']):
+                return row
+            from datetime import date, timedelta
+            c=row['preview']
+            from .strategy import exit_limits
+            minutes,days=exit_limits(c)
+            hour,minute=map(int,session['close_time'].split(':'))
+            due=now.replace(hour=hour,minute=minute,second=0,microsecond=0)-timedelta(minutes=minutes)
+            if c['policy'].get('holding')=='INTRADAY':
+                timed=now>=due or now.date()>datetime.fromisoformat(row['basket_consent']).date()
+            else:
+                timed=(date.fromisoformat(c['expiry'])-now.date()).days<=days
+            trigger='STOP_LOSS' if net<=-c['stop'] else 'TIME_EXIT' if timed else 'PROFIT_TARGET' if net>=c['target'] else None
+            if not trigger:
+                return row
+            # Versioned whole-basket decision survives restart and concurrent polling.
+            row=repo.save(dict(row,exit_reason=trigger,background_exit=True,
+                               trigger_net=net,trigger_at=now.isoformat()))
+            LOG.info('NIFTY_PLUS_AUTO_EXIT basket=%s reason=%s',key,trigger)
+        row=reconcile_basket(*args)
+        if row['state'] in ('RECONCILIATION_REQUIRED','CLOSED'):
+            return row
+        if row.get('exit_reason'):
+            if any(l['status']=='OPEN' for l in row['legs']):
+                from .wing import cancel_entries
+                row=cancel_entries(self,row)
+            for _ in range(2):
+                if row['state'] not in ('OPEN','HEDGE_FILLED','RECOVERY_READY','SHORT_CLOSED_HEDGE_OPEN','EXIT_RECOVERY_READY'):
+                    break
+                if any(l['status'] in ('CANCELLED','REJECTED') for l in row.get('exit_legs',[])) and not close:
+                    break
+                prices=self.view(row)['prices']
+                submit_basket_exit(*args,self.check,prices,True,row['state']=='SHORT_CLOSED_HEDGE_OPEN')
+                row=reconcile_basket(*args)
+            return row
+        if row['state'] in ('VALIDATED','HEDGE_PENDING','HEDGE_PARTIAL'):
+            row=resume_unsent_hedges(repo,repo.owner,row,self.broker,self.check)
+        if row['state'] in ('SHORT_PENDING','SHORT_PARTIAL') and any(
+                l['status'] not in TERMINAL|{'NOT_SUBMITTED'} for l in row['legs']):
+            return row
+        if row['state'] in ('HEDGE_FILLED','SHORT_PENDING','SHORT_PARTIAL') and any(
+                l['status']=='NOT_SUBMITTED' for l in row['legs']):
+            confirm_basket_shorts(*args,self.check,True,one_at_a_time=True)
+            row=reconcile_basket(*args)
+        return row
+
+    def view(self,row):
+        from .market import SPOT
+        require(row.get('binding')==self.identity,'Kite profile changed.')
+        try:
+            book=quotes(self.broker.kite,[self.repo.desk.spot]+['NFO:'+l['payload']['tradingsymbol'] for l in row['legs']])
+        except Exception:
+            book={}
+        result=mark(row,book,self.clock())
+        result.update(automatic=row.get('auto_exit_consent') is True,amend_message=row.get('amend_message'),amending=bool(row.get('amendment')))
+        if result['automatic'] and row['state']=='OPEN' and not row.get('exit_reason'):
+            if result['net'] is None:
+                result['reason']='Automatic exit waiting for fresh depth on all legs. Monitor exposure in Kite.'
+            elif not get_nse_market_session(self.clock())['regular_session_open']:
+                result['reason']='Automatic exit waiting for a verified regular session.'
+        if result['automatic'] and row.get('exit_reason') and row['state']!='CLOSED':
+            if any(l['status'] in ('REJECTED','CANCELLED','SUBMISSION_UNKNOWN') for l in row.get('exit_legs',[])):
+                result['reason']='Exit needs operator review. Reconcile remaining quantities and orders in Kite.'
+        if row['state']=='CLOSED' and not any(l['filled'] for l in row['legs']):
+            result.update(net=None,fees=None,reason='No fills. Check rejected or cancelled orders in Kite.')
+        if row['state']=='RECOVERY_READY':
+            result['reason']='Incomplete entry. Verify fills and use Close entire LIVE basket to unwind.'
+        if row['state'] in ('SHORT_PENDING','SHORT_PARTIAL'):
+            result['reason']='Waiting for Kite to confirm the submitted SELL before continuing.'
+        if row['state']=='HEDGE_FILLED':
+            result['reason']='Hedge filled. Waiting for valid short approval or manual close.'
+        if row['state']=='RECONCILIATION_REQUIRED':
+            result['reason']='Reconcile pending Kite orders, trade IDs and positions. Do not resubmit.'
+        if row['state'] in ('OPEN','CLOSED'):
+            verify_positions(row,self.broker.get_positions()['net'],self.broker.get_orders())
+        return result
+

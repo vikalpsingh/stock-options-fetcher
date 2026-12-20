@@ -1,0 +1,163 @@
+"""Index condor ranking. No broker writes or trade permissions."""
+from datetime import date, datetime, time, timedelta
+from itertools import product
+from nifty_options_engine.market_session import IST, get_nse_market_session
+
+BANDS = {"CONSERVATIVE": (.08, .14), "BALANCED": (.12, .18), "HIGHER_CREDIT": (.18, .25)}
+
+
+def sessions(today, expiry):
+    """Exclude today, include the listed expiry. Unknown calendars fail closed."""
+    count = 0
+    end = date.fromisoformat(expiry)
+    while today < end:
+        today += timedelta(days=1)
+        day = get_nse_market_session(datetime.combine(today, time(12), IST))
+        if day["status"] == "SESSION_UNKNOWN" or (today == end and not day["open_time"]):
+            return None
+        count += bool(day["open_time"])
+    return count
+
+
+def annotate(c, m, historical=None):
+    legs = c["legs"]
+    deltas = [leg.get("delta") for leg in legs[1::2]]
+    wings = c["budget"]["sides"]
+    down, up = (wings[k]["otm"] for k in ("PE", "CE"))
+    info = dict(sessions=m.get("condor_sessions"), deltas=deltas, history=None, greeks={})
+    if historical:
+        windows = historical["windows"]
+        touches = sum(a >= up or b >= down for a,b in windows)
+        info["history"] = dict(count=len(windows), touch=100*touches/len(windows),
+            breach=max(0,max(max(a-up,b-down) for a,b in windows)),
+            aligned=up>=historical["up"] and down>=historical["down"],
+            **{k:historical[k] for k in ("asof","start","end","percentile","horizon","joint","up","down")})
+    for key in ("delta","gamma","theta_per_day","vega_per_pp"):
+        if all(l.get(key) is not None for l in legs):
+            info["greeks"][key] = sum(l[key]*l["quantity"]*(1 if l["transaction_type"]=="BUY" else -1) for l in legs)
+    c["condor"] = info
+    plus = c["underlying"]=="NIFTY"
+    if plus:
+        cfg = c["budget"]["requested"]
+        if historical:
+            info["history"].update(put_touch=100*sum(b>=down for a,b in windows)/len(windows),
+                                   call_touch=100*sum(a>=up for a,b in windows)/len(windows))
+        info["regime"] = m["regime"] if m["regime"] in (
+            "STRONG_BULL","STRONG_BEAR","MODERATE_BULL","MODERATE_BEAR","VOLATILITY_EXPANSION"
+        ) else "RANGE_BOUND" if m["regime"]=="SIDEWAYS" else "UNCERTAIN"
+        analysis=m.get("intelligence") or {}
+        info["stable_vol"]=bool(m.get("iv") and m.get("vix") and m["iv"]<=m["vix"] and m["regime"]=="SIDEWAYS")
+        info["confirmed"] = (analysis.get("direction")=="SIDEWAYS" and
+            (m.get("weights") or {}).get("side")=="BOTH" and analysis.get("freshness")=="Live")
+        if c["profit"] < cfg["min_credit"]:
+            c["blocks"].append("Net credit below configured minimum")
+        if m["regime"]!="SIDEWAYS":
+            c["blocks"].append("Condor direction unconfirmed · compare a protected directional spread")
+        if not info["confirmed"]:
+            c["warnings"].append("Reduced confidence · trend or weighted breadth unconfirmed")
+
+    if plus:
+        info['capture']=cfg['capture']
+        info['band']=delta_band(cfg,cfg['optimizer'])
+        info['gap_preference']=sum(abs(wings[k]['width']-(cfg.get(k.lower()+'_gap') or cfg['gap'])) for k in ('PE','CE'))
+    if info["sessions"] is None:
+        c["blocks"].append("Trading calendar unverified through expiry")
+    elif not plus and info["sessions"] <= 20:
+        c["blocks"].append("Select an expiry more than 20 trading sessions away")
+    if c["stage_loss"] > c["stage_cap"]:
+        c["blocks"].append("Intermediate exposure exceeds the basket risk limit")
+    from .engine import target_amount
+    target=target_amount(c["policy"],c["credit"],None,c["costs"])
+    if target is not None and (target<=0 or c["profit"]<target):
+        c["blocks"].append("TARGET NOT FEASIBLE · income above maximum profit")
+
+
+def delta_band(cfg, profile):
+    prefix={'BALANCED':'delta','HIGHER_CREDIT':'high','CONSERVATIVE':'cons'}[profile]
+    return cfg[prefix+'_min'],cfg[prefix+'_max']
+
+
+def components(c, profile):
+    """Research points. Missing evidence earns no points, including absent event data."""
+    cfg=c['budget']['requested']
+    info=c['condor']
+    lo,hi=delta_band(cfg,profile)
+    h=info['history']
+    pe,ce=info['deltas']
+    balance=0
+    if pe is not None and ce is not None:
+        fit=sum(max(0,1-abs(abs(x)-(lo+hi)/2)/.12) for x in (pe,ce))/2
+        balance=10*fit+5*max(0,1-10*max(0,abs(abs(pe)-abs(ce))-cfg['imbalance']))
+    liquidity=0
+    for l in c['legs']:
+        depth=l.get('ask_qty' if l['transaction_type']=='BUY' else 'bid_qty') or 0
+        if l.get('bid') and l.get('ask') and depth>=l['quantity']:
+            liquidity+=3.75*max(0,1-10*(l['ask']/l['bid']-1))
+    containment=0
+    if h:
+        weight=16 if profile=='CONSERVATIVE' else 12
+        containment=weight*(1-h['touch']/100)+(20-weight)*h['aligned']
+    ratio=min(1,c['ratio'])
+    credit=min(1,c['profit']/max(1,c['budget']['basket_limit']))
+    w={'CONSERVATIVE':16,'BALANCED':12,'HIGHER_CREDIT':8}[profile]
+    return dict(direction=20 if c['aligned'] and info['confirmed'] else 10 if c['aligned'] else 0,
+                history=containment,credit=w*ratio+(20-w)*credit,delta=balance,
+                liquidity=liquidity,volatility=5 if info.get('stable_vol') else 0)
+
+
+def score(c, profile):
+    # Relative ranking preferences only. Eligibility is evaluated separately.
+    info = c["condor"]
+    if c['underlying']=='NIFTY':
+        return sum(components(c,profile).values())
+    low, high = BANDS[profile]
+    pe, ce = info["deltas"]
+    if pe is None or ce is None:
+        fit = -20
+    else:
+        gap = abs(abs(pe)-abs(ce))
+        fit = -100*sum(abs(abs(d)-(low+high)/2) for d in (pe,ce))
+        fit -= (150 if profile=="BALANCED" else 60)*max(0,gap-c["budget"]["requested"]["imbalance"])
+    h = info["history"]
+    history = (1-h["touch"]/100 + .25*h["aligned"]) if h else 0
+    liquidity = sum(max(0,1-l["bid"]/l["ask"]) if l.get("ask") and l.get("bid") else .1 for l in c["legs"])
+    return (c["score"] + fit + (30 if profile=="CONSERVATIVE" else 15)*history
+            + (30 if profile=="HIGHER_CREDIT" else 12)*min(1,c["ratio"])
+            - 40*liquidity + (10*min(1,c["profit"]/c["margin"]) if c["margin"] else 0))
+
+
+def shortlist(m, wings, policy, notes):
+    from .engine import evaluate, ranking_key
+    pool = []
+    error = None
+    if m.get('underlying')=='NIFTY':
+        # Bound the cross product while retaining listed choices for each width.
+        for side,pairs in wings.items():
+            widths={}
+            for pair in pairs:
+                hedge,short=(m['chain'][s] for s in pair)
+                width=abs(short['strike']-hedge['strike'])
+                group=widths.setdefault(width,[])
+                if len(group)<6 and all(l.get('mark') if m.get('research') else l.get('bid') and l.get('ask')
+                                        for l in (hedge,short)):
+                    group.append(pair)
+            wings[side]=[pair for group in widths.values() for pair in group]
+    for put, call in product(wings["PE"], wings["CE"]):
+        try:
+            c = evaluate(m, put+call, policy)
+        except ValueError as exc:
+            error = str(exc)
+            continue
+        annotate(c,m,m.get("condor_history"))
+        pool.append(c)
+    if not pool:
+        notes.append(error or "No listed four-leg match at these distances and gaps")
+        return []
+    # Limit broker margin lookups to two finalists per profile, deduplicated.
+    finalists = {}
+    for profile in BANDS:
+        for c in pool:
+            c["rank"] = score(c,profile)
+        for c in sorted(pool,key=lambda x:(ranking_key(m,x),x['condor'].get('gap_preference',0)))[:3 if m.get("underlying")=="NIFTY" else 2]:
+            finalists[c["id"]] = c
+    return list(finalists.values())

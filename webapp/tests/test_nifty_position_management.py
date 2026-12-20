@@ -141,9 +141,22 @@ def test_strike_range_and_uncovered_hedge_direction():
         context={'quotes':{},'now':datetime.now(timezone.utc),'spot':25650},selection={'mode':'LIVE'},
         risk={'current_defined_max_loss':None},config={'max_total_nifty_defined_loss_inr':60000},executions=[])
     html=active_positions_section(data)
-    assert 'Weighted 25,500.00</strong>' in html and '+150.0 pts' in html
-    assert 'NIFTY CMP 25,650.00</strong>' in html
-    assert html.count('BUY 24,400 PE')==2 and html.count('BUY 27,000 CE')==2
+    assert 'Unlimited upside loss' in html and 'data-payoff=' in html
+    assert 'CMP 25,650.00' in html
+    import re
+    visible=re.sub(r'<template.*?</template>', '', html, flags=re.S)
+    assert visible.count('BUY 24,400 PE')==2 and visible.count('BUY 27,000 CE')==2
     table=html.split('<tbody>')[1].split('</tbody>')[0]
     assert table.index('NIFTY_SHORT') < table.index('NIFTY_CALL')
     assert '195 uncovered' in html and '130 uncovered' in html
+    assert html.index('select-expiry-ce') < html.index('class="hedge-alerts"') < html.index('class="positions-table"')
+
+
+def test_partial_alert_shows_only_missing_quantity():
+    from nifty_options_engine.ui import hedge_hint
+    short, long, _ = reconcile_nifty_hedge_allocations(positions(), [])['positions']
+    alert = hedge_hint(short)
+    assert 'PARTIALLY HEDGED' in alert and 'SELL 22,000 PE' in alert
+    assert 'BUY 21,700 PE × 65' in alert and '300 pts below' in alert
+    assert not hedge_hint(long)
+    assert 'BUY 22,300 CE × 65' in hedge_hint(dict(short, option_type='CE'))

@@ -22,13 +22,24 @@ def dispatch(repo,account,action,params,now,master_loader,client_factory,cache):
             return dict(results=list({r['id']:r for r in matches+seeded}.values())[:80])
         except Exception:
             return dict(results=seeded,reason='Kite instrument master unavailable. Connect Kite Setup; international symbols require an authorised provider.')
+    if action=='direction':
+        from banknifty.chart import snapshot
+        masters=master_loader()
+        row=lookup(get('id'))
+        result=resolve(row,masters,now) if row else {}
+        resolved=result.get('instrument',{})
+        if result.get('status')!='RESOLVED' or resolved.get('provider_symbol')!='NIFTY BANK' or resolved.get('segment')!='INDICES':
+            raise ValueError('Verified BANKNIFTY required')
+        return snapshot(client_factory(),masters,resolved['instrument_token'],now,cache,
+                        float(get('weak','18')),float(get('strong','25')))
     if action=='data':
         row=lookup(get('id'))
         if not row:raise ValueError('Instrument not found; search the current master')
         # Unsupported providers do not even instantiate a Kite client.
         preliminary=resolve(row,[],now)
         if preliminary['status'] in {'DATA PROVIDER REQUIRED','DATED CONTRACT REQUIRED'}:return preliminary
-        result=load_chart(row,client_factory(),master_loader(),now,get('frame','30minute'),cache,repo.state(account)['settings'].get('scripts',{}))
+        result=load_chart(row,client_factory(),master_loader(),now,get('frame','30minute'),cache,repo.state(account)['settings'].get('scripts',{}),
+                          months=int(get('months','0')),interval=get('interval','day'))
         verified=result.get('instrument') or {}
         if verified.get('provider')=='KITE' and row['id'].startswith('SEED:'):
             repo.bind(account,row['id'],verified)

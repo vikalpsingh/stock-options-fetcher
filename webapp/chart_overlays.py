@@ -63,12 +63,12 @@ def harmonics(bars):
     return sorted(patterns,key=lambda p:p['confirmed_at'])[-12:]
 
 
-def overlays(candles, atr, rsi, enabled):
+def overlays(candles, atr, rsi, enabled, *, limit=500):
     result=dict(lines=[],patterns=[],messages=[])
     if not candles:return result
     closes=[b['close'] for b in candles]
     def line(name,values,color):
-        result['lines'].append(dict(name=name,color=color,data=[dict(time=b['time'],value=v) for b,v in zip(candles,values) if v is not None][-500:]))
+        result['lines'].append(dict(name=name,color=color,data=[dict(time=b['time'],value=v) for b,v in zip(candles,values) if v is not None][-limit:]))
     if enabled.get('hull'):
         values=hull(closes); line('Hull 55',values,'#35cba4'); line('Hull lag 2',[None,None]+values[:-2],'#d7a663')
         result['messages'].append('Hull Suite: HMA 55, close, current timeframe; band edges shown. Higher-timeframe mode and alerts are not enabled.')

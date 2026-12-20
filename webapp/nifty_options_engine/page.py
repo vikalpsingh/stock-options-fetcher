@@ -45,6 +45,10 @@ def execute_action(path, form, account, db_path, config, context_loader, broker_
                    ('mode','lots','expiry','short_pe','hedge_pe','short_ce','hedge_ce','include_pe','include_ce')):
                 raise PermissionError('AI candidate changed; analyze the selected pair again.')
         context = context_loader(selection)
+        if get('balance_source'):
+            from .balance_preview import verify
+            selection['balance_source'] = get('balance_source')
+            verify(selection, context, config)
         invalidate_changed_lot_reviews(db_path, account, selection)
         ticket = build_ticket(selection, context, config, for_execution=False)
         if not ticket['eligible']:
@@ -57,6 +61,9 @@ def execute_action(path, form, account, db_path, config, context_loader, broker_
     if record.get('kind') != 'BASKET':
         raise PermissionError('This execution does not belong to NIFTY 2.0.')
     require_test_safe_execution(record['mode'], test_mode)
+    tick = path == '/nifty-2/reconcile' and get('balance_tick') == 'yes'
+    if tick and not record.get('balance_auto_until'):
+        raise PermissionError('No automatic balance entry approved.')
     if record['mode'] == 'LIVE':
         if path != '/nifty-2/reconcile' and get('live_ack') != 'PLACE LIVE ORDERS':
             raise PermissionError('Type PLACE LIVE ORDERS to confirm a real broker submission.')
@@ -77,6 +84,14 @@ def execute_action(path, form, account, db_path, config, context_loader, broker_
             raise PermissionError('Broker account or live acknowledgement changed since review.')
         if stage.startswith('EXIT'):
             return approve_exit(current, context, close_hedges=stage == 'EXIT_HEDGES')
+        if stage == 'ENTRY' and current['preview']['selection'].get('balance_source'):
+            from .balance_preview import verify
+            verify(current['preview']['selection'], context, config)
+            if get('balance_auto') == 'yes':
+                current['balance_auto_until'] = (datetime.now(timezone.utc) + timedelta(seconds=120)).isoformat()
+        if stage == 'SELL' and tick:
+            from .balance_preview import prepare_auto_sell
+            prepare_auto_sell(current, context)
         return approve_entry(current, context, config)
 
     if path == '/nifty-2/start':
@@ -93,6 +108,17 @@ def execute_action(path, form, account, db_path, config, context_loader, broker_
         record = submit_basket_hedges(repo, account, record['id'], broker, validate, ack)
     elif path == '/nifty-2/reconcile':
         record = reconcile_basket(repo, account, record['id'], broker)
+        if tick and record['state'] == 'HEDGE_FILLED':
+            # Consent was saved atomically with the BUY claim. Only this
+            # explicit popup poll can advance it, never routine reconciliation.
+            try:
+                record = confirm_basket_shorts(repo, account, record['id'], broker, validate, True)
+            except PermissionError:
+                record = repo.get(account, record['id'])
+                if record['state'] == 'HEDGE_FILLED':
+                    record['balance_auto_until'] = ''
+                    record['note'] = 'Automatic SELL paused. Check approval time, CMP, coverage and risk before manual review.'
+                    record = repo.save(record)
     elif path == '/nifty-2/confirm-sell':
         record = confirm_basket_shorts(repo, account, record['id'], broker, validate, ack)
     elif path == '/nifty-2/close-basket':

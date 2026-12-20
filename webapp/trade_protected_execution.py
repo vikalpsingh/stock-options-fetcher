@@ -128,6 +128,13 @@ class ProtectedExecutionRepository:
                 if other["mode"] != record["mode"] or other["state"] in {"REVIEW", "CLOSED"}:
                     continue
                 other_symbols = {leg["tradingsymbol"] for leg in other["preview"]["order_payloads"]}
+                # BANKNIFTY and NIFTY must not concurrently spend the same account
+                # budget. Restrict new index shorts only, never protective BUYs or exits.
+                if (record["mode"] == "LIVE" and {"BANKNIFTY","NIFTY_PLUS"}.intersection((record.get("origin"), other.get("origin")))
+                        and any(l["payload"]["transaction_type"] == "SELL" for l in record["legs"])):
+                    indexes = ("BANKNIFTY", "NIFTY", "FINNIFTY", "MIDCPNIFTY")
+                    if any(s.startswith(indexes) for s in symbols) and any(s.startswith(indexes) for s in other_symbols):
+                        raise PermissionError("Reconcile the active index basket before reserving shared risk.")
                 if symbols & other_symbols:
                     raise PermissionError("A contract is already reserved by an execution. Reconcile it first.")
             updated = {**record, "version": record["version"] + 1, "state": "VALIDATED"}
@@ -491,7 +498,7 @@ def reconcile_basket(repo, account, eid, broker):
     return repo.save(record)
 
 
-def confirm_basket_shorts(repo, account, eid, broker, validator, acknowledged=False):
+def confirm_basket_shorts(repo, account, eid, broker, validator, acknowledged=False, *, one_at_a_time=False):
     if not acknowledged:
         raise PermissionError("Renewed risk acceptance is required before SELL.")
     record = reconcile_basket(repo, account, eid, broker)
@@ -524,7 +531,8 @@ def confirm_basket_shorts(repo, account, eid, broker, validator, acknowledged=Fa
         record = repo.save(record)  # compare-and-swap prevents duplicate concurrent SELL
         _basket_order(record, record["legs"][index], broker)
         record = repo.save(record)
-        if record["legs"][index]["status"] == "SUBMISSION_UNKNOWN":
+        # BANKNIFTY reconciles each SELL before it prices the next one.
+        if one_at_a_time or record["legs"][index]["status"] == "SUBMISSION_UNKNOWN":
             break
     return record
 

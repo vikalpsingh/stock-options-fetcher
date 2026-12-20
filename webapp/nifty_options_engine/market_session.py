@@ -16,15 +16,30 @@ HOLIDAYS = {'2026-'+day: name for day, name in [
 SPECIAL = {'2026-11-08': ('14:20','15:40')}
 
 
+_calendar_2027=None
+
+
+def install_2027(dates,checked,source):
+    global _calendar_2027
+    _calendar_2027=(dict(dates),checked,source)
+
+
+def calendar_2027():
+    record=_calendar_2027
+    return record if record and record[1]==datetime.now(IST).date() else None
+
+
 def get_nse_market_session(now_ist):
     now = now_ist.replace(tzinfo=IST) if now_ist.tzinfo is None else now_ist.astimezone(IST)
     day = now.date()
+    extension=calendar_2027()
+    holidays={**HOLIDAYS,**extension[0]} if extension else HOLIDAYS
     def hours(d):
-        if d.year != 2026:
+        if d.year != 2026 and not (extension and d.year==2027):
             return None
         if d.isoformat() in SPECIAL:
             return SPECIAL[d.isoformat()]
-        if d.weekday() >= 5 or d.isoformat() in HOLIDAYS:
+        if d.weekday() >= 5 or d.isoformat() in holidays:
             return ()
         # F&O normal close extended to 15:40 from August 2026.
         return ('09:15', '15:40' if d.isoformat() >= '2026-08-03' else '15:30')
@@ -41,16 +56,16 @@ def get_nse_market_session(now_ist):
     h = hours(day)
     opened = bool(h and time.fromisoformat(h[0]) <= now.time().replace(tzinfo=None) < time.fromisoformat(h[1]))
     after = bool(h and now.time().replace(tzinfo=None) >= time.fromisoformat(h[1]))
-    reason = ('CALENDAR_UNKNOWN' if h is None else 'NSE_HOLIDAY' if day.isoformat() in HOLIDAYS
+    reason = ('CALENDAR_UNKNOWN' if h is None else 'NSE_HOLIDAY' if day.isoformat() in holidays
               else 'WEEKEND' if not h else 'SPECIAL_SESSION' if opened and day.isoformat() in SPECIAL
               else 'REGULAR_SESSION' if opened else 'AFTER_MARKET' if after
               else 'PRE_OPEN' if time(9) <= now.time().replace(tzinfo=None) < time(9,15) else 'PRE_MARKET')
     return dict(status='MARKET_OPEN' if opened else 'SESSION_UNKNOWN' if h is None else 'MARKET_CLOSED',
-        reason=reason, holiday_name=HOLIDAYS.get(day.isoformat()), regular_session_open=opened,
+        reason=reason, holiday_name=holidays.get(day.isoformat()), regular_session_open=opened,
         new_entries_allowed=opened, last_trading_date=neighbor(-1,after),
         next_trading_date=neighbor(1,bool(h and not after and not opened)),
         session_date=day.isoformat(), open_time=h[0] if h else None, close_time=h[1] if h else None,
-        special_session=day.isoformat() in SPECIAL, asof=now.isoformat(), source=CALENDAR_SOURCE)
+        special_session=day.isoformat() in SPECIAL, asof=now.isoformat(), source=extension[2] if extension and day.year==2027 else CALENDAR_SOURCE)
 
 
 def validate_market_data_freshness(market_session, spot_quote, daily_candles, intraday_candles, max_age=30):

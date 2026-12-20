@@ -1,0 +1,26 @@
+"""Server-selected desk identity. Never derive ownership from a request payload."""
+from dataclasses import dataclass
+
+
+@dataclass(frozen=True)
+class IndexDesk:
+    symbol: str
+    spot: str
+    origin: str
+    title: str
+    route: str
+    gaps: tuple
+    gap: int
+
+    @property
+    def paper(self):
+        return self.origin+'/PAPER/'
+
+
+BANK=IndexDesk('BANKNIFTY','NSE:NIFTY BANK','BANKNIFTY','BANKNIFTY','banknifty',(500,600,700,800,900),600)
+PLUS=IndexDesk('NIFTY','NSE:NIFTY 50','NIFTY_PLUS','NIFTY+','nifty-plus',(100,200,300,400,500),200)
+
+
+def spec(market):
+    return PLUS if market.get('underlying')=='NIFTY' else BANK
+

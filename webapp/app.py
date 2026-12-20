@@ -1509,9 +1509,10 @@ PROFILE_TAB_OPTIONS: tuple[tuple[str, str, str], ...] = (
     ("income", "INCOME", "Strategy"),
     ("nifty-income", "Nifty Income Legacy", "Strategy"),
     ("nifty-2", "NIFTY", "Strategy"),
+    ("banknifty", "BANKNIFTY", "Strategy"),
     ("nifty3", "NIFTY 3.0", "Strategy"),
     ("agentic-dhan", "AgenticDhan", "Strategy"),
-    ("nifty-grow", "NIFTYGrow", "Strategy"),
+    ("nifty-grow", "NIFTY+", "Strategy"),
     ("commodity", "Commodity", "Strategy"),
     ("analytics", "Analytics", "Tools"),
     ("gpt", "GPT", "Tools"),
@@ -1526,6 +1527,7 @@ DEFAULT_PROFILE_VISIBLE_TABS: tuple[str, ...] = (
     "trade",
     "place",
     "order-management",
+    "banknifty",
     "nifty3",
 )
 ALWAYS_VISIBLE_PROFILE_TABS: tuple[str, ...] = ("home", "kite-setup")
@@ -1541,6 +1543,8 @@ def normalize_profile_visible_tabs(value: Any) -> list[str]:
     allowed = set(PROFILE_TAB_IDS)
     normalized: list[str] = []
     for tab_id in raw_tabs:
+        if tab_id == 'nifty-plus':
+            tab_id = 'nifty-grow'
         if tab_id in allowed and tab_id not in normalized:
             normalized.append(tab_id)
     if value is None:
@@ -1632,6 +1636,8 @@ def load_kite_profiles() -> dict[str, dict[str, Any]]:
                 saved_profile.get("NIFTY_GROW_ENABLED"),
                 default_nifty_grow_enabled_for_profile(name),
             )
+            merged["NIFTY_PLUS_LIVE_ENABLED"] = saved_profile.get("NIFTY_PLUS_LIVE_ENABLED") is True
+            merged["BANKNIFTY_LIVE_ENABLED"] = saved_profile.get("BANKNIFTY_LIVE_ENABLED") is True
             merged["VISIBLE_TABS"] = normalize_profile_visible_tabs(saved_profile.get("VISIBLE_TABS"))
             profiles[name] = merged
     return profiles
@@ -1688,6 +1694,10 @@ def save_kite_profile(profile_name: str, values: dict[str, Any]) -> dict[str, An
             values.get("NIFTY_GROW_ENABLED"),
             default_nifty_grow_enabled_for_profile(clean_name),
         )
+    if "NIFTY_PLUS_LIVE_ENABLED" in values:
+        current["NIFTY_PLUS_LIVE_ENABLED"] = values["NIFTY_PLUS_LIVE_ENABLED"] is True
+    if "BANKNIFTY_LIVE_ENABLED" in values:
+        current["BANKNIFTY_LIVE_ENABLED"] = values["BANKNIFTY_LIVE_ENABLED"] is True
     if "VISIBLE_TABS" in values:
         current["VISIBLE_TABS"] = normalize_profile_visible_tabs(values.get("VISIBLE_TABS"))
         current["NIFTY_INCOME_ENABLED"] = bool(set(current["VISIBLE_TABS"]) & {"nifty-2", "nifty-income", "nifty-grow"})
@@ -20422,6 +20432,57 @@ def run_nifty_intraday_monitors(only_account=None, force=False, routine_enabled=
     return results
 
 
+def run_banknifty_recovery():
+    from banknifty import nse_reference
+    now = datetime.now(INDIA_TIME_ZONE)
+    if now.year==2027:
+        nse_reference.refresh(now,calendar_only=True)
+    from banknifty.setup import policy, with_policy
+    data = load_app_settings()
+    for account in KITE_PROFILE_NAMES:
+        try:
+            worker = policy(account, with_policy(account, {}, data)).get("worker") is True
+            recover_banknifty_profile(account, exits_only=not worker)
+        except Exception as exc:
+            logger.warning("BANKNIFTY_RECOVERY_FAILED type=%s", type(exc).__name__)
+
+
+def banknifty_profile_settings(account):
+    from banknifty.setup import with_policy
+    return with_policy(account, load_kite_profiles()[account], load_app_settings())
+
+
+def recover_banknifty_profile(account, exits_only=False):
+    from banknifty.index_spec import BANK, PLUS
+    for desk in (BANK, PLUS):
+        try:
+            _recover_index_profile(account, exits_only, desk)
+        except Exception as exc:
+            logger.warning("%s_RECOVERY_FAILED type=%s",desk.origin,type(exc).__name__)
+
+
+def _recover_index_profile(account, exits_only, desk):
+    from banknifty.live import LiveJournal, authorization
+    from banknifty.service import dispatch
+    active = LiveJournal(APP_DB_PATH, account, desk).active()
+    if exits_only:
+        active = [r for r in active if r.get("background_exit") and
+                  (r.get("exit_reason") == "MANUAL" or r.get("closing_wing"))]
+    if not active:
+        return
+    client, saved = income_cash_client(account)
+    cfg = nifty_income_config()["nifty_income_v2"]
+    clock = lambda: datetime.now(INDIA_TIME_ZONE)
+    def settings():
+        result = banknifty_profile_settings(account)
+        if desk.symbol == "NIFTY":
+            result = dict(result, BANKNIFTY_LIVE_ENABLED=result.get("NIFTY_PLUS_LIVE_ENABLED") is True)
+        return result
+    permit = authorization(account, client, settings, cfg, clock,
+                            load_app_settings().get("TRADE_ENVIRONMENT", os.getenv("TRADE_ENVIRONMENT", "NORMAL")))
+    dispatch(APP_DB_PATH, account, "monitor", {"mode": "LIVE", "exits_only": exits_only}, client, [], cfg, cached_value, clock, permit=permit, desk=desk)
+
+
 def position_close_scheduler_loop(stop_event: threading.Event) -> None:
     while not stop_event.is_set():
         try:
@@ -20443,6 +20504,12 @@ def position_close_scheduler_loop(stop_event: threading.Event) -> None:
                 run_agentic_dhan_monitors()
             except Exception as exc:
                 logger.warning("AGENTIC_MONITOR_FAILED type=%s", type(exc).__name__)
+            try:
+                from banknifty.journal import tick as banknifty_paper_tick
+                banknifty_paper_tick(APP_DB_PATH, lambda account: income_cash_client(account)[0],
+                                     lambda: datetime.now(INDIA_TIME_ZONE), run_banknifty_recovery)
+            except Exception as exc:
+                logger.warning("BANKNIFTY_PAPER_TICK_FAILED type=%s", type(exc).__name__)
             close_result = run_scheduled_position_close_job()
             if close_result:
                 print(
@@ -36118,6 +36185,8 @@ def render_page(state: PageState) -> bytes:
     active_profile_hint = "Ready" if active_profile_ready else "Setup needed"
     if state.active_tab == "kite-setup":
         active_kite_values = {
+            "NIFTY_PLUS_LIVE_ENABLED": active_kite_values.get("NIFTY_PLUS_LIVE_ENABLED") is True,
+            "BANKNIFTY_LIVE_ENABLED": active_kite_values.get("BANKNIFTY_LIVE_ENABLED") is True,
             "KITE_API_KEY": state.api_key
             if state.api_key != ""
             else active_kite_values.get("KITE_API_KEY", ""),
@@ -36173,6 +36242,7 @@ def render_page(state: PageState) -> bytes:
             tab_button("positions", "Position", positions_tab_class, "primary-action"),
             tab_button("research", "Research", research_tab_class),
             tab_button("chart", "Chart", ""),
+            tab_button("banknifty", "BANKNIFTY", ""),
             tab_button("nifty3", "NIFTY 3.0", ""),
             tab_button("trade", "TRADE", trade_tab_class, "primary-action"),
             tab_button("agentic-dhan", "AgenticDhan", ""),
@@ -36193,7 +36263,7 @@ def render_page(state: PageState) -> bytes:
             tab_button("nifty-income", "Nifty Income Legacy", nifty_income_tab_class)
             if nifty_income_enabled
             else "",
-            tab_button("nifty-grow", "NIFTYGrow", nifty_grow_tab_class)
+            tab_button("nifty-grow", "NIFTY+", nifty_grow_tab_class)
             if nifty_grow_enabled
             else "",
             tab_button("commodity", "Commodity", commodity_tab_class),
@@ -36253,7 +36323,7 @@ def render_page(state: PageState) -> bytes:
             <div class="actions compact-actions">
               <button type="submit" formaction="/kite-token/save">Save Access Token</button>
             </div>
-            <p class="status">NIFTY, Nifty Income Legacy and NIFTYGrow are controlled by Profile Tab Configuration below. Select the required tabs and save this profile.</p>
+            <p class="status">NIFTY, Nifty Income Legacy and NIFTY+ are controlled by Profile Tab Configuration below. Select the required tabs and save this profile.</p>
             {render_checkbox("show_credentials", "Show credential values", False, "Reveals KITE_API_SECRET, KITE_ACCESS_TOKEN, and OPENAI_API_KEY in this local browser page.")}
           </section>
           <section class="panel kite-setup-card token-card">
@@ -36308,6 +36378,21 @@ def render_page(state: PageState) -> bytes:
           </section>
         </div>
         {render_agentic_setup_configuration(active_kite_profile)}
+        <section class="panel kite-setup-card">
+          <h3>NIFTY+ · LIVE execution</h3>
+          <input type="hidden" name="np_settings_present" value="yes">
+          <label><input type="checkbox" id="np-live" name="np_live" value="yes" {"checked" if active_kite_values.get("NIFTY_PLUS_LIVE_ENABLED") else ""}> Enable NIFTY+ entries for this profile</label>
+          <p>Uses the shared index account binding, server switch and daily approval below. NIFTY+ starts in PAPER. Keep the LIVE page open for monitoring.</p>
+          <h3>BANKNIFTY · LIVE execution</h3>
+          <input type="hidden" name="bn_settings_present" value="yes">
+          <label><input type="checkbox" id="bn-live" name="bn_live" value="yes" autocomplete="off"
+            {"checked" if active_kite_values.get("BANKNIFTY_LIVE_ENABLED") else ""}>
+            Enable LIVE entries for this Kite profile</label>
+          <p class="status">Save Kite Setup, then open <a href="/banknifty">BANKNIFTY</a> to check pending approvals.
+          PAPER remains the default. Turning this off blocks new entries and preserves exit access.</p>
+          <div id="bn-setup"></div>
+          <script>{(APP_ROOT / "banknifty" / "setup.js").read_text(encoding="utf-8-sig")}</script>
+        </section>
         {render_profile_tab_configuration(profile_visible_tabs)}"""
     env_hidden = env_hidden_fields_for_render()
     html_doc = f"""<!doctype html>
@@ -43926,6 +44011,10 @@ def render_page(state: PageState) -> bytes:
         profiles = {{}};
       }}
       const profile = profiles[kiteProfileSelect.value] || {{}};
+      const bankLive = document.getElementById('bn-live');
+      const plusLive = document.getElementById('np-live');
+      if (plusLive) plusLive.checked = profile.NIFTY_PLUS_LIVE_ENABLED === true;
+      if (bankLive) bankLive.checked = profile.BANKNIFTY_LIVE_ENABLED === true;
       setInputValue('kite-api-key', profile.KITE_API_KEY);
       setInputValue('kite-api-secret', profile.KITE_API_SECRET);
       setInputValue('kite-access-token', profile.KITE_ACCESS_TOKEN);
@@ -43959,8 +44048,8 @@ def render_page(state: PageState) -> bytes:
           ? ' Nifty Income enabled.'
           : ' Nifty Income disabled.';
         const niftyGrowStatus = savedVisibleTabs.includes('nifty-grow')
-          ? ' NIFTYGrow visible.'
-          : ' NIFTYGrow hidden.';
+          ? ' NIFTY+ visible.'
+          : ' NIFTY+ hidden.';
         kiteProfileNoteStatus.textContent = (ready
           ? 'profile ready for login, quotes, and order actions.'
           : 'profile needs API key, secret, and today\\'s access token.') + niftyStatus + niftyGrowStatus;
@@ -44184,8 +44273,9 @@ def render_page(state: PageState) -> bytes:
           'nifty-2': '/nifty-2',
           'agentic-dhan': '/agentic-dhan',
           'chart': '/chart',
+          'banknifty': '/banknifty',
           'nifty3': '/nifty3',
-          'nifty-grow': '/nifty-grow',
+          'nifty-grow': '/nifty-plus',
           investing: '/investing',
           equity: '/equity',
           ipo: '/ipo',
@@ -47246,6 +47336,9 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 state.message='INCOME refresh unavailable ('+type(exc).__name__+'). Any displayed results are saved, not a fresh execution approval.'
             self.send_page(state)
             return
+        if parsed_url.path == "/banknifty":
+            self.send_banknifty()
+            return
         if parsed_url.path == "/nifty3" or parsed_url.path.startswith("/nifty3/"):
             self.send_nifty3(parse_qs(parsed_url.query, keep_blank_values=True), parsed_url.path)
             return
@@ -47285,27 +47378,12 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             self.send_page(state)
             return
         if parsed_url.path == "/nifty-grow":
-            if not kite_profile_nifty_grow_enabled():
-                self.send_page(
-                    PageState(
-                        active_tab="kite-setup",
-                        error=(
-                            f"NIFTYGrow is disabled for Kite profile {selected_kite_profile_name()}. "
-                            "Enable NIFTYGrow in Kite Setup to open this strategy."
-                        ),
-                    )
-                )
-                return
-            state = PageState(active_tab="nifty-grow")
-            try:
-                state.nifty_grow_snapshot, state.console_log = call_with_console(
-                    nifty_grow_snapshot,
-                    False,
-                )
-                state.message = "Loaded cached NIFTYGrow tactical model."
-            except Exception as exc:
-                state.nifty_grow_error = f"{friendly_external_error(exc, 'NIFTYGrow')}\n\n{traceback.format_exc()}"
-            self.send_page(state)
+            self.send_response(302)
+            self.send_header("Location", "/nifty-plus")
+            self.end_headers()
+            return
+        if parsed_url.path == "/nifty-plus":
+            self.send_banknifty(plus=True)
             return
         if parsed_url.path == "/income/pe-quote":
             query = parse_qs(parsed_url.query, keep_blank_values=True)
@@ -47617,6 +47695,32 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             return
         if not self.is_authenticated():
             self.send_login()
+            return
+        if request_path == "/banknifty/setup":
+            from banknifty.setup import handle
+            origin = urlparse(self.headers.get("Origin", ""))
+            if not origin.netloc or origin.netloc != self.headers.get("Host") or self.headers.get("X-Bank-Setup") != "1":
+                self.send_json({"error": "Use Kite Setup on this site."})
+                return
+            try:
+                payload = json.loads(first(form, "payload"))
+                result = handle(payload["account"], payload, load_kite_profiles(), load_app_settings,
+                                save_app_settings, SETTINGS_LOCK, lambda: datetime.now(INDIA_TIME_ZONE), income_cash_client)
+                index = nifty_income_config()["nifty_income_v2"]
+                result["risk_cap"] = min(60000, index["max_total_nifty_defined_loss_inr"])
+                result["index_live"] = index.get("live_enabled") is True
+                result["normal"] = str(load_app_settings().get("TRADE_ENVIRONMENT", os.getenv("TRADE_ENVIRONMENT", "NORMAL"))).upper() == "NORMAL"
+                self.send_json(result)
+            except ValueError as exc:
+                self.send_json({"error": str(exc) if type(exc) is ValueError else "Invalid setup request."})
+            except Exception:
+                self.send_json({"error": "Unable to verify BANKNIFTY settings. Reload Kite Setup."})
+            return
+        if request_path.startswith("/nifty-plus/"):
+            self.send_banknifty(request_path.rsplit("/", 1)[-1], form, plus=True)
+            return
+        if request_path.startswith("/banknifty/"):
+            self.send_banknifty(request_path.rsplit("/", 1)[-1], form)
             return
         if request_path.startswith("/nifty3/"):
             self.send_nifty3(form, request_path)
@@ -48407,6 +48511,18 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                     if agent_enabled and "agentic-dhan" not in state.profile_visible_tabs:
                         state.profile_visible_tabs.append("agentic-dhan")
                 profile_values = kite_profile_values_from_state(state)
+                if first(form, "bn_settings_present") == "yes":
+                    if first(form, "kite_profile") != profile_name:
+                        raise ValueError("Select a valid Kite profile before changing LIVE settings.")
+                    if first(form, "np_settings_present") == "yes":
+                        profile_values["NIFTY_PLUS_LIVE_ENABLED"] = first(form, "np_live") == "yes"
+                        if profile_values["NIFTY_PLUS_LIVE_ENABLED"] and "nifty-grow" not in profile_values["VISIBLE_TABS"]:
+                            profile_values["VISIBLE_TABS"].append("nifty-grow")
+                            state.profile_visible_tabs = profile_values["VISIBLE_TABS"]
+                    profile_values["BANKNIFTY_LIVE_ENABLED"] = first(form, "bn_live") == "yes"
+                    if profile_values["BANKNIFTY_LIVE_ENABLED"] and "banknifty" not in profile_values["VISIBLE_TABS"]:
+                        profile_values["VISIBLE_TABS"].append("banknifty")
+                        state.profile_visible_tabs = profile_values["VISIBLE_TABS"]
                 saved_profile_values = save_kite_profile(profile_name, profile_values)
                 apply_kite_profile_to_env(saved_profile_values)
                 save_env_values(
@@ -51569,6 +51685,105 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(content)
 
+    def send_banknifty(self, action=None, form=None, *, plus=False):
+        from banknifty.index_spec import BANK, PLUS
+        desk = PLUS if plus else BANK
+        def settings(account):
+            result = banknifty_profile_settings(account)
+            if plus:
+                result = dict(result, BANKNIFTY_LIVE_ENABLED=result.get("NIFTY_PLUS_LIVE_ENABLED") is True)
+            return result
+        from urllib.parse import urlparse
+        from banknifty.ui import render
+        account = selected_kite_profile_name()
+        visible = kite_profile_visible_tabs(account)
+        if not (kite_profile_nifty_grow_enabled(account) if plus else "banknifty" in visible):
+            self.send_json({"error": f"Enable {desk.title} in Kite Setup for this profile."})
+            return
+        if action is None:
+            if plus:
+                from banknifty import nse_reference
+                nse_reference.refresh(datetime.now(INDIA_TIME_ZONE))
+            content = render([(k,v) for k,v,_ in PROFILE_TAB_OPTIONS if k in visible], account,desk)
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+            return
+        if urlparse(self.headers.get("Origin", "")).netloc != self.headers.get("Host", ""):
+            self.send_json({"error": "Same-origin request required."})
+            return
+        try:
+            from banknifty.service import dispatch
+            body = json.loads(first(form, "payload") or "{}")
+            if body.get("account") != account:
+                raise PermissionError("Profile changed. Reload the selected index page.")
+            if plus and action == "reference":
+                from banknifty import nse_reference
+                now = datetime.now(INDIA_TIME_ZONE)
+                if body.get("refresh") is True:
+                    nse_reference.refresh(now)
+                self.send_json(nse_reference.status(now))
+                return
+            if action == "preferences":
+                from banknifty.strategy import preferences
+                from banknifty.journal import Journal
+                self.send_json(preferences(Journal(APP_DB_PATH,account,desk),body if body.get("save") is True else None))
+                return
+            if action == "replay":
+                from banknifty.research import replay
+                self.send_json({"report": replay(body["samples"])})
+                return
+            if action == "activation":
+                from banknifty.live import activation_report
+                saved = settings(account)
+                try:
+                    client = income_cash_client(account)[0]
+                except Exception:
+                    client = None
+                self.send_json(activation_report(APP_DB_PATH, account, client, saved,
+                    nifty_income_config()["nifty_income_v2"], datetime.now(INDIA_TIME_ZONE),
+                    load_app_settings().get("TRADE_ENVIRONMENT", os.getenv("TRADE_ENVIRONMENT","NORMAL")),
+                    scheduler_master_state().get("enabled", True)))
+                return
+            live = body.get("mode") == "LIVE"
+            try:
+                client, saved = income_cash_client(account) if live or action != "history" else (None, {})
+                master = cached_kite_instruments(client,"NFO") if action not in ("monitor","close","history","mtm","chart-history","long-frames") else []
+            except Exception:
+                from nifty_options_engine.market_session import get_nse_market_session
+                if action not in ("scan","preview","movement") or get_nse_market_session(datetime.now(INDIA_TIME_ZONE))["status"] != "MARKET_CLOSED":
+                    raise
+                client, saved, master = None, {}, []
+            from banknifty.live import authorization
+            permit = authorization(account,client,lambda: settings(account),nifty_income_config()["nifty_income_v2"],
+                                   lambda: datetime.now(INDIA_TIME_ZONE),
+                                   load_app_settings().get("TRADE_ENVIRONMENT",os.getenv("TRADE_ENVIRONMENT","NORMAL"))) if live else None
+            def advisor(prompt, facts, schema):
+                return call_openai_responses_api(env_value("OPENAI_API_KEY"),env_value("OPENAI_MODEL") or DEFAULT_OPENAI_MODEL,
+                                                 prompt, facts, schema=schema,timeout=25)[0]
+            index_config = nifty_income_config()["nifty_income_v2"]
+            if plus:
+                from banknifty import nse_reference
+                now = datetime.now(INDIA_TIME_ZONE)
+                if action in ("scan","preview"):
+                    nse_reference.refresh(now)
+                index_config = dict(index_config, nifty_weights=nse_reference.current(now))
+                if live and action in ("review","enter") and not scheduler_master_state().get("enabled",True):
+                    def unavailable():
+                        raise ValueError("Enable the scheduler for automatic exits.")
+                    permit.background=unavailable
+            answer = dispatch(APP_DB_PATH,account,action,body,client,master,index_config,
+                              cached_value,lambda: datetime.now(INDIA_TIME_ZONE),advisor,permit=permit if live else None,desk=desk)
+            self.send_json(answer)
+        except (ValueError,PermissionError) as exc:
+            self.send_json({"error":str(exc) if type(exc) in (ValueError, PermissionError) else "Invalid BANKNIFTY evidence."})
+        except Exception as exc:
+            logger.warning("%s_REQUEST_FAILED type=%s",desk.origin,type(exc).__name__)
+            self.send_json({"error":desk.title+" request unavailable. Check Kite Setup and refresh the journal."})
+
     def send_nifty3(self, form=None, path="/nifty3") -> None:
         from nifty3.repository import Repository
         from nifty3.service import dispatch
@@ -51702,6 +51917,16 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 form = {**form, "mode": [saved_mode(load_app_settings(), account, datetime.now(INDIA_TIME_ZONE))]}
             if not kite_profile_nifty_income_enabled(account):
                 raise PermissionError("Enable Nifty Income for this profile in Kite Setup first.")
+            if action == "/nifty-2/preview" and "payoff_selection" in form:
+                from nifty_options_engine.payoff_selection import selected_view
+                try:
+                    markup = selected_view(json.loads(first(form, "payoff_selection")), account,
+                        datetime.now(INDIA_TIME_ZONE), nifty_income_config()["nifty_income_v2"])
+                except (ValueError, KeyError, TypeError, AttributeError, ArithmeticError, IndexError):
+                    self.send_json({"error": "Selection unavailable. Refresh positions."})
+                    return
+                self.send_json({"html": markup})
+                return
             from nifty_options_engine.ai_advisor import AdvisorStore, NiftyOptionsAdvisor, public_result
             ai_store = AdvisorStore(APP_DB_PATH)
             if action == "/nifty-2/gpt/decision/latest":
@@ -51767,6 +51992,24 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 message = "NIFTY loss cap saved. Unsubmitted reviews cleared; review again using the new risk budget."
             stage = "NFO instrument master"
             instruments = cached_kite_instruments(kite, "NFO")
+            if action in {'/nifty-2/hedge/preview', '/nifty-2/hedge/submit', '/nifty-2/hedge/status'}:
+                from urllib.parse import urlparse
+                from nifty_options_engine.hedge_repair import dispatch, RepairError
+                try:
+                    if urlparse(self.headers.get('Origin', '')).netloc != self.headers.get('Host', ''):
+                        raise RepairError('Same-origin hedge request required.')
+                    allowed = (not test_mode and config['enabled'] and config['live_enabled']
+                               and profile.get('KITE_CONFIRM_LIVE_ORDER') == 'YES')
+                    result = dispatch(APP_DB_PATH, account, action.rsplit('/', 1)[-1],
+                        json.loads(first(form, 'payload')), kite, instruments,
+                        KiteBrokerAdapter(kite=kite, paper_trading=False, account_id=account), allowed)
+                except RepairError as exc:
+                    result = {'error': str(exc)}
+                except Exception as exc:
+                    logger.warning('NIFTY_REPAIR_FAILED type=%s', type(exc).__name__)
+                    result = {'error': 'Hedge response unavailable. Check Kite orders before retrying.'}
+                self.send_json(result)
+                return
             if action and action.startswith('/nifty-2/selected-close/'):
                 from urllib.parse import urlparse
                 from nifty_options_engine.manual_position_close import dispatch as close_selected
@@ -51810,7 +52053,9 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 context = load_market_context(kite, account, APP_DB_PATH, selection, config,
                     datetime.now(INDIA_TIME_ZONE), instruments,
                     live_ack_enabled=profile.get("KITE_CONFIRM_LIVE_ORDER") == "YES",
-                    cache=directional_cache, mmi=mmi_direction)
+                    cache=directional_cache, mmi=mmi_direction,
+                    quote_clock=(lambda: datetime.now(INDIA_TIME_ZONE)) if
+                    ("balance_preview" in form or "balance_source" in form or selection.get("balance_source")) else None)
                 context["mmi"] = {"value": mood_value, "signal": mmi_direction, "asof": mood.get("timestamp"), "source": "Existing MMI service"}
                 if selection.get("mode") == "LIVE":
                     # Reuse existing regime/event/confidence vetoes, refreshed at
@@ -51823,6 +52068,38 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                     context["now"] = datetime.now(INDIA_TIME_ZONE)
                     context["market_open"] = context["market_open"] and (9, 15) <= (context["now"].hour, context["now"].minute) < (15, 30)
                 return context
+            if action == "/nifty-2/preview" and "balance_preview" in form:
+                from nifty_options_engine.balance_preview import resolve, compare, BalanceError
+                try:
+                    proposal = json.loads(first(form, "balance_preview"))
+                    mode = saved_mode(load_app_settings(), account, datetime.now(INDIA_TIME_ZONE))
+                    selection, pair = resolve(proposal, instruments, mode, config)
+                    snapshot = context_loader(selection)
+                    result = compare(proposal, selection, pair, snapshot)
+                except BalanceError as exc:
+                    result = {"error": str(exc)}
+                except Exception:
+                    result = {"error": "Balance preview unavailable. Refresh positions and check Kite connectivity."}
+                self.send_json(result)
+                return
+            if ((action == "/nifty-2/reconcile" and first(form, "balance_tick") == "yes") or
+                    (action == "/nifty-2/start" and first(form, "balance_auto") == "yes")):
+                from urllib.parse import urlparse
+                from nifty_options_engine.balance_preview import progress
+                if urlparse(self.headers.get("Origin", "")).netloc != self.headers.get("Host", ""):
+                    self.send_json({"error": "Same-origin balance request required."})
+                    return
+                try:
+                    record, _ = execute_action(action, form, account, APP_DB_PATH, config, context_loader,
+                        lambda mode: KiteBrokerAdapter(kite=kite, paper_trading=mode == "PAPER", account_id=account), test_mode)
+                    logger.info("NIFTY_BALANCE action=%s mode=%s state=%s execution=%s",
+                                action, record["mode"], record["state"], record["id"])
+                    result = progress(record)
+                except Exception as exc:
+                    logger.warning("NIFTY_BALANCE_FAILED action=%s type=%s", action, type(exc).__name__)
+                    result = {"error": "Entry paused. Check acknowledgement, risk and Kite orders. Reconcile before retrying."}
+                self.send_json(result)
+                return
             if action and action not in {"/nifty-2/preview", "/nifty-2/gpt/analyze"}:
                 try:
                     record, ticket = execute_action(action, form, account, APP_DB_PATH, config,

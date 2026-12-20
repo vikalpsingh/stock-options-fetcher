@@ -69,7 +69,7 @@ def load_market_context(kite, account, db_path, selection, config, now, instrume
     spot_quote = quotes.get("NSE:NIFTY 50") or {}
     from .market_session import get_nse_market_session
     if quote_clock is not None:
-        # NIFTY 3 only. Compare broker timestamps to receipt, not request start.
+        # NIFTY 3 and NIFTY 2 balance reviews. Compare broker timestamps to receipt, not request start.
         from app_time import is_quote_fresh
         now = quote_clock()
         selected = ['NSE:NIFTY 50'] + ['NFO:'+selection[k] for k in
