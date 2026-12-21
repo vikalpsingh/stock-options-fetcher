@@ -2109,7 +2109,7 @@ class PeSellStrategyTests(unittest.TestCase):
             patch.object(app, "cached_kite_quote", return_value={"NSE:TEST": {"last_price": 100}}),
             patch.object(app, "cached_kite_instruments", return_value=instruments),
         ):
-            rows, adjustments = app.cap_trading_option_rows_by_otm([row], object())
+            rows, adjustments = app.cap_trading_option_rows_by_otm([row], object(), max_otm_percent=12.5)
         self.assertEqual(rows[0]["tradingsymbol"], "TEST26JUN112CE")
         self.assertTrue(adjustments[0]["adjusted"])
         self.assertEqual(adjustments[0]["original_symbol"], "TEST26JUN130CE")
@@ -2150,7 +2150,7 @@ class PeSellStrategyTests(unittest.TestCase):
             patch.object(app, "cached_kite_quote", return_value={"NSE:TEST": {"last_price": 100}}),
             patch.object(app, "cached_kite_instruments", return_value=instruments),
         ):
-            rows, adjustments = app.cap_trading_option_rows_by_otm([row], object())
+            rows, adjustments = app.cap_trading_option_rows_by_otm([row], object(), max_otm_percent=12.5)
         self.assertEqual(rows[0]["tradingsymbol"], "TEST26JUN88PE")
         self.assertTrue(adjustments[0]["adjusted"])
         self.assertEqual(adjustments[0]["otm_percent"], 12.0)

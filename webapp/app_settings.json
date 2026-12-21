@@ -224,9 +224,9 @@
     "enabled": true,
     "end_time": "15:15",
     "interval_minutes": 15,
-    "last_run_at": "18 Dec 2026 15:15:13 IST",
-    "last_slot": "15:15",
-    "last_slot_key": "2026-12-18:15:15",
+    "last_run_at": "21 Dec 2026 11:30:09 IST",
+    "last_slot": "11:30",
+    "last_slot_key": "2026-12-21:11:30",
     "loss_limit_evaluations": [
       {
         "action": "NO_ACTION",
@@ -297,26 +297,14 @@
         "triggered": false
       }
     ],
-    "message": "NSE market timestamp verified at 15:15:14 IST. Missing BUY/SELL close orders placed: 0; loss/hard-stop overrides: 0; strict PE exits: 0; existing close orders skipped: 0; protected contracts skipped: 0; errors: 1.  Submission failed: NIFTY27JAN26500CE: Multiple outstanding contract orders; reconcile duplicates before closing.. No automatic retry; reconcile broker orders before retrying. Proposed LIMIT details (not fill confirmation): NIFTY27JAN25000PE: LIMIT 58.30 (BUY at 50% below min_ltp_average_price) [AUTO CLOSE COVER: BUY 195 NIFTY27JAN25000PE at 58.30; NIFTY 50% below min(LTP, average entry price). Average 173.63, fresh LTP 116.65. Probability state SAFE: Strike is comfortably outside expected move and touch probability is low.]; NIFTY27JAN26500CE: LIMIT 106.15 (BUY at 50% below min_ltp_average_price) [AUTO CLOSE COVER: BUY 195 NIFTY27JAN26500CE at 106.15; NIFTY 50% below min(LTP, average entry price). Average 212.33, fresh LTP 224.40. Probability state SAFE: Strike is comfortably outside expected move and touch probability is low.] Aggressive risk exits downgraded to default passive close orders until trading DTE <= 9: NIFTY27JAN25000PE (trading DTE 27), NIFTY27JAN26500CE (trading DTE 27). Passive close candidates: BUY 2, SELL 0.",
+    "message": "Intraday option close-order check authentication failed: open Kite Setup, confirm the active profile, and regenerate today's access token.",
     "order_count": 2,
     "paused_until": "",
     "pe_risk_evaluations": [],
     "profile": "Monika",
-    "results": [
-      {
-        "detail": "Matching pending close quantity preserved.. AUTO CLOSE COVER: BUY 195 NIFTY27JAN25000PE at 58.30; NIFTY 50% below min(LTP, average entry price). Average 173.63, fresh LTP 116.65. Probability state SAFE: Strike is comfortably outside expected move and touch probability is low.",
-        "order_id": "261218220094068",
-        "status": "SKIPPED_EXISTING",
-        "tradingsymbol": "NIFTY27JAN25000PE"
-      },
-      {
-        "detail": "Multiple outstanding contract orders; reconcile duplicates before closing.",
-        "status": "ERROR",
-        "tradingsymbol": "NIFTY27JAN26500CE"
-      }
-    ],
-    "run_count_today": 7,
-    "run_date": "2026-12-18",
+    "results": [],
+    "run_count_today": 3,
+    "run_date": "2026-12-21",
     "start_time": "09:30",
     "status": "ERROR"
   },

@@ -371,7 +371,7 @@ DISPLAY_FIELDS = [
     "validity",
     "tag",
 ]
-MAX_TRADING_ORDER_OTM_PERCENT = 12.5
+MAX_TRADING_ORDER_OTM_PERCENT = 15.0
 MAX_TOP3_CE_SELL_LOTS = 1
 MMI_URL = "https://www.tickertape.in/market-mood-index"
 DEFAULT_GPT_SHARE_URL = "https://chatgpt.com/share/6a058d56-7558-83a4-ac3d-d4ea9058b663"
@@ -1636,6 +1636,8 @@ def load_kite_profiles() -> dict[str, dict[str, Any]]:
                 saved_profile.get("NIFTY_GROW_ENABLED"),
                 default_nifty_grow_enabled_for_profile(name),
             )
+            if "TRADING_MAX_OTM_PERCENT" in saved_profile:
+                merged["TRADING_MAX_OTM_PERCENT"] = saved_profile["TRADING_MAX_OTM_PERCENT"]
             merged["NIFTY_PLUS_LIVE_ENABLED"] = saved_profile.get("NIFTY_PLUS_LIVE_ENABLED") is True
             merged["BANKNIFTY_LIVE_ENABLED"] = saved_profile.get("BANKNIFTY_LIVE_ENABLED") is True
             merged["VISIBLE_TABS"] = normalize_profile_visible_tabs(saved_profile.get("VISIBLE_TABS"))
@@ -1694,6 +1696,8 @@ def save_kite_profile(profile_name: str, values: dict[str, Any]) -> dict[str, An
             values.get("NIFTY_GROW_ENABLED"),
             default_nifty_grow_enabled_for_profile(clean_name),
         )
+    if "TRADING_MAX_OTM_PERCENT" in values:
+        current["TRADING_MAX_OTM_PERCENT"] = validate_trading_otm_cap(values["TRADING_MAX_OTM_PERCENT"])
     if "NIFTY_PLUS_LIVE_ENABLED" in values:
         current["NIFTY_PLUS_LIVE_ENABLED"] = values["NIFTY_PLUS_LIVE_ENABLED"] is True
     if "BANKNIFTY_LIVE_ENABLED" in values:
@@ -17663,10 +17667,22 @@ def default_args(no_ltp_price: bool, keep_existing_orders: bool) -> argparse.Nam
     )
 
 
+def validate_trading_otm_cap(value: Any) -> float:
+    message = "TRADING maximum OTM must be between 0.01% and 100% with at most two decimal places."
+    try:
+        cap = float(str(value).strip())
+    except ValueError:
+        raise ValueError(message) from None
+    if not 0.01 <= cap <= 100 or round(cap, 2) != cap:
+        raise ValueError(message)
+    return cap
+
+
+
 def cap_trading_option_rows_by_otm(
     rows: list[dict[str, str]],
     kite: Any,
-    max_otm_percent: float = MAX_TRADING_ORDER_OTM_PERCENT,
+    max_otm_percent: float | None = None,
 ) -> tuple[list[dict[str, str]], dict[int, dict[str, Any]]]:
     adjusted_rows = [dict(row) for row in rows]
     parsed_rows: list[tuple[int, dict[str, Any]]] = []
@@ -17679,6 +17695,10 @@ def cap_trading_option_rows_by_otm(
     if not parsed_rows:
         return adjusted_rows, {}
 
+    if max_otm_percent is None:
+        profile = load_kite_profiles().get(selected_kite_profile_name(), {})
+        max_otm_percent = profile.get("TRADING_MAX_OTM_PERCENT", MAX_TRADING_ORDER_OTM_PERCENT)
+    max_otm_percent = validate_trading_otm_cap(max_otm_percent)
     spot_keys = sorted({f"NSE:{parts['underlying']}" for _, parts in parsed_rows})
     spot_quotes = cached_kite_quote(kite, spot_keys, ttl_seconds=5)
     instruments = cached_kite_instruments(kite, "NFO")
@@ -17698,14 +17718,14 @@ def cap_trading_option_rows_by_otm(
         option_type = str(parts["option_type"]).upper()
         strike = float(parts["strike"])
         spot = quote_ltp(spot_quotes.get(f"NSE:{underlying}", {}))
-        if spot <= 0:
-            raise ValueError(f"Could not read {underlying} spot price to validate the 12.5% OTM cap.")
+        if not math.isfinite(spot) or spot <= 0:
+            raise ValueError(f"Could not read {underlying} spot price to validate the {max_otm_percent:g}% OTM cap.")
         otm_percent = (
             ((strike - spot) / spot) * 100
             if option_type == "CE"
             else ((spot - strike) / spot) * 100
         )
-        if otm_percent <= max_otm_percent:
+        if otm_percent <= max_otm_percent + 1e-10:
             adjustments[index] = {
                 "original_symbol": original_symbol,
                 "spot": spot,
@@ -17718,7 +17738,7 @@ def cap_trading_option_rows_by_otm(
         expiry = expiry_date_for_parts(parts)
         contracts = instruments_by_contract.get((underlying, option_type, expiry), [])
         if option_type == "CE":
-            strike_limit = spot * (1 + max_otm_percent / 100)
+            strike_limit = spot + spot * max_otm_percent / 100
             valid = [
                 item
                 for item in contracts
@@ -17726,17 +17746,18 @@ def cap_trading_option_rows_by_otm(
             ]
             selected = max(valid, key=lambda item: float(item.get("strike") or 0)) if valid else None
         else:
-            strike_limit = spot * (1 - max_otm_percent / 100)
+            strike_limit = spot - spot * max_otm_percent / 100
             valid = [
                 item
                 for item in contracts
-                if strike_limit <= float(item.get("strike") or 0) < spot
+                if 0 < float(item.get("strike") or 0) < spot and float(item["strike"]) >= strike_limit
             ]
             selected = min(valid, key=lambda item: float(item.get("strike") or 0)) if valid else None
         if not selected:
             raise ValueError(
-                f"{original_symbol} is {otm_percent:.2f}% OTM, above the {max_otm_percent:.1f}% cap, "
-                f"and no active {option_type} contract within the cap was found for the same expiry."
+                f"{original_symbol} is {otm_percent:.2f}% OTM, above the {max_otm_percent:g}% cap, "
+                f"and no active {option_type} contract within the cap was found for the same expiry. "
+                "Review the strike or the TRADING maximum OTM setting in Kite Setup."
             )
 
         selected_symbol = str(selected.get("tradingsymbol") or "").strip().upper()
@@ -36185,6 +36206,7 @@ def render_page(state: PageState) -> bytes:
     active_profile_hint = "Ready" if active_profile_ready else "Setup needed"
     if state.active_tab == "kite-setup":
         active_kite_values = {
+            "TRADING_MAX_OTM_PERCENT": active_kite_values.get("TRADING_MAX_OTM_PERCENT", MAX_TRADING_ORDER_OTM_PERCENT),
             "NIFTY_PLUS_LIVE_ENABLED": active_kite_values.get("NIFTY_PLUS_LIVE_ENABLED") is True,
             "BANKNIFTY_LIVE_ENABLED": active_kite_values.get("BANKNIFTY_LIVE_ENABLED") is True,
             "KITE_API_KEY": state.api_key
@@ -36343,6 +36365,11 @@ def render_page(state: PageState) -> bytes:
             <div class="setup-card-kicker">03</div>
             <div class="panel-title">ETF Buy Setup</div>
             {render_number_input("etf_buy_amount", "ETF buy amount", etf_buy_amount, "100")}
+            <label>TRADING maximum OTM (%)
+              <input id="trading-max-otm-percent" name="trading_max_otm_percent" type="number" min="0.01" max="100" step="0.01" required
+                     value="{html.escape(str(active_kite_values.get('TRADING_MAX_OTM_PERCENT', MAX_TRADING_ORDER_OTM_PERCENT)), quote=True)}">
+              <small>Applies to CE and PE on this profile. Beyond the cap, TRADING looks for a strike within it for the same expiry.</small>
+            </label>
             {render_number_input("option_sell_markup_percent", "Option SELL limit markup %", state.option_sell_markup_percent, "0.05")}
             <p class="status">Used by Trading Top 3 CE SELL and INCOME PE SELL cards. Default is 20% above fresh option LTP.</p>
             {render_number_input("intraday_hard_stop_start_dte", "Intraday hard-stop start trading DTE", state.intraday_hard_stop_start_dte, "1")}
@@ -44013,6 +44040,7 @@ def render_page(state: PageState) -> bytes:
       const profile = profiles[kiteProfileSelect.value] || {{}};
       const bankLive = document.getElementById('bn-live');
       const plusLive = document.getElementById('np-live');
+      setInputValue('trading-max-otm-percent', profile.TRADING_MAX_OTM_PERCENT ?? {MAX_TRADING_ORDER_OTM_PERCENT});
       if (plusLive) plusLive.checked = profile.NIFTY_PLUS_LIVE_ENABLED === true;
       if (bankLive) bankLive.checked = profile.BANKNIFTY_LIVE_ENABLED === true;
       setInputValue('kite-api-key', profile.KITE_API_KEY);
@@ -47559,6 +47587,8 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             state = PageState(active_tab="place")
             try:
                 load_default_trade_preview(state)
+            except ValueError as exc:
+                state.error = f"CSV trade preview: {exc}"
             except Exception as exc:
                 state.error = (
                     f"{friendly_external_error(exc, 'CSV trade preview')}\n\n"
@@ -47657,6 +47687,8 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         if parsed_url.path == "/" and not setup_issue:
             try:
                 load_default_trade_preview(state)
+            except ValueError as exc:
+                state.error = f"CSV trade preview: {exc}"
             except Exception as exc:
                 state.error = (
                     f"{friendly_external_error(exc, 'CSV trade preview')}\n\n"
@@ -48484,6 +48516,10 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 else:
                     state.message = persist_message
             elif request_path == "/kite-setup":
+                trading_cap = (
+                    validate_trading_otm_cap(first(form, "trading_max_otm_percent"))
+                    if "trading_max_otm_percent" in form else None
+                )
                 from investing.config import settings_update as investing_settings_update
                 investing_settings = investing_settings_update(form)
                 if investing_settings:
@@ -48511,6 +48547,8 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                     if agent_enabled and "agentic-dhan" not in state.profile_visible_tabs:
                         state.profile_visible_tabs.append("agentic-dhan")
                 profile_values = kite_profile_values_from_state(state)
+                if trading_cap is not None:
+                    profile_values["TRADING_MAX_OTM_PERCENT"] = trading_cap
                 if first(form, "bn_settings_present") == "yes":
                     if first(form, "kite_profile") != profile_name:
                         raise ValueError("Select a valid Kite profile before changing LIVE settings.")
