@@ -21,6 +21,15 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def test_browser_approval_to_condor(tmp_path, monkeypatch, m):
+    run_browser(tmp_path, monkeypatch, m)
+
+
+@pytest.mark.parametrize('route', ['banknifty','nifty-plus'])
+def test_scheduled_paper(tmp_path,monkeypatch,m,route):
+    run_browser(tmp_path,monkeypatch,m,route)
+
+
+def run_browser(tmp_path,monkeypatch,m,route=None):
     node = shutil.which("node")
     if not node:
         pytest.skip("Node required for browser test")
@@ -79,6 +88,8 @@ def test_browser_approval_to_condor(tmp_path, monkeypatch, m):
         def quote(self, keys):
             book = super().quote(keys)
             for key,q in book.items():
+                if route and key.startswith('NFO:') and q.get('depth',{}).get('buy'):
+                    q['last_price']=q['depth']['buy'][0]['price']+0.5
                 q["timestamp"] = NOW if weekend.is_set() else Clock.now(NOW.tzinfo)
                 if weekend.is_set() and key.startswith("NFO:") and q.get("depth",{}).get("buy"):
                     q["last_price"]=q["depth"]["buy"][0]["price"]
@@ -130,6 +141,42 @@ def test_browser_approval_to_condor(tmp_path, monkeypatch, m):
         '                if first(form, "bn_settings_present")', '                saved_profile_values = save_kite_profile(profile_name, profile_values)')),"    "),env)
     setup_html = block('          <h3>BANKNIFTY · LIVE execution','        {render_profile_tab_configuration(')
 
+    if route:
+        from banknifty import alerts
+        from banknifty.strategy import preferences
+        from banknifty.journal import Journal
+        from html import escape
+        desk = alerts.PLUS if route=='nifty-plus' else alerts.BANK
+        client = plus if desk==alerts.PLUS else kite
+        selected[0]=client
+        trend[0]='STRONG_BULL' if desk==alerts.PLUS else 'SIDEWAYS'
+        for leg in client.master[:4]:
+            leg['strike']+=1500 if leg['instrument_type']=='CE' else -1500
+            leg['tradingsymbol']=f"{desk.symbol}27JAN{leg['strike']}{leg['instrument_type']}"
+        monkeypatch.setattr('banknifty.condor.sessions',lambda *_:24)
+        monkeypatch.setattr(SDK,'place_order',lambda *a,**kw:pytest.fail('Broker submission'))
+        alert=alerts.settings(desk==alerts.BANK,'paper@example.test')
+        profiles['demo']=dict(VISIBLE_TABS=['banknifty','nifty-plus'],BANKNIFTY_ALERT=alert)
+        repo=Journal(db,'demo',desk)
+        preferences(repo,dict(revision=0,side='BOTH',lots=1,expiry=m['expiry'],
+                              basis='INR_NET_PROFIT',value=500 if desk==alerts.PLUS else 1000,
+                              risk=dict(optimizer='BALANCED',otm=4)))
+        messages=[]
+        monkeypatch.setattr(alerts,'use_ses',lambda:True)
+        monkeypatch.setattr(alerts,'send_ses',lambda address,message:messages.append(message))
+        exec(block('def banknifty_alert_loop(', 'def position_close_scheduler_loop('),env)
+        def tick():
+            # Previous interval had no signal. Verify no early rescan.
+            for delta in (20,1):
+                alerts.run_due(db,'demo',dict(enabled=True),lambda:NOW-timedelta(minutes=delta),
+                               lambda:(None,'No eligible basket'),lambda:True,desk=desk)
+            stop=threading.Event()
+            stop.wait=lambda seconds:stop.set()
+            env['banknifty_alert_loop'](stop)
+            rows=alerts.dashboard(db,'demo',desk,alert,None,True,Clock.now(NOW.tzinfo))['rows']
+            assert len(rows)==2 and rows[1]['state']=='No eligible basket'
+            return dict(state=rows[0]['state'],count=len(messages))
+
     class Handler(BaseHTTPRequestHandler):
         send_banknifty = env["send_banknifty"]
         def log_message(self,*args):
@@ -140,6 +187,20 @@ def test_browser_approval_to_condor(tmp_path, monkeypatch, m):
             self.end_headers()
             self.wfile.write(json.dumps(data).encode())
         def do_GET(self):
+            if route and self.path=="/inbox":
+                msg=messages[0]
+                body=f"""<!doctype html><meta charset=utf-8><style>
+                body{{background:#eff5f6;font:17px system-ui;color:#173847;margin:32px}}
+                article{{background:white;border:1px solid #bdd5df;border-radius:15px;padding:30px}}
+                strong{{color:#08736a}}h2{{font-size:23px}}pre{{font:17px/1.65 system-ui;white-space:pre-wrap}}</style>
+                <article><strong>Income Desk · Test inbox · Simulated delivery</strong>
+                <h2>{escape(str(msg['Subject']))}</h2>To {escape(str(msg['To']))}<hr>
+                <pre>{escape(msg.get_content())}</pre></article>"""
+                self.send_response(200)
+                self.send_header("Content-Type","text/html; charset=utf-8")
+                self.end_headers()
+                self.wfile.write(body.encode())
+                return
             if self.path=="/nifty-plus":
                 selected[0]=plus
                 return self.send_banknifty(plus=True)
@@ -156,6 +217,11 @@ def test_browser_approval_to_condor(tmp_path, monkeypatch, m):
                               '<option>demo</option></select>'+html+'<button id="save">Save</button></form>').encode())
         def do_POST(self):
             form=parse_qs(self.rfile.read(int(self.headers.get("Content-Length","0"))).decode())
+            if route and self.path=='/tick':
+                return self.send_json(tick())
+            if route and (self.path not in ('/'+route+'/preferences','/'+route+'/schedule') and
+                          json.loads(form['payload'][0]).get('mode')!='PAPER'):
+                return self.send_error(403)
             if self.path=="/kite-setup":
                 env["save_switch"](form,"demo",profiles["demo"],SimpleNamespace())
                 self.send_response(303)
@@ -213,6 +279,17 @@ def test_browser_approval_to_condor(tmp_path, monkeypatch, m):
     with ThreadingHTTPServer(("127.0.0.1",0),Handler) as server:
         threading.Thread(target=server.serve_forever,daemon=True).start()
         try:
+            if route:
+                target=Path(os.environ.get('PAPER_SCREENSHOTS',tmp_path))
+                target.mkdir(exist_ok=True)
+                subprocess.run([node,str(ROOT/'tests/scheduled_paper.cjs'),
+                                f"http://127.0.0.1:{server.server_port}",route,str(target)],check=True,timeout=95)
+                assert not kite.sent and not plus.sent
+                row,=repo.active()
+                assert row['mode']=='PAPER' and row['state']=='OPEN'
+                assert all(l['status']=='COMPLETE' and l['filled']==l['payload']['quantity']
+                           and l['payload']['tradingsymbol'] in messages[0].get_content() for l in row['legs'])
+                return
             subprocess.run([node,str(Path(__file__).with_suffix(".cjs")),
                             f"http://127.0.0.1:{server.server_port}"],check=True,timeout=100)
         finally:

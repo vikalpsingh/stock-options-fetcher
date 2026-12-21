@@ -126,7 +126,6 @@ function generateCondor(restore=false){
 async function startDesk(){
  try{
   const r=await api('preferences');
-  if(el('bnAlertStatus'))el('bnAlertStatus').textContent=r.alert_status||'Check Kite Setup';
   settingsRevision=r.revision;
   const s=r.settings;
   if(r.revision){

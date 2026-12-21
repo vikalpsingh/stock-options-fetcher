@@ -25,7 +25,6 @@ def render(navigation,account,desk=BANK):
           <details><summary>Independent wings and delta balance</summary><div class="grid">"""+advanced+"""
           <label>Preferred |Δ| difference<input id="imbalance" type="number" min="0" max="1" step="0.01" value="0.05"></label></div></details>""")
     if desk==BANK:
-        page=page.replace('<p id="configNote"', '<small>20-minute email alerts · <span id="bnAlertStatus">Checking…</span></small><p id="configNote"')
         page=page.replace('</style>', """
           #bnLoading:not([hidden]){position:fixed;bottom:calc(18px + env(safe-area-inset-bottom,0px));left:50%;
             transform:translateX(-50%);z-index:1000;display:flex;align-items:center;gap:10px;
@@ -87,6 +86,7 @@ def render(navigation,account,desk=BANK):
                      .replace('NIFTY BANK',desk.spot[4:])
                      .replace('MANUAL EXIT REQUIRED · LIVE', 'LIVE' if desk==PLUS else 'MANUAL EXIT REQUIRED · LIVE')
                      .replace('Profit and stop levels are advisory.', 'Check basket exit authorization.' if desk==PLUS else 'Profit and stop levels are advisory.')
+                     .replace('/* checks */',Path(__file__).with_name('checks.js').read_text(encoding='utf-8'))
                      .replace('/* strategy */',Path(__file__).with_name('strategy.js').read_text(encoding='utf-8-sig'))
                      .replace('/* guide */',Path(__file__).with_name('guide.js').read_text(encoding='utf-8-sig')))).encode()
 
@@ -149,6 +149,14 @@ dialog{margin:auto;width:min(720px,96vw);max-height:92vh;color:inherit}dialog::b
 </style></head><body><main data-profile="@PROFILE@"><nav>@NAV@</nav>
 <div class="row"><h1>BANKNIFTY Trading</h1><b>@PROFILE@</b><label>Execution<select id="mode" autocomplete="off"><option>PAPER</option><option>LIVE</option></select></label>
 <button id="refresh">Refresh market</button><button id="gpt" class="light">Analyze with GPT</button></div>
+<section aria-label="Scheduled basket checks">
+<div class="row"><strong>20-minute checks</strong><span id="checkStatus" role="status">Checking schedule…</span>
+<button id="startChecks" disabled>Start</button><button class="light" id="stopChecks" disabled>Stop</button>
+<label id="mailChoice" hidden><input type="checkbox" id="checkMail" autocomplete="off">Email to Kite Setup alert address</label></div>
+<small>Uses saved settings during NSE entry hours. Runs across sessions until stopped. No automatic orders.
+Select PAPER or LIVE above before rechecking. Recheck replaces unsaved inputs.</small>
+<div id="opportunity"></div><details><summary>Recent checks · last 30</summary><div id="checkHistory"></div></details>
+</section>
 <aside id="tradeFocus" aria-label="Weekly trading plan and mindset">
 <div class="weekPlan">
 <div id="entryDay"><b>Thursday</b><span>Review new entries. Check direction, hedge coverage and maximum loss.</span></div>

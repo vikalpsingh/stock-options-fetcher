@@ -127,6 +127,24 @@ def test_scan_and_email(tmp_path,monkeypatch,m):
     assert state=='Qualified' and basket['target']==1000
     assert basket['profit']>=1000 and basket['loss']<=10000
     assert len(basket['legs'])==4
+    alerts.run_due(db,'demo',dict(enabled=True),lambda:NOW,lambda:(basket,state),
+                   lambda:True,Mock(),email=False)
+    row=alerts.dashboard(db,'demo',alerts.BANK,{},None,True,NOW)['rows'][0]
+    saved=row['basket']
+    assert row['actionable'] and len(saved['legs'])==4
+    request=dict(mode='PAPER',expiry=saved['expiry'],policy=saved['policy'],side='BOTH',find=True,
+                 history_settings=dict(years=1,sessions=10,percentile=70))
+    def dispatch(action):
+        return alerts.dispatch(db,'demo',action,request,kite,kite.master,income_v2_config({}),
+                               lambda k,f,t:f(),lambda:NOW)
+    fresh=dispatch('scan')
+    with pytest.raises(ValueError,match='selection changed'):
+        alerts.verify_match(fresh,alerts.BANK,'different')
+    alerts.verify_match(fresh,alerts.BANK,saved['id'])
+    request['symbols']=basket['symbols']
+    review=dispatch('review')
+    assert review['review'] and review['selected']['id']==saved['id']
+    assert not kite.sent
     for k,v in dict(SMTP_HOST='smtp.example.com',SMTP_USER='sender@example.com',
                     SMTP_PASSWORD='mock-only',SMTP_FROM='sender@example.com',SMTP_PORT='587').items():
         monkeypatch.setenv(k,v)
@@ -147,3 +165,52 @@ def test_scan_and_email(tmp_path,monkeypatch,m):
     save(1000,100)
     assert scan()[0] is None
     assert not kite.sent
+
+
+def test_schedule_channels_history_and_isolation(tmp_path):
+    db = tmp_path/'checks.db'
+    bank, plus = alerts.BANK, alerts.PLUS
+    alert = alerts.settings(True,'demo@example.com')
+    def read(desk=bank, account='demo', command=None, minutes=0):
+        return alerts.dashboard(db,account,desk,alert,command,True,NOW+timedelta(minutes=minutes))
+    assert read()['email'] and not read(plus)['running']
+    assert not read(command='stop')['running'] and not read()['running']
+    assert read(plus,command='start-mail')['email']
+    assert read(command='start')['running']
+    send = Mock(side_effect=TimeoutError())
+    candidate = dict(id='mock',order_payloads=['excluded'])
+    for desk in (bank,plus):
+        alerts.run_due(db,'demo',alert,lambda:NOW,lambda:(candidate,'Qualified'),
+                       lambda:True,send,desk=desk,email=desk==plus)
+    assert send.call_count == 1
+    assert read()['rows'][0]['state']=='Qualified · screen only'
+    row = read(plus)['rows'][0]
+    assert row['actionable'] and 'Email failed' in row['state']
+    assert 'order_payloads' not in row['basket']
+    assert not read(account='other')['rows']
+    assert not read(minutes=20)['rows'][0]['actionable']
+    alerts.run_due(db,'demo',alert,lambda:NOW+timedelta(minutes=20),
+                   lambda:(None,'No eligible basket'),lambda:True,send)
+    rows = read(minutes=21)['rows']
+    assert len(rows)==2 and not any(r['actionable'] for r in rows)
+
+
+def test_plus_requires_weighted_match_and_uses_own_settings(tmp_path,monkeypatch):
+    path = tmp_path/'plus.db'
+    candidate = dict(id='match',eligible=True,blocks=[],target=1000,profit=2000,
+                     loss=5000,stage_loss=6000,lots=1,stage_cap=10000,
+                     budget=dict(basket_limit=10000,sides={'PE':dict(loss=5000,limit=6000)}))
+    response = dict(market=dict(quality='LIVE',live_count=0,monthly='GREEN'),
+                    best='match',ranked={'PE':[candidate]},highlight=dict(id=None,reason='No breadth'))
+    dispatcher = Mock(return_value=response)
+    monkeypatch.setattr(alerts,'dispatch',dispatcher)
+    def scan():
+        return alerts.scan(path,'demo',None,[],{},None,lambda:NOW,alerts.PLUS)
+    assert scan()==(None,'No breadth')
+    assert dispatcher.call_args.kwargs['desk']==alerts.PLUS
+    policy=dispatcher.call_args.args[3]['policy']
+    assert policy['value']==6000 and not policy['auto']
+    response['highlight']['id']='match'
+    assert scan()==(candidate,'Qualified')
+    candidate['stage_loss']=10001
+    assert scan()[0] is None

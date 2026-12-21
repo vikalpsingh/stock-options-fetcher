@@ -214,7 +214,7 @@ function invalidate(){
  el('advice').replaceChildren();el('blocks').textContent='Fresh review required';
  return revision;
 }
-async function load(action='scan',extra={}){
+async function load(action='scan',extra={},expected=null){
  if(!preferencesReady)return;
  clearRanking();
  if(action==='scan'){
@@ -231,7 +231,7 @@ async function load(action='scan',extra={}){
  say('Loading BANKNIFTY · verifying contracts, depth and margin…');
  try{
   const started=performance.now();
-  const r=await api(action,{policy:policy(),symbols:symbols(),expiry:val('expiry'),side:chosenSide(),check_lots:action==='preview'||action==='scan',...extra});
+  const r=await api(action,{policy:policy(),symbols:symbols(),expiry:val('expiry'),side:chosenSide(),check_lots:action==='preview'||action==='scan',...extra,scheduled_id:expected?.id});
   if(seq!==revision)return;
   if(r.expired){
    el('expiry').replaceChildren(new Option('Choose a new expiry',''),...Object.keys(r.dates).map(k=>new Option(k,k)));
@@ -240,6 +240,7 @@ async function load(action='scan',extra={}){
   showMarket(r.market);
   if(r.issue){for(const k of ['ps','ph','cs','ch'])el(k).replaceChildren();displayStudy();throw Error(r.issue);}
   if(action==='scan'){
+   if(expected&&r.best!==expected.id)throw Error('Scheduled selection changed. Run a new scan.');
    lastScan={side:val('strategy'),...extra,restore:false};
    ranked=Object.values(r.ranked).flat();
    scanMatch=r.highlight||{reason:'Historical quotes · comparison only'};
@@ -603,5 +604,8 @@ async function activation(){
  finally{if(seq===checkSequence)updateReview();}
 }
 el('checkLive').onclick=activation;
+/* checks */
 activation();startDesk();monitor(true);
+refreshChecks();
+setInterval(()=>{if(!document.hidden)refreshChecks();},30000);
 setInterval(()=>{if(!document.hidden&&(tracking||el('active').querySelector('[data-close]')))monitor();},5000);

@@ -20509,29 +20509,48 @@ def _recover_index_profile(account, exits_only, desk):
 
 
 def banknifty_alert_loop(stop_event: threading.Event) -> None:
-    from banknifty.alerts import run_due, scan
+    from banknifty.alerts import run_due, scan, schedule
     def clock():
         return datetime.now(INDIA_TIME_ZONE)
 
-    def evaluate(account):
+    from banknifty.index_spec import BANK, PLUS
+
+    def evaluate(account, desk):
         kite, _ = income_cash_client(account)
+        config = nifty_income_config()["nifty_income_v2"]
+        if desk == PLUS:
+            from banknifty import nse_reference
+            now = clock()
+            nse_reference.refresh(now)
+            config = dict(config, nifty_weights=nse_reference.current(now))
         return scan(APP_DB_PATH, account, kite, cached_kite_instruments(kite, "NFO"),
-                    nifty_income_config()["nifty_income_v2"], cached_value, clock)
+                    config, cached_value, clock, desk)
+
+    def check(account, profile, desk):
+        alert = profile.get("BANKNIFTY_ALERT") or {}
+        options = schedule(APP_DB_PATH, account, desk, alert)
+        if not options["running"] or stop_event.is_set():
+            return
+        if desk == PLUS and not kite_profile_nifty_grow_enabled(account):
+            return
+
+        def still_enabled():
+            return (not stop_event.is_set() and scheduler_master_state().get("enabled")
+                    and load_kite_profiles()[account].get("BANKNIFTY_ALERT") == alert
+                    and schedule(APP_DB_PATH, account, desk, alert) == options)
+
+        run_due(APP_DB_PATH, account, dict(alert, enabled=True), clock,
+                lambda: evaluate(account, desk), still_enabled, desk=desk, email=options["email"])
 
     while not stop_event.is_set():
         try:
             if scheduler_master_state().get("enabled"):
                 for account, profile in load_kite_profiles().items():
-                    alert = profile.get("BANKNIFTY_ALERT") or {}
-                    if alert.get("enabled") is not True or stop_event.is_set():
-                        continue
-                    def still_enabled():
-                        return (not stop_event.is_set() and scheduler_master_state().get("enabled")
-                                and load_kite_profiles()[account].get("BANKNIFTY_ALERT") == alert)
-                    try:
-                        run_due(APP_DB_PATH, account, alert, clock, lambda: evaluate(account), still_enabled)
-                    except Exception as exc:
-                        logger.warning("BANKNIFTY_ALERT_JOB_FAILED type=%s", type(exc).__name__)
+                    for desk in (BANK, PLUS):
+                        try:
+                            check(account, profile, desk)
+                        except Exception as exc:
+                            logger.warning("INDEX_ALERT_JOB_FAILED desk=%s type=%s", desk.origin, type(exc).__name__)
         except Exception as exc:
             logger.warning("BANKNIFTY_ALERT_LOOP_FAILED type=%s", type(exc).__name__)
         stop_event.wait(30)
@@ -36454,7 +36473,8 @@ def render_page(state: PageState) -> bytes:
             <input type="email" id="bn-alert-email" name="bn_alert_email" maxlength="254" autocomplete="off"
               value="{html.escape(str(bank_alert.get('recipient', '')), quote=True)}"></label>
           <p class="status">Uses saved BANKNIFTY profit and risk limits. Repeated matches are suppressed until the opportunity changes.
-          No order placement. {html.escape(bank_mail_status())}</p>
+          Start or stop checks on each desk. A stopped schedule stays stopped until restarted.
+          NIFTY+ can use this address with separate opt-in. No order placement. {html.escape(bank_mail_status())}</p>
           <h3>BANKNIFTY · LIVE execution</h3>
           <input type="hidden" name="bn_settings_present" value="yes">
           <label><input type="checkbox" id="bn-live" name="bn_live" value="yes" autocomplete="off"
@@ -51814,6 +51834,12 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             body = json.loads(first(form, "payload") or "{}")
             if body.get("account") != account:
                 raise PermissionError("Profile changed. Reload the selected index page.")
+            if action == "schedule":
+                from banknifty.alerts import dashboard
+                alert = load_kite_profiles()[account].get("BANKNIFTY_ALERT") or {}
+                self.send_json(dashboard(APP_DB_PATH, account, desk, alert, body.get("command"),
+                                         scheduler_master_state().get("enabled"), datetime.now(INDIA_TIME_ZONE)))
+                return
             if plus and action == "reference":
                 from banknifty import nse_reference
                 now = datetime.now(INDIA_TIME_ZONE)
@@ -51877,6 +51903,9 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                     permit.background=unavailable
             answer = dispatch(APP_DB_PATH,account,action,body,client,master,index_config,
                               cached_value,lambda: datetime.now(INDIA_TIME_ZONE),advisor,permit=permit if live else None,desk=desk)
+            if action == "scan" and body.get("scheduled_id"):
+                from banknifty.alerts import verify_match
+                verify_match(answer, desk, body["scheduled_id"])
             self.send_json(answer)
         except (ValueError,PermissionError) as exc:
             self.send_json({"error":str(exc) if type(exc) in (ValueError, PermissionError) else "Invalid BANKNIFTY evidence."})
