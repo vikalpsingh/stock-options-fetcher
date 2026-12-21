@@ -12,24 +12,24 @@
   },
   "eod_pnl_snapshot_scheduler": {
     "enabled": true,
-    "last_attempt_at": "2026-12-18T16:00:29+05:30",
-    "last_run_at": "18 Dec 2026 16:00:29 IST",
-    "last_success_date": "2026-12-18",
-    "message": "NSE market timestamp verified at 16:00:29 IST. Saved 12 P&L row(s) for Monika; monthly state GREEN; fresh positions allowed.",
+    "last_attempt_at": "2026-12-21T17:21:45+05:30",
+    "last_run_at": "21 Dec 2026 17:21:45 IST",
+    "last_success_date": "2026-12-21",
+    "message": "NSE market timestamp verified at 17:21:47 IST. Saved 10 P&L row(s) for Monika; monthly state GREEN; fresh positions allowed.",
     "profile": "Monika",
     "results": [
       {
         "account_id": "Monika",
         "booked_mtd_pnl": 0.0,
         "daily_realized_pnl": 0.0,
-        "daily_unrealized_pnl": 16799.25,
+        "daily_unrealized_pnl": -2216.75,
         "fresh_positions_blocked": false,
         "monthly_loss_limit": 200000.0,
         "remaining_loss_budget": 200000.0,
-        "risk_mtd_pnl": 16799.25,
+        "risk_mtd_pnl": -2216.75,
         "risk_state": "GREEN",
-        "saved_rows": 12,
-        "trade_date": "2026-12-18"
+        "saved_rows": 10,
+        "trade_date": "2026-12-21"
       }
     ],
     "schedule_time": "16:00",
@@ -330,6 +330,7 @@
       "KITE_CONFIRM_LIVE_ORDER": "YES",
       "NIFTY_GROW_ENABLED": false,
       "NIFTY_INCOME_ENABLED": false,
+      "NIFTY_NAV_ONLY": false,
       "NIFTY_PLUS_LIVE_ENABLED": false,
       "VISIBLE_TABS": [
         "home",
@@ -341,6 +342,10 @@
       ]
     },
     "Monika": {
+      "BANKNIFTY_ALERT": {
+        "enabled": false,
+        "recipient": ""
+      },
       "BANKNIFTY_LIVE_ENABLED": true,
       "KITE_ACCESS_TOKEN": "B9SMOp0oLkT1ymfCePUDoMpOKHKI9Fvt",
       "KITE_API_KEY": "tnaa26kee3iza58w",
@@ -348,8 +353,41 @@
       "KITE_CONFIRM_LIVE_ORDER": "YES",
       "NIFTY_GROW_ENABLED": true,
       "NIFTY_INCOME_ENABLED": true,
+      "NIFTY_NAV_ONLY": false,
       "NIFTY_PLUS_LIVE_ENABLED": true,
+      "TRADING_MAX_OTM_PERCENT": 15.0,
       "VISIBLE_TABS": [
+        "home",
+        "kite-setup",
+        "positions",
+        "chart",
+        "order-management",
+        "pnl",
+        "equity",
+        "ipo",
+        "nifty-2",
+        "banknifty",
+        "nifty3",
+        "nifty-grow",
+        "analytics",
+        "gpt"
+      ]
+    },
+    "Shanti": {
+      "BANKNIFTY_ALERT": {
+        "enabled": false,
+        "recipient": ""
+      },
+      "BANKNIFTY_LIVE_ENABLED": false,
+      "KITE_ACCESS_TOKEN": "2v7N2YCGLkH1Zed1jRMz2qDPCy8v4wHp",
+      "KITE_API_KEY": "vr6yz47r650vum8p",
+      "KITE_API_SECRET": "vgbk58nvcdmtjc68mbrwoebkbldmm4oj",
+      "KITE_CONFIRM_LIVE_ORDER": "YES",
+      "NIFTY_GROW_ENABLED": false,
+      "NIFTY_INCOME_ENABLED": true,
+      "NIFTY_NAV_ONLY": false,
+      "NIFTY_PLUS_LIVE_ENABLED": false,
+      "PREVIOUS_TABS": [
         "home",
         "kite-setup",
         "positions",
@@ -360,26 +398,20 @@
         "order-management",
         "kite-spreads",
         "dhan-it",
-        "52w-ai-call-spread",
         "pnl",
+        "value-stock",
+        "investing",
+        "equity",
         "ipo",
+        "income-growth",
         "income",
         "nifty-2",
-        "banknifty",
         "nifty3",
-        "nifty-grow",
-        "analytics"
-      ]
-    },
-    "Shanti": {
-      "BANKNIFTY_LIVE_ENABLED": false,
-      "KITE_ACCESS_TOKEN": "KXaYTfR1W1z9pzowXxOj1gtn7OKjVmND",
-      "KITE_API_KEY": "vr6yz47r650vum8p",
-      "KITE_API_SECRET": "vgbk58nvcdmtjc68mbrwoebkbldmm4oj",
-      "KITE_CONFIRM_LIVE_ORDER": "YES",
-      "NIFTY_GROW_ENABLED": false,
-      "NIFTY_INCOME_ENABLED": true,
-      "NIFTY_PLUS_LIVE_ENABLED": false,
+        "agentic-dhan",
+        "commodity",
+        "gpt"
+      ],
+      "TRADING_MAX_OTM_PERCENT": 15.0,
       "VISIBLE_TABS": [
         "home",
         "kite-setup",
@@ -387,6 +419,7 @@
         "research",
         "chart",
         "trade",
+        "ce-income",
         "place",
         "order-management",
         "kite-spreads",
@@ -413,6 +446,7 @@
       "KITE_CONFIRM_LIVE_ORDER": "YES",
       "NIFTY_GROW_ENABLED": false,
       "NIFTY_INCOME_ENABLED": false,
+      "NIFTY_NAV_ONLY": false,
       "NIFTY_PLUS_LIVE_ENABLED": false,
       "VISIBLE_TABS": [
         "home",
@@ -1885,5 +1919,5 @@
   },
   "position_close_sell_markup_percent": 40.0,
   "position_stop_option_sell": true,
-  "selected_kite_profile": "Monika"
+  "selected_kite_profile": "Shanti"
 }

@@ -1380,6 +1380,32 @@ def monthly_booked_pnl_summary(day: date | None = None) -> dict[str, Any]:
     return summary
 
 
+def check_equity_delivery(kite, order, existing=None):
+    if existing is not None:
+        if existing.get("transaction_type") != "SELL":
+            return
+        increase = int(order.get("quantity", existing["quantity"])) - int(existing["quantity"])
+        if increase <= 0:
+            return
+        # A quantity amendment has no fresh delivery review or new intent.
+        # Preserve cancellations, reductions and price-only amendments.
+        if (existing.get("product") == "CNC" or
+                (existing.get("exchange") == "NFO" and existing.get("product") == "NRML"
+                 and str(existing.get("tradingsymbol", "")).endswith(("CE","PE")))):
+            from ce_reservation import monitored
+            if monitored(APP_DB_PATH,kite):
+                logger.warning("Delivery-sensitive SELL quantity increase requires a new review")
+                raise PermissionError("Cancel and reconcile the sale before reviewing a larger quantity.")
+        order = {**existing, "quantity": increase}
+    if order.get("product") == "CNC" and order.get("transaction_type") == "SELL":
+        from ce_income import protect_equity_sale
+        try:
+            protect_equity_sale(kite, order)
+        except Exception:
+            print("CNC SELL blocked: covered call obligations or delivery availability unresolved")
+            raise PermissionError("Verify delivery coverage and confirm short call closures before selling shares.") from None
+
+
 def place_order_with_monthly_risk_gate(kite: Any, order: dict[str, Any]) -> str:
     """Apply the persisted account loss gate immediately before a live Kite call."""
     broker_order = dict(order)
@@ -1414,6 +1440,23 @@ def place_order_with_monthly_risk_gate(kite: Any, order: dict[str, Any]) -> str:
             f"{decision.booked_pnl:.2f}; remaining loss budget "
             f"{decision.remaining_loss_budget:.2f}."
         )
+    if broker_order.get("tag") == "INCOME_CSP" and broker_order.get("transaction_type") == "SELL":
+        from ce_reservation import pending_record, identity
+        from income_cash_repository import Repository
+        intent = pending_record(Repository(APP_DB_PATH), identity(kite))
+        snap = (intent or {}).get("snapshot", {})
+        if (not intent or snap.get("barrier") or intent.get("order_id")
+                or snap.get("symbol") != broker_order.get("tradingsymbol")
+                or snap.get("quantity") != broker_order.get("quantity")):
+            raise PermissionError("INCOME reservation missing or changed")
+    if broker_order.get("transaction_type") == "SELL" and (
+            broker_order.get("product") == "CNC" or
+            (broker_order.get("exchange") == "NFO" and broker_order.get("tag") != "INCOME_CSP"
+             and broker_order.get("tradingsymbol","").endswith(("CE","PE")))):
+        from ce_reservation import barrier
+        return barrier(APP_DB_PATH, kite, broker_order,
+                       lambda: kite_orders.place_order(kite, broker_order),
+                       validate=lambda: check_equity_delivery(kite, broker_order))
     return kite_orders.place_order(kite, broker_order)
 
 
@@ -1494,6 +1537,7 @@ PROFILE_TAB_OPTIONS: tuple[tuple[str, str, str], ...] = (
     ("research", "Research", "Core"),
     ("chart", "Chart", "Tools"),
     ("trade", "TRADE", "Core"),
+    ("ce-income", "OPT-NCOME", "Strategy"),
     ("place", "Trading", "Core"),
     ("order-management", "Modify / Cancel", "Core"),
     ("kite-spreads", "DHAN", "Strategy"),
@@ -1533,6 +1577,21 @@ DEFAULT_PROFILE_VISIBLE_TABS: tuple[str, ...] = (
 ALWAYS_VISIBLE_PROFILE_TABS: tuple[str, ...] = ("home", "kite-setup")
 
 
+SHANTI_STOCK_TABS = (
+    "home", "positions", "research", "chart", "trade", "agentic-dhan", "ce-income",
+    "order-management", "investing", "equity", "ipo", "value-stock", "kite-spreads",
+    "dhan-it", "pnl", "income", "nifty-grow", "commodity", "gpt", "kite-setup",
+)
+
+
+def profile_navigation(account, visible):
+    labels = {key: label for key, label, _ in PROFILE_TAB_OPTIONS}
+    order = PROFILE_TAB_IDS
+    if account == "Shanti" and "ce-income" in visible:
+        order = SHANTI_STOCK_TABS + tuple(key for key in order if key not in SHANTI_STOCK_TABS)
+    return [(key, labels[key]) for key in order if key in visible]
+
+
 def normalize_profile_visible_tabs(value: Any) -> list[str]:
     if isinstance(value, str):
         raw_tabs = [part.strip() for part in value.split(",")]
@@ -1562,7 +1621,7 @@ def kite_profile_visible_tabs(
     clean_name = selected_kite_profile_name(profile_name)
     available_profiles = profiles if profiles is not None else load_kite_profiles()
     profile = available_profiles.get(clean_name) or blank_kite_profile(clean_name)
-    visible_tabs = set(normalize_profile_visible_tabs(profile.get("VISIBLE_TABS")))
+    visible_tabs = set(normalize_profile_visible_tabs(profile.get("VISIBLE_TABS", SHANTI_STOCK_TABS if clean_name == "Shanti" else None)))
     return visible_tabs
 
 
@@ -1582,7 +1641,8 @@ def blank_kite_profile(profile_name: str | None = None) -> dict[str, Any]:
         "KITE_ACCESS_TOKEN": "",
         "NIFTY_INCOME_ENABLED": default_nifty_income_enabled_for_profile(profile_name),
         "NIFTY_GROW_ENABLED": default_nifty_grow_enabled_for_profile(profile_name),
-        "VISIBLE_TABS": list(DEFAULT_PROFILE_VISIBLE_TABS),
+        "NIFTY_NAV_ONLY": profile_name == "Shanti",
+        "VISIBLE_TABS": list(SHANTI_STOCK_TABS if profile_name == "Shanti" else DEFAULT_PROFILE_VISIBLE_TABS),
     }
 
 
@@ -1596,7 +1656,8 @@ def shanti_default_kite_profile() -> dict[str, Any]:
         or DEFAULT_KITE_ENV["KITE_ACCESS_TOKEN"],
         "NIFTY_INCOME_ENABLED": False,
         "NIFTY_GROW_ENABLED": False,
-        "VISIBLE_TABS": list(DEFAULT_PROFILE_VISIBLE_TABS),
+        "VISIBLE_TABS": list(SHANTI_STOCK_TABS),
+        "NIFTY_NAV_ONLY": True,
     }
 
 
@@ -1642,7 +1703,11 @@ def load_kite_profiles() -> dict[str, dict[str, Any]]:
             merged["BANKNIFTY_LIVE_ENABLED"] = saved_profile.get("BANKNIFTY_LIVE_ENABLED") is True
             if isinstance(saved_profile.get("BANKNIFTY_ALERT"), dict):
                 merged["BANKNIFTY_ALERT"] = saved_profile["BANKNIFTY_ALERT"]
-            merged["VISIBLE_TABS"] = normalize_profile_visible_tabs(saved_profile.get("VISIBLE_TABS"))
+            if saved_profile.get("VISIBLE_TABS") is not None:
+                merged["VISIBLE_TABS"] = normalize_profile_visible_tabs(saved_profile["VISIBLE_TABS"])
+                merged["NIFTY_NAV_ONLY"] = saved_profile.get("NIFTY_NAV_ONLY") is True
+            if isinstance(saved_profile.get("PREVIOUS_TABS"), list):
+                merged["PREVIOUS_TABS"] = normalize_profile_visible_tabs(saved_profile["PREVIOUS_TABS"])
             profiles[name] = merged
     return profiles
 
@@ -1658,6 +1723,9 @@ def kite_profile_nifty_income_enabled(
     clean_name = selected_kite_profile_name(profile_name)
     available_profiles = profiles if profiles is not None else load_kite_profiles()
     profile = available_profiles.get(clean_name) or blank_kite_profile(clean_name)
+    # A navigation preset must not opt an account into legacy NIFTY jobs.
+    if profile.get("NIFTY_NAV_ONLY") and not {"nifty-income", "nifty-2"}.intersection(profile["VISIBLE_TABS"]):
+        return False
     if "VISIBLE_TABS" in profile:
         return bool(set(normalize_profile_visible_tabs(profile["VISIBLE_TABS"])) & {"nifty-2", "nifty-income", "nifty-grow"})
     return profile_flag(
@@ -1679,6 +1747,36 @@ def kite_profile_nifty_grow_enabled(
         profile.get("NIFTY_GROW_ENABLED"),
         default_nifty_grow_enabled_for_profile(clean_name),
     )
+
+
+def save_shanti_navigation(previous, proposed):
+    """Persist only the reviewed navigation, leaving credentials and workflow settings untouched."""
+    with SETTINGS_LOCK:
+        settings = load_app_settings()
+        profiles = settings.get("kite_profiles") or {}
+        current = load_kite_profiles()["Shanti"]
+        before = current["VISIBLE_TABS"]
+        if set(previous) != set(before):
+            raise ValueError("Profile changed. Reload and preview again.")
+        migrated = set(before) - {"place", "income-growth"}
+        if migrated != set(before):
+            migrated.add("ce-income")
+        after = set(proposed)
+        if after not in (migrated, set(SHANTI_STOCK_TABS), set(current.get("PREVIOUS_TABS", before))):
+            raise ValueError("Preview the tab change first.")
+        if after == set(before):
+            return
+        if ((current.get("BANKNIFTY_LIVE_ENABLED") and "banknifty" not in after)
+                or (current.get("NIFTY_PLUS_LIVE_ENABLED") and "nifty-grow" not in after)):
+            raise ValueError("An active LIVE desk must remain visible.")
+        existing = dict(profiles.get("Shanti") or {})
+        existing["PREVIOUS_TABS"] = before
+        existing["VISIBLE_TABS"] = [key for key, _ in profile_navigation("Shanti", after)]
+        existing["NIFTY_NAV_ONLY"] = ("nifty-grow" in after
+            and not after.intersection({"nifty-income","nifty-2"})
+            and not kite_profile_nifty_income_enabled("Shanti", {"Shanti":current}))
+        profiles["Shanti"] = existing
+        save_app_settings({"kite_profiles":profiles})
 
 
 def save_kite_profile(profile_name: str, values: dict[str, Any]) -> dict[str, Any]:
@@ -1707,8 +1805,16 @@ def save_kite_profile(profile_name: str, values: dict[str, Any]) -> dict[str, An
     if "BANKNIFTY_ALERT" in values:
         current["BANKNIFTY_ALERT"] = values["BANKNIFTY_ALERT"]
     if "VISIBLE_TABS" in values:
-        current["VISIBLE_TABS"] = normalize_profile_visible_tabs(values.get("VISIBLE_TABS"))
-        current["NIFTY_INCOME_ENABLED"] = bool(set(current["VISIBLE_TABS"]) & {"nifty-2", "nifty-income", "nifty-grow"})
+        before = current["VISIBLE_TABS"]
+        after = normalize_profile_visible_tabs(values.get("VISIBLE_TABS"))
+        if clean_name == "Shanti" and set(after) != set(before):
+            current["PREVIOUS_TABS"] = before
+            if "ce-income" in after and not set(before).intersection({"nifty-income", "nifty-2", "nifty-grow"}):
+                current["NIFTY_NAV_ONLY"] = True
+            elif "nifty-grow" not in after or set(after).intersection({"nifty-income", "nifty-2"}):
+                current["NIFTY_NAV_ONLY"] = False
+        current["VISIBLE_TABS"] = after
+        current["NIFTY_INCOME_ENABLED"] = not current.get("NIFTY_NAV_ONLY") and bool(set(current["VISIBLE_TABS"]) & {"nifty-2", "nifty-income", "nifty-grow"})
         current["NIFTY_GROW_ENABLED"] = "nifty-grow" in current["VISIBLE_TABS"]
     if not current.get("KITE_CONFIRM_LIVE_ORDER"):
         current["KITE_CONFIRM_LIVE_ORDER"] = "YES"
@@ -7644,6 +7750,7 @@ def default_csv_label() -> str:
 @dataclass
 class PageState:
     active_tab: str = "place"
+    legacy_landing: bool = field(default=False, kw_only=True)
     message: str = ""
     error: str = ""
     auto_open_kite_login: bool = False
@@ -18291,6 +18398,8 @@ def modify_or_place_order_with_new_fallback(kite: Any, order: dict[str, Any]) ->
     if not similar_orders:
         order_id = place_order_allowing_autoslice(kite, order)
         return order_id, "placed_new_no_similar_open_order"
+    if order.get('transaction_type') == 'SELL':
+        check_equity_delivery(kite, order, similar_orders[-1])
     try:
         order_id = kite_orders.modify_order(kite, similar_orders[-1], order)
         return order_id, "modified_similar_open_order"
@@ -18908,6 +19017,7 @@ def modify_selected_orders(order_keys: list[str], form: dict[str, list[str]]) ->
             continue
 
         try:
+            check_equity_delivery(kite, payload, order)
             kite.modify_order(variety=variety, order_id=order_id, **payload)
             changed = ", ".join(f"{name}={value}" for name, value in payload.items())
             results.append(
@@ -20675,6 +20785,10 @@ def render_profile_tab_configuration(visible_tabs: set[str]) -> str:
         '<div class="panel-title">Profile Tab Configuration</div>'
         '<p class="status">Choose which strategy tabs appear for this Kite profile. '
         f"Default selected tabs are {html.escape(defaults)}.</p>"
+        '<div id="ce-migration" hidden><button type="button" id="ce-preview">Preview OPT-NCOME migration</button> '
+        '<button type="button" id="ce-preset">Preview 20-tab Shanti preset</button> '
+        '<button type="button" id="ce-restore">Restore previous tabs</button> '
+        '<button type="button" hidden id="ce-save">Save tab changes only</button><p id="ce-changes"></p></div>'
         f"{grouped_html}"
         '<p class="status">Home and Kite Setup always remain available. Save the selected profile to apply changes. Nifty tabs also require their separate feature-enable switches; enabling a feature does not override hidden tabs.</p>'
         "</section>"
@@ -36213,7 +36327,10 @@ def render_page(state: PageState) -> bytes:
     active_kite_values = kite_profiles.get(active_kite_profile, blank_kite_profile(active_kite_profile))
     profile_visible_tabs = kite_profile_visible_tabs(active_kite_profile, kite_profiles)
     visibility_tab = "positions" if state.active_tab == "positions-research" else state.active_tab
-    if visibility_tab not in profile_visible_tabs:
+    # The root CSV landing page remains available after the CE navigation migration.
+    legacy_landing = (visibility_tab == "place" and "ce-income" in profile_visible_tabs
+                      and getattr(state, "legacy_landing", False))
+    if visibility_tab not in profile_visible_tabs and not legacy_landing:
         state.active_tab = "kite-setup"
         if not state.message and not state.error:
             state.message = (
@@ -36258,6 +36375,7 @@ def render_page(state: PageState) -> bytes:
     active_profile_hint = "Ready" if active_profile_ready else "Setup needed"
     if state.active_tab == "kite-setup":
         active_kite_values = {
+            **{k: active_kite_values[k] for k in ("PREVIOUS_TABS", "NIFTY_NAV_ONLY") if k in active_kite_values},
             "BANKNIFTY_ALERT": active_kite_values.get("BANKNIFTY_ALERT", {}),
             "TRADING_MAX_OTM_PERCENT": active_kite_values.get("TRADING_MAX_OTM_PERCENT", MAX_TRADING_ORDER_OTM_PERCENT),
             "NIFTY_PLUS_LIVE_ENABLED": active_kite_values.get("NIFTY_PLUS_LIVE_ENABLED") is True,
@@ -36323,6 +36441,7 @@ def render_page(state: PageState) -> bytes:
             tab_button("nifty3", "NIFTY 3.0", ""),
             tab_button("trade", "TRADE", trade_tab_class, "primary-action"),
             tab_button("agentic-dhan", "AgenticDhan", ""),
+            tab_button("ce-income", "OPT-NCOME", "", "primary-action"),
             tab_button("place", "Trading", place_tab_class, "primary-action"),
             tab_button("order-management", "Modify / Cancel", order_management_tab_class),
             tab_button("investing", "Investing", investing_tab_class),
@@ -44124,6 +44243,47 @@ def render_page(state: PageState) -> bytes:
       const savedVisibleTabs = Array.isArray(profile.VISIBLE_TABS)
         ? profile.VISIBLE_TABS
         : defaultProfileVisibleTabs;
+      const migration = document.getElementById('ce-migration');
+      if (migration) {{
+        migration.hidden = kiteProfileSelect.value !== 'Shanti';
+        const preset = {json.dumps(SHANTI_STOCK_TABS)};
+        const previousTabs = profile.PREVIOUS_TABS || savedVisibleTabs;
+        const saveTabs = document.getElementById('ce-save');
+        saveTabs.hidden = true;
+        const preview = ids => {{
+          saveTabs.hidden = false;
+          saveTabs.disabled = false;
+          for (const box of profileTabChoices) box.onchange = () => {{ saveTabs.hidden = true; }};
+          saveTabs.onclick = async () => {{
+            if (kiteProfileSelect.value !== 'Shanti') return;
+            saveTabs.disabled = true;
+            try {{
+              const payload = new URLSearchParams();
+              savedVisibleTabs.forEach(id=>payload.append('previous',id));
+              ids.forEach(id=>payload.append('proposed',id));
+              const response = await fetch('/ce-income/navigation',{{method:'POST',body:payload}});
+              if (!response.ok || response.redirected) throw new Error();
+              location.replace("/kite-setup");
+            }} catch {{
+              document.getElementById('ce-changes').textContent = 'Save failed. Check active LIVE tabs and reload before previewing again.';
+              saveTabs.disabled = false;
+            }}
+          }};
+          if (ids.includes('ce-income')) ids = [...preset.filter(id=>ids.includes(id)), ...ids.filter(id=>!preset.includes(id))];
+          for (const box of profileTabChoices) box.checked = ids.includes(box.value);
+          document.getElementById('ce-changes').textContent =
+            'Preview before Save. Hidden: ' + (savedVisibleTabs.filter(x=>!ids.includes(x)).join(', ') || 'none') +
+            '. Shown: ' + ids.join(', ') + '. Check active workflows. LIVE settings may require additional tabs.';
+        }};
+        document.getElementById('ce-changes').textContent = '';
+        document.getElementById('ce-preview').onclick = () => {{
+          const ids = savedVisibleTabs.filter(x=>!['place','income-growth'].includes(x));
+          if (ids.length !== savedVisibleTabs.length && !ids.includes('ce-income')) ids.push('ce-income');
+          preview(ids);
+        }};
+        document.getElementById('ce-preset').onclick = () => preview(preset);
+        document.getElementById('ce-restore').onclick = () => preview(previousTabs);
+      }}
       const visibleTabs = new Set(savedVisibleTabs);
       for (const tabId of alwaysProfileVisibleTabs) {{
         visibleTabs.add(tabId);
@@ -44359,6 +44519,7 @@ def render_page(state: PageState) -> bytes:
         const active = button.dataset.tab;
         const routes = {{
           home: '/home',
+          'ce-income': '/ce-income',
           place: '/',
           positions: '/positions',
           analytics: '/analytics',
@@ -47414,6 +47575,9 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 state.error = f"{friendly_external_error(exc, 'P&L')}\n\n{traceback.format_exc()}"
             self.send_page(state)
             return
+        if parsed_url.path == "/ce-income":
+            self.send_ce_income(parse_qs(parsed_url.query))
+            return
         if parsed_url.path == "/income":
             state = PageState(active_tab="income")
             from income_cash_repository import Repository
@@ -47652,7 +47816,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             self.send_page(state)
             return
         if parsed_url.path == "/execute":
-            state = PageState(active_tab="place")
+            state = PageState(active_tab="place", legacy_landing=True)
             try:
                 load_default_trade_preview(state)
             except ValueError as exc:
@@ -47753,6 +47917,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             error=setup_issue,
         )
         if parsed_url.path == "/" and not setup_issue:
+            state.legacy_landing = True
             try:
                 load_default_trade_preview(state)
             except ValueError as exc:
@@ -47796,6 +47961,22 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         if not self.is_authenticated():
             self.send_login()
             return
+        if request_path in {"/ce-income", "/ce-income/navigation"}:
+            origin = urlparse(self.headers.get("Origin", ""))
+            if not origin.netloc or origin.netloc != self.headers.get("Host"):
+                self.send_error(403)
+                return
+            if request_path == "/ce-income/navigation":
+                try:
+                    save_shanti_navigation(form.get("previous", []),form.get("proposed", []))
+                except ValueError:
+                    self.send_error(409, "Recheck profile and LIVE tabs")
+                    return
+                self.send_response(204)
+                self.end_headers()
+                return
+            self.send_ce_income(form, post=True)
+            return
         if request_path == "/banknifty/setup":
             from banknifty.setup import handle
             origin = urlparse(self.headers.get("Origin", ""))
@@ -47837,6 +48018,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         set_kite_env(form)
 
         state = PageState(
+            legacy_landing=request_path in {"/load", "/execute"},
             active_tab=(
                 "place"
                 if request_path in {"/load", "/execute"}
@@ -51199,7 +51381,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 require_test_safe_execution(current['mode'], state.trade_test_mode)
                 if current['mode']=='LIVE' and first(form,'close_live_ack')!='PLACE LIVE ORDERS':
                     raise PermissionError('Type PLACE LIVE ORDERS to review/confirm a LIVE pair close.')
-                broker = KiteBrokerAdapter(paper_trading=current['mode']=='PAPER',account_id=account)
+                broker = KiteBrokerAdapter(paper_trading=current['mode']=='PAPER',account_id=account, reservation_path=APP_DB_PATH)
                 current = prepare_pair_exit(repo,account,eid,broker)
                 if request_path.endswith('/close-pair'):
                     current = close_pair(repo,account,eid,broker,checked(form,'close_pair_ack'))
@@ -51218,7 +51400,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 execution_repo = ProtectedExecutionRepository(APP_DB_PATH)
                 execution_id = first(form, "execution_id")
                 record = execution_repo.get(account_id, execution_id)
-                broker = KiteBrokerAdapter(paper_trading=record["mode"] == "PAPER", account_id=account_id)
+                broker = KiteBrokerAdapter(paper_trading=record["mode"] == "PAPER", account_id=account_id, reservation_path=APP_DB_PATH)
                 if request_path.endswith("/confirm-sell"):
                     require_test_safe_execution(record["mode"], state.trade_test_mode)
                     record = confirm_short(
@@ -51283,6 +51465,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 }
                 broker = KiteBrokerAdapter(
                     paper_trading=state.trade_mode != "LIVE",
+                    reservation_path=APP_DB_PATH,
                     account_id=account_id,
                 )
                 try:
@@ -51663,7 +51846,9 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 client,saved=income_cash_client(profile)
                 # Permanent pending intent prevents a duplicate or cross-review cash
                 # allocation until broker reconciliation establishes the outcome.
-                repo.reserve_submission(evaluated['broker_identity'],review,snapshot)
+                from ce_reservation import reserve_income
+                reserve_income(repo,client,profile,evaluated['broker_identity'],review,snapshot,
+                               cached_kite_instruments,lambda: datetime.now(INDIA_TIME_ZONE))
                 result,order_log=call_with_console(place_income_cash_secured_put_order,
                     snapshot['underlying'],snapshot['strike'],verified_snapshot=snapshot,
                     bound_kite=client,live_ack=saved.get('KITE_CONFIRM_LIVE_ORDER'))
@@ -51770,6 +51955,55 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(content)
 
+    def send_ce_income(self, form, post=False):
+        from ce_income_ui import page
+        from ce_income_service import investing_shares
+        def combined_shares():
+            return investing_shares(INVESTING_HOLDINGS, investing_quote_key, INVESTING_BSE_SCRIP_ALIASES)
+        account = selected_kite_profile_name()
+        visible = kite_profile_visible_tabs(account)
+        if "ce-income" not in visible:
+            self.send_error(403, "Enable OPT-NCOME in Kite Setup")
+            return
+        def entry_enabled():
+            mode = load_app_settings().get("TRADE_ENVIRONMENT", os.getenv("TRADE_ENVIRONMENT", "NORMAL"))
+            return (str(mode).upper() == "NORMAL" and profile_flag(os.getenv("TRADE_LIVE_ENABLED"), False)
+                    and selected_kite_profile_name() == account and "ce-income" in kite_profile_visible_tabs(account))
+        # Send the page shell before broker reads. Keep confirmations on the
+        # single-response path so a progress update never starts or retries an order.
+        started = False
+        def stream(chunk):
+            nonlocal started
+            if not started:
+                self.send_response(200)
+                self.send_header("Content-Type", "text/html; charset=utf-8")
+                self.send_header("Cache-Control", "no-store")
+                self.send_header("X-Accel-Buffering", "no")
+                self.send_header("Connection", "close")
+                self.close_connection = True
+                self.end_headers()
+                started = True
+            self.wfile.write(chunk)
+            self.wfile.flush()
+
+        try:
+            content = page(account, profile_navigation(account, visible), form, post,
+                           APP_DB_PATH, income_cash_client, cached_kite_instruments,
+                           implied_volatility, bs_greeks, calculate_rsi, lambda: datetime.now(INDIA_TIME_ZONE), cached_value,
+                           validateOrderPriceWithinRange, entry_enabled, rank_ce_sell_candidates, load_ce_sell_settings,
+                           investing=combined_shares, stream=None if post and form.get("review") else stream)
+            if started:
+                stream(content)
+                return
+            self.send_response(200)
+            self.send_header("Content-Type", "text/html; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            self.close_connection = True
+
     def send_agentic_dhan(self, form=None, action=None) -> None:
         from agentic_dhan_repository import AgentRepository
         from agentic_dhan_ui import render_page as render_agent
@@ -51791,7 +52025,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         elif form is not None:
             message = "Configuration has moved to Kite Setup. No settings changed."
         visible = kite_profile_visible_tabs(account)
-        navigation = [(key, label) for key, label, _ in PROFILE_TAB_OPTIONS if key in visible]
+        navigation = profile_navigation(account, visible)
         content = render_agent(account, repository.config(account), message, navigation=navigation, monitor_status=repository.monitor_status(account), entry_status=repository.scan_status(account), positions=[{**p, "account": account, "mode": "PAPER"} for p in repository.positions(account, "PAPER")])
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -51818,7 +52052,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             if plus:
                 from banknifty import nse_reference
                 nse_reference.refresh(datetime.now(INDIA_TIME_ZONE))
-            content = render([(k,v) for k,v,_ in PROFILE_TAB_OPTIONS if k in visible], account,desk)
+            content = render(profile_navigation(account, visible), account,desk)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -51923,7 +52157,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             self.send_json({"error":"Enable NIFTY 3.0 in Kite Setup / Profile Tab Configuration."})
             return
         if path == "/nifty3":
-            content = render([(k,v) for k,v,_ in PROFILE_TAB_OPTIONS if k in visible])
+            content = render(profile_navigation(account, visible))
             self.send_response(200)
             self.send_header("Content-Type","text/html; charset=utf-8")
             self.send_header("Cache-Control","no-store")
@@ -51991,7 +52225,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         account = selected_kite_profile_name()
         if path == "/chart":
             visible = set(kite_profile_visible_tabs(account)) | {"chart"}
-            navigation = [(key,label) for key,label,_ in PROFILE_TAB_OPTIONS if key in visible]
+            navigation = profile_navigation(account, visible)
             content = render_chart(navigation)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -52269,8 +52503,8 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 "error":"AI unavailable — no new trade. Could not build verified market data; check Kite Setup and refresh."})
             return
         visible_tabs = kite_profile_visible_tabs(account)
-        navigation = [(key, label) for key, label, _ in PROFILE_TAB_OPTIONS if key in visible_tabs
-            and (key not in {'nifty-income', 'nifty-2'} or kite_profile_nifty_income_enabled(account))
+        navigation = [(key, label) for key, label in profile_navigation(account, visible_tabs)
+            if (key not in {'nifty-income', 'nifty-2'} or kite_profile_nifty_income_enabled(account))
             and (key != 'nifty-grow' or kite_profile_nifty_grow_enabled(account))]
         content = render_nifty_v2(data, error=error, message=message, test_mode=test_mode,
             account_name=account, navigation=navigation)
@@ -52315,6 +52549,11 @@ def main() -> int:
         daemon=True,
     )
     scheduler_thread.start()
+    from ce_live import watch
+    coverage_thread = threading.Thread(target=watch, name="ce-coverage", daemon=True,
+        args=(scheduler_stop, APP_DB_PATH, income_cash_client, cached_kite_instruments,
+              lambda: datetime.now(INDIA_TIME_ZONE), cached_value))
+    coverage_thread.start()
     alert_thread = threading.Thread(target=banknifty_alert_loop, args=(scheduler_stop,),
                                     name="banknifty-email-alerts", daemon=True)
     alert_thread.start()
@@ -52331,6 +52570,7 @@ def main() -> int:
     finally:
         scheduler_stop.set()
         scheduler_thread.join(timeout=2)
+        coverage_thread.join(timeout=2)
         alert_thread.join(timeout=2)
         server.server_close()
     return 0

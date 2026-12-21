@@ -30,7 +30,9 @@ class KiteBrokerAdapter:
         paper_trading: bool | None = None,
         dry_run: bool = False,
         account_id: str | None = None,
+        reservation_path=None,
     ) -> None:
+        self.reservation_path = reservation_path
         self.kite = kite
         self.paper_trading = spread_cfg.PAPER_TRADING_MODE if paper_trading is None else bool(paper_trading)
         self.dry_run = bool(dry_run)
@@ -75,7 +77,7 @@ class KiteBrokerAdapter:
         return dict(self._client().ohlc(instruments))
 
     @tracked("kite_broker_adapter:KiteBrokerAdapter.place_order", boundary="broker")
-    def place_order(self, order_payload: dict[str, Any]) -> dict[str, Any]:
+    def place_order(self, order_payload: dict[str, Any], *, entry_check=None, expected_account=None) -> dict[str, Any]:
         if self.paper_trading or self.dry_run:
             self._paper_order_counter += 1
             order_id = f"PAPER-KITE-{self._paper_order_counter:06d}"
@@ -94,7 +96,7 @@ class KiteBrokerAdapter:
                 else []
             )
             db_path = Path(
-                os.getenv("TRADING_APP_DB_PATH")
+                self.reservation_path or os.getenv("TRADING_APP_DB_PATH")
                 or Path(__file__).resolve().parent / "vikalp_income.db"
             )
             account_id = str(
@@ -133,7 +135,14 @@ class KiteBrokerAdapter:
                     f"Booked P&L {decision.booked_pnl:.2f}; "
                     f"remaining loss budget {decision.remaining_loss_budget:.2f}."
                 )
-            order_id = client.place_order(**broker_payload)
+            if entry_check is not None or (self.reservation_path and
+                    broker_payload.get("transaction_type")=="SELL" and broker_payload.get("exchange")=="NFO"
+                    and broker_payload.get("tradingsymbol","").endswith(("CE","PE"))):
+                from ce_reservation import barrier
+                order_id = barrier(db_path,client,broker_payload,lambda:client.place_order(**broker_payload),
+                                   validate=entry_check,expected=expected_account)
+            else:
+                order_id = client.place_order(**broker_payload)
         except KiteBrokerError:
             raise
         except Exception as exc:

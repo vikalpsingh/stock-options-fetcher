@@ -7,8 +7,8 @@ import app
 class KiteProfileTabConfigurationTest(unittest.TestCase):
     def test_blank_profile_defaults_to_core_tabs_only(self):
         visible_tabs = app.kite_profile_visible_tabs(
-            "Shanti",
-            {"Shanti": app.blank_kite_profile("Shanti")},
+            "Monika",
+            {"Monika": app.blank_kite_profile("Monika")},
         )
 
         for tab_id in ("home", "kite-setup", "positions", "research", "place", "order-management"):

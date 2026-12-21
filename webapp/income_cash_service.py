@@ -91,7 +91,7 @@ def recent_review(snapshot,now):
     except (TypeError,ValueError,KeyError):return False
 
 
-def review_selected(kite,profile,path,instruments,nse,candidate_id,now):
+def review_selected(kite,profile,path,instruments,nse,candidate_id,now,*,reserved_key=None):
     """Manual review of one displayed contract; never rerank or call GPT/analytics.
 
     Research evidence is advisory in this explicitly acknowledged manual flow.
@@ -113,9 +113,15 @@ def review_selected(kite,profile,path,instruments,nse,candidate_id,now):
     quotes=kite.quote(['NFO:'+m['tradingsymbol'],'NSE:'+m['name']])
     r=assess(m,quotes.get('NFO:'+m['tradingsymbol'],{}),quotes.get('NSE:'+m['name'],{}),watch.get(m['name'],{}),{'sector':row.get('sector','UNKNOWN')},now,config,manual_review=True)
     if not r['eligible']:raise PermissionError('; '.join(r['reasons']))
-    positions=kite.positions()['net'];orders=kite.orders()
+    orders=kite.orders();positions=kite.positions()['net']
     cash=cash_state(kite.margins(),positions,orders,master,config)
-    if not repo.reconcile_pending(broker_identity,orders,positions):raise PermissionError('Previous submission requires reconciliation')
+    if reserved_key:
+        from ce_reservation import pending_record
+        intent = pending_record(repo,broker_identity)
+        if not intent or intent.get('review',{}).get('reservation_key') != reserved_key:
+            raise PermissionError('Account reservation changed')
+    elif not repo.reconcile_pending(broker_identity,orders,positions):
+        raise PermissionError('Previous submission requires reconciliation')
     if r['symbol'] in cash['blocked']:raise PermissionError('PE SELL already open or pending for this stock')
     _,funded=plan([r],cash,config)
     if not funded:raise PermissionError(r.get('funding_reason','Assignment cash unavailable'))

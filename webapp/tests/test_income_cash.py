@@ -244,3 +244,14 @@ def test_income_review_routes_do_not_rerun_universe():
         block=s[s.index(start):s.index(end,s.index(start))]
         assert 'income_cash_evaluate(' not in block
         assert 'income_cash_review_selected(' in block
+
+
+def test_idea_budget_skips_unfundable_and_duplicate_stocks():
+    config={**DEFAULTS,'buffer':'0','charges':'0','stock_cap_pct':'100','sector_cap_pct':'100'}
+    rows=[dict(symbol=s,eligible=True,rank=[10-i],sector="IT",assignment=amount)
+          for i,(s,amount) in enumerate([("A",400000),("A",90000),("A",90000),
+                                         ("B",90000),("C",90000),("D",90000)])]
+    for balance,expected in [(179999,["A"]),(180000,["A","B"]),(390000,["A","B","C"])]:
+        cash=cash_state(funds(balance),[],[],{},config)
+        picks=plan(rows,cash,config,idea_limit=3)[1]
+        assert [r["symbol"] for r in picks]==expected

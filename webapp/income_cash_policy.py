@@ -110,12 +110,16 @@ def assess(m,q,spot,approval,evidence,now,config,*,manual_review=False):
     r['reasons']=reasons;r['eligible']=not reasons
     return r
 
-def plan(candidates,cash,config):
+def plan(candidates,cash,config,*,idea_limit=None):
     ordered=sorted((r for r in candidates if r['eligible']),key=lambda r:r['rank'],reverse=True)
     distinct={}
     for r in ordered:distinct.setdefault(r['symbol'],r)
     shortlist=list(distinct.values())[:5];funded=[];used=Decimal(0);sectors={}
-    for r in shortlist:
+    # OPT-NCOME can skip unfundable strikes and continue to the next stock.
+    chosen=set()
+    for r in (ordered if idea_limit else shortlist):
+        if idea_limit and len(funded)>=idea_limit:break
+        if r['symbol'] in chosen:continue
         r['fundable']=False
         if cash['remaining'] is None:r['funding_reason']='Cash UNKNOWN';continue
         amount=dec(r['assignment'])+dec(config['charges']);base=dec(cash['cash']);sector=r['sector']
@@ -125,5 +129,6 @@ def plan(candidates,cash,config):
         if amount+existing_stock>base*dec(config['stock_cap_pct'])/100:r['funding_reason']='Stock concentration cap';continue
         # Existing exposure has no verified sector mapping in v1: reserve all against each sector.
         if amount+sectors.get(sector,Decimal(0))+dec(cash['reserve'])>base*dec(config['sector_cap_pct'])/100:r['funding_reason']='Sector concentration cap';continue
+        chosen.add(r['symbol'])
         r['fundable']=True;used+=amount;sectors[sector]=sectors.get(sector,Decimal(0))+amount;funded.append(r)
-    return shortlist,funded
+    return (funded if idea_limit else shortlist),funded

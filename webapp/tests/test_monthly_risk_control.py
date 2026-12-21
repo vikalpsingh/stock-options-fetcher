@@ -192,8 +192,8 @@ class _FakeLiveKite:
 
 def test_live_adapter_blocks_new_risk_before_broker_call(tmp_path, monkeypatch):
     db, repo = _repo(tmp_path, account="A")
-    _seed_closed_pnl(db, "A", "2026-10", -200_000)
-    repo.latest_snapshot("A", date(2026, 10, 17))
+    _seed_closed_pnl(db, "A", date.today().strftime("%Y-%m"), -200_000)
+    repo.latest_snapshot("A", date.today())
     monkeypatch.setenv("TRADING_APP_DB_PATH", str(db))
     kite = _FakeLiveKite([])
     adapter = KiteBrokerAdapter(kite=kite, paper_trading=False, account_id="A")
@@ -211,8 +211,8 @@ def test_live_adapter_blocks_new_risk_before_broker_call(tmp_path, monkeypatch):
 
 def test_live_adapter_allows_buy_to_close_when_locked(tmp_path, monkeypatch):
     db, repo = _repo(tmp_path, account="A")
-    _seed_closed_pnl(db, "A", "2026-10", -200_000)
-    repo.latest_snapshot("A", date(2026, 10, 17))
+    _seed_closed_pnl(db, "A", date.today().strftime("%Y-%m"), -200_000)
+    repo.latest_snapshot("A", date.today())
     monkeypatch.setenv("TRADING_APP_DB_PATH", str(db))
     symbol = "NIFTY26OCT25000CE"
     kite = _FakeLiveKite([{"tradingsymbol": symbol, "quantity": -75}])

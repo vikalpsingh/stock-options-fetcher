@@ -47,6 +47,25 @@ class Repository:
             if existing and existing[0]!=profile:raise ValueError('Reserve source already allocated to another profile')
             payload=dict(source=key.strip().upper(),kind=kind,amount=str(dec(amount)),deadline=deadline)
             db.execute('INSERT OR REPLACE INTO income_cash_sources VALUES(?,?,?)',(payload['source'],profile,json.dumps(payload)))
+    def ops_cash(self, scope, amounts=None):
+        """Three external planning balances per authenticated account, in integer paise."""
+        from contextlib import closing
+        import re
+        # The original mom column stores Shanti. Keep the data in place.
+        names = ("Shanti", "Vikalp", "Monika")
+        if amounts is not None:
+            if set(amounts)!=set(names) or any(
+                    not re.fullmatch(r"[0-9]{1,12}(?:[.][0-9]{1,2})?",str(v)) for v in amounts.values()):
+                raise ValueError("Enter all three cash amounts in rupees with up to two decimal places.")
+            values = [int(dec(amounts[k])*100) for k in names]
+        with closing(self.connect()) as db, db:
+            db.execute("""CREATE TABLE IF NOT EXISTS ops_cash(
+                scope TEXT PRIMARY KEY, vikalp INTEGER, mom INTEGER, monika INTEGER)""")
+            if amounts is not None:
+                db.execute("INSERT OR REPLACE INTO ops_cash(scope,mom,vikalp,monika) VALUES(?,?,?,?)",(scope,*values))
+            row = db.execute("SELECT mom,vikalp,monika FROM ops_cash WHERE scope=?",(scope,)).fetchone()
+        return {k:dec(v)/100 for k,v in zip(names,row or (0,0,0))}
+
     def snapshot(self,profile,data=None):
         with self.connect() as db:
             if data is not None:db.execute('INSERT OR REPLACE INTO income_cash_snapshots VALUES(?,?)',(profile,json.dumps(data,default=str)))
@@ -82,6 +101,9 @@ class Repository:
             row=db.execute('SELECT payload FROM income_cash_pending WHERE profile=?',(profile,)).fetchone()
             if not row:return True
             data=json.loads(row[0]);oid=data.get('order_id');snap=data['snapshot']
+            if snap.get('barrier'):
+                # A CE/TRADE reservation needs a terminal order and a matched net delta.
+                return False
             matched=[o for o in orders or [] if str(o.get('order_id'))==str(oid) and oid]
             if len(matched)!=1:return False
             o=matched[0]
@@ -90,5 +112,4 @@ class Repository:
             short=sum(-int(p['quantity']) for p in positions or [] if p.get('tradingsymbol')==snap['symbol'] and p.get('product')=='NRML' and int(p['quantity'])<0)
             if short<filled:return False
             # Fresh broker orders/positions now carry all pending/fill obligations.
-            db.execute('DELETE FROM income_cash_pending WHERE profile=?',(profile,))
-            return True
+            return db.execute('DELETE FROM income_cash_pending WHERE profile=? AND payload=?',(profile,row[0])).rowcount==1
