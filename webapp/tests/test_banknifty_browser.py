@@ -63,10 +63,11 @@ def test_browser_approval_to_condor(tmp_path, monkeypatch, m):
             if interval=='day' and token==102 and (end-start).days>1000:
                 return [dict(date=end-timedelta(days=i),open=50000-i,close=50001-i,high=50002-i,low=49999-i)
                         for i in range(1700) if (end-timedelta(days=i)).weekday()<5]
-            if interval=='day' and (end-start).days>700:
+            if interval=='day' and (end-start).days in (373,739):
+                years=1 if (end-start).days==373 else 2
                 return [dict(date=end-timedelta(days=i),open=50000,close=50000,
-                             high=50000+i%490,low=50000-i%490)
-                        for i in range(738) if (end-timedelta(days=i)).weekday()<5]
+                             high=50000+(i*2//years)%490,low=50000-(i*2//years)%490)
+                        for i in range((end-start).days) if (end-timedelta(days=i)).weekday()<5]
             return super().historical_data(token,start,end,interval)
 
         def basket_order_margins(self,payload):

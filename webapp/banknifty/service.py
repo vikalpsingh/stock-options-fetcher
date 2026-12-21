@@ -8,7 +8,7 @@ from nifty_options_engine.ledger import NiftyStrategyRepository
 from nifty_options_engine.directional_trend import timestamp
 from .engine import evaluate, margin_check, portfolio, rank, require, stresses, stress_candidate
 from .market import market
-from .strategy import configured, preferences, validate
+from .strategy import bank_auto_width, configured, preferences, validate
 from .index_spec import BANK, PLUS
 from .summary import add_pop, distribution, indicative_margin
 from .journal import Journal, history, monitor, start
@@ -160,6 +160,7 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
     if 'risk' in policy or saved['revision'] and not owned or policy.get('positional'):
         policy['risk']=risk
     positional=policy.get('positional') is True
+    premium_search=positional and bank_auto_width(desk,risk)
     if positional:
         from .condor import sessions, annotate, score, BANDS
         require(risk.get('optimizer') and (desk==PLUS or policy.get('holding')=='POSITIONAL'),'Select condor preferences')
@@ -302,7 +303,10 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
             for kind,wing in c['budget']['sides'].items():
                 gap=risk.get(kind.lower()+'_gap') or risk['gap']
                 otm=risk.get(kind.lower()+'_otm') or risk['otm']
-                fixed=not (positional and risk.get('width_mode')=='AUTO' and not risk.get(kind.lower()+'_gap'))
+                fixed=not (positional and (premium_search or desk==PLUS and risk.get('width_mode')=='AUTO')
+                           and not risk.get(kind.lower()+'_gap'))
+                if premium_search and wing['width'] not in desk.gaps:
+                    c['blocks'].append('Invalid BANKNIFTY hedge width.')
                 check_otm=not delta_mode and risk.get('selection')!='PERCENTILE'
                 if (fixed and wing['width']!=gap) or (check_otm and wing['otm']+1e-8<otm):
                     c['blocks'].append('Configured gap or minimum OTM no longer matches. Preview strikes again.')
@@ -367,10 +371,14 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
     if selection:
         policy['configured']=True
         candidates,m['selection_notes']=configured(m,policy,'BOTH' if spreads_only or body.get('compare') is True else selection,
-                                                  search=True,spreads_only=spreads_only)
+                                                  search=True,spreads_only=spreads_only,stream_premium=premium_search)
     else:
         candidates=rank(m,policy)
-    for group in candidates.values():
+    def preference(c):
+        return (round(c['profit'], 2), c['rank'], -c['stage_loss']) if premium_search else (c['rank'],)
+
+    for side,group in candidates.items():
+        checked=[]
         for c in group:
             price(c)
             if positional:
@@ -382,10 +390,18 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
                     from .condor import components
                     c['components']=components(c,risk['optimizer'])
                     c['score']=round(c['rank'],2)
+            if premium_search:
+                checked.append(c)
+                # Highest net first. Stop at the first verified match, or when
+                # the snapshot or broker margin service can no longer be used.
+                if research or c['eligible'] or not c['margin'] or 'Market snapshot expired' in c['blocks']:
+                    break
+        if premium_search:
+            group=candidates[side]=checked[-3:]
         if research and spreads_only:
             group.sort(key=lambda c:ranking_key(m,c))
         else:
-            group.sort(key=lambda c:(not c['eligible'],-c['rank']))
+            group.sort(key=lambda c:(c['eligible'], preference(c)),reverse=True)
     all_candidates=[c for group in candidates.values() for c in group]
     relevant=candidates[selection] if selection and not body.get('initial') and not spreads_only else all_candidates
     if positional:
@@ -404,14 +420,15 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
             m['selection_notes'].append(str(m['condor_sessions'])+' trading sessions to expiry')
         if m['condor_sessions'] is None:
             m['selection_notes'].append('Unverified session calendar · research only')
-        if research:
+        if research and not premium_search:
             candidates['BOTH'].sort(key=lambda c:ranking_key(m,c))
     if research:
         eligible=[c for c in relevant if (not positional or (m['condor_sessions'] or 0)>(0 if desk==PLUS else 20))
                   and (not positional or desk!=PLUS or (c['aligned'] and c['profit']>=risk['min_credit']))
                   and not c['budget']['blocks'] and not any('TARGET NOT FEASIBLE' in b for b in c['blocks'])
                   and (0<c['target']<=c['profit'] if positional and desk==PLUS and c['target'] is not None else not c['target'] or c['target']<=c['profit']) and c['stage_loss']<=c['stage_cap'] and 20<=m['dte']<=45]
-        best=min(eligible,key=lambda c:ranking_key(m,c),default=None)
+        best=(max(eligible,key=preference,default=None) if premium_search else
+              min(eligible,key=lambda c:ranking_key(m,c),default=None))
         comparison=best or max(relevant,key=lambda c:c['rank'],default=None)
         # Estimate each displayed spread independently, including weekend snapshots.
         displayed=[group[0] for group in candidates.values() if group]
@@ -428,7 +445,7 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         save_scan(all_candidates)
     for candidate in all_candidates:
         check_fresh(candidate,clock())
-    best=max((c for c in relevant if c['eligible']),key=lambda c:c['rank'],default=None)
+    best=max((c for c in relevant if c['eligible']),key=preference,default=None)
     display=best or max(relevant,key=lambda c:c['rank'],default=None)
     if display:
         lot_options(display)

@@ -1,6 +1,22 @@
 let settingsRevision=0,configuredSelection=false,preferencesReady=false;
 const riskKeys=['per_lot','pe','ce','basket','exit_debit','gap','otm'];
 const plusDesk=!!el('selection');
+const movementDefaults=plusDesk?{years:2,sessions:20,percentile:80}:{years:1,sessions:10,percentile:70};
+if(!plusDesk){
+ for(const [key,value] of Object.entries(movementDefaults))el(key).value=value;
+}
+// A running server can still have the previous Python template in memory
+// while serving the latest JS from disk. Keep the width choice visible.
+if(!plusDesk&&!el('width_mode')){
+ const label=document.createElement('label');
+ label.textContent='Balanced hedge widths';
+ const widths=document.createElement('select');
+ widths.id='width_mode';
+ widths.append(new Option('Auto · 100–900 points','AUTO'),new Option('Fixed · use selected gap','FIXED'));
+ label.append(widths);
+ el('generateCondor').before(label);
+}
+if(!plusDesk)riskKeys.push('width_mode');
 if(plusDesk)riskKeys.push('selection','delta_min','delta_max','exit_minutes','exit_days');
 let positional=false;
 const wingKeys=['pe_otm','ce_otm','pe_gap','ce_gap','imbalance'];
@@ -86,7 +102,7 @@ el('saveConfig').onclick=async()=>{
   const result=await api('preferences',{...policy(),save:true,side:chosenSide(),expiry:val('expiry')});
   settingsRevision=result.revision;
   note('Saved for this Kite profile. Active positions retain their own settings.');
-  recalcRisk();
+  if(!plusDesk&&positional)generateCondor();else recalcRisk();
  }catch(e){note(e.message);}finally{button.disabled=false;}
 };
 function generateCondor(restore=false){
@@ -98,7 +114,8 @@ function generateCondor(restore=false){
  el('generateCondor').onclick=()=>{generateCondor();if(plusDesk)openPlus('ranking');};
  el('resetCondor').onclick=()=>{
   for(const [key,value] of Object.entries({optimizer:'BALANCED',lots:1,gap:600,otm:5,pe:15000,ce:15000,basket:25000,per_lot:10000,
-   target:7000,basis:'INR_NET_PROFIT',exit_debit:'',imbalance:.05,pe_gap:0,ce_gap:0,pe_otm:0,ce_otm:0,years:2,sessions:20,percentile:80}))el(key).value=value;
+   target:7000,basis:'INR_NET_PROFIT',exit_debit:'',imbalance:.05,pe_gap:0,ce_gap:0,pe_otm:0,ce_otm:0,...movementDefaults}))el(key).value=value;
+  if(!plusDesk)el('width_mode').value='AUTO';
   if(plusDesk){
    for(const [key,value] of Object.entries({gap:200,otm:4,target:6000,basis:'EARLY_EXIT_REALIZED_NET_PROFIT',holding:'POSITIONAL',
     width_mode:'FIXED',exit_minutes:20,exit_days:7,selection:'OTM',min_credit:0,capture:60,cons_min:.08,cons_max:.14,high_min:.18,high_max:.25,delta_min:.10,delta_max:.18}))el(key).value=value;
@@ -109,6 +126,7 @@ function generateCondor(restore=false){
 async function startDesk(){
  try{
   const r=await api('preferences');
+  if(el('bnAlertStatus'))el('bnAlertStatus').textContent=r.alert_status||'Check Kite Setup';
   settingsRevision=r.revision;
   const s=r.settings;
   if(r.revision){
@@ -129,8 +147,12 @@ async function startDesk(){
   syncTarget();
   preferencesReady=true;
   if(plusDesk&&(!r.revision||s.condor)){generateCondor(!!r.revision);return;}
-  if(!plusDesk&&val('strategy')==='BOTH'&&(!r.revision||s.risk.optimizer)){generateCondor(!!r.revision);return;}
-  if(perLot()&&!plusDesk){load('scan',{find:true,side:'BOTH',initial:true,restore:true});return;}
+  if(!plusDesk){
+   // The scan computes watch levels before pricing, using the same snapshot.
+   el('optimizer').value='BALANCED';
+   generateCondor(!!r.revision);
+   return;
+  }
   if(r.revision){load('scan',{find:true,restore:true,compare:true});}
   else{el('strategy').value='BOTH';load('scan',{find:true,initial:true});}
  }catch(e){say('Unable to load strategy preferences. '+e.message);}
@@ -153,6 +175,10 @@ function renderCondors(){
    (plusDesk?'Selected no-touch '+pct(100-h.touch)+' · PE touch '+pct(h.put_touch)+' · CE touch '+pct(h.call_touch)+(h.aligned?' · Outside watch levels':' · Inside watch boundary')+' · ':'')+'Candidate touch '+pct(h.touch)+' · Worst breach '+n(h.breach)+' pp · Watch no-touch '+pct(h.joint)+' · '+stamp(h.asof):'Historical alignment unavailable';
   const idx=ranked.indexOf(c);
   return '<article class="'+(key===val('optimizer')?'matched':'')+'"><strong>'+key.replace('_',' ')+' IRON CONDOR</strong>'+
+   (!plusDesk&&key==='BALANCED'&&c.policy.risk.optimizer==='BALANCED'&&c.policy.risk.width_mode==='AUTO'?
+    '<p>Auto widths · PE '+n(c.budget.sides.PE.width)+' pts · CE '+n(c.budget.sides.CE.width)+' pts<br>'+
+    (c.eligible?'Highest eligible net premium':market.research?'Indicative net premium':'Blocked net premium')+' '+cash(c.profit)+
+    ' · Max loss / lot '+cash(c.loss/c.lots)+'</p>':'')+
    (plusDesk?'<div>'+n(c.profiles[key],1)+'/100 · '+esc(market.quality)+' · '+c.dte+' DTE</div>':'')+
    '<p>'+esc(c.expiry)+' · '+(d.sessions??'Unknown')+' sessions · '+c.lots+' lot(s) · '+esc(c.regime)+'</p>'+spreadStrikes(c)+
    metrics({'Gross premium':cash(c.credit),'Costs incl. slip':cash(c.costs),'Net maximum':cash(c.profit),'Max loss':cash(c.loss),
@@ -166,6 +192,9 @@ function renderCondors(){
    (key==='HIGHER_CREDIT'?' · Higher touch risk':'')+'<br>'+esc(history)+'<br>'+
    ([g.delta,g.gamma,g.theta_per_day,g.vega_per_pp].some(x=>!Number.isFinite(x))?'Basket Greeks unavailable':'Net Δ '+n(g.delta)+' · Γ / pt '+n(g.gamma,4)+' · Θ / day '+cash(g.theta_per_day)+' · Vega / IV point '+cash(g.vega_per_pp))+'</small>'+
    '<p class="'+(c.eligible?'good':'bad')+'">'+esc(c.eligible?mode()+' review available':(market.research?'Research only':'NO TRADE')+' · '+c.blocks.join(' · '))+'</p>'+
+   (!plusDesk?'<small>Worst entry stage '+cash(c.stage_loss)+' / '+cash(c.stage_cap)+
+    (c.stage_loss>c.stage_cap?' · Review narrower listed hedges or fewer lots, then save and regenerate.':'')+
+    '</small><div class="bad" data-activation-note></div>':'')+
    '<button class="light" data-candidate="'+idx+'">View '+(plusDesk?key.replace('_',' '):'payoff')+'</button> <button data-spread="BOTH" data-index="'+idx+'" disabled>Place Order · '+mode()+'</button></article>';
  });
  const lead=ranked[0];
@@ -213,6 +242,9 @@ function updateSpreadButtons(){
  for(const button of el('ranking').querySelectorAll('[data-spread]')){
   const c=ranked[+button.dataset.index];
   button.disabled=!c?.eligible||market?.research||mode()==='LIVE'&&!activationReady;
+  const hint=button.closest('article')?.querySelector('[data-activation-note]');
+  if(hint)hint.textContent=mode()==='LIVE'&&!activationReady
+    ?'LIVE activation · '+(el('activationStatus').textContent||'Checking…')+' · See LIVE activation above.':'';
  }
 }
 el('ranking').addEventListener('click',event=>{

@@ -7,13 +7,19 @@ from .index_spec import BANK, PLUS, spec
 from .market import require
 
 DEFAULTS=dict(otm=5,gap=600,pe=15000,ce=15000,basket=25000,per_lot=10000,exit_debit=None)
-GAPS=(500,600,700,800,900)
+GAPS=BANK.gaps
+
+
+def bank_auto_width(desk, cfg):
+    return desk == BANK and cfg.get('optimizer') == 'BALANCED' and cfg.get('width_mode', 'AUTO') == 'AUTO'
 
 
 def validate(raw,desk=BANK):
     extra=dict(selection='OTM',delta_min=.10,delta_max=.18) if desk==PLUS else {}
     if isinstance(raw,dict) and 'optimizer' in raw:
         extra.update(optimizer='BALANCED',imbalance=.05,pe_otm=0,ce_otm=0,pe_gap=0,ce_gap=0)
+        if desk==BANK:
+            extra['width_mode']='AUTO'
         if desk==PLUS:
             extra.update(width_mode='FIXED',exit_minutes=20,exit_days=7,min_credit=0,capture=60,cons_min=.08,cons_max=.14,
                          high_min=.18,high_max=.25)
@@ -22,6 +28,7 @@ def validate(raw,desk=BANK):
     if 'optimizer' in raw:
         from .condor import BANDS
         require(isinstance(cfg['optimizer'],str) and cfg['optimizer'] in BANDS,'Invalid optimizer')
+        require(cfg['width_mode'] in ('AUTO','FIXED'),'Invalid width mode')
         imbalance=finite(cfg['imbalance'])
         require(imbalance is not None and 0<=imbalance<=1,'Invalid delta imbalance')
         cfg['imbalance']=imbalance
@@ -33,7 +40,6 @@ def validate(raw,desk=BANK):
         if 'optimizer' in cfg:
             for key,allowed in [('exit_minutes',(20,30,45,60)),('exit_days',(7,10,14))]:
                 require(type(cfg[key]) is int and cfg[key] in allowed,'Invalid exit time')
-            require(cfg['width_mode'] in ('AUTO','FIXED'),'Invalid width mode')
             for field in ('capture','min_credit','cons_min','cons_max','high_min','high_max'):
                 cfg[field]=finite(cfg[field])
                 require(cfg[field] is not None,'Invalid '+field)
@@ -128,7 +134,7 @@ def delta_ok(cfg,row):
     return value is not None and cfg['delta_min']<=value*(1 if row['instrument_type']=='CE' else -1)<=cfg['delta_max']
 
 
-def configured(m,policy,side,search=False,spreads_only=False):
+def configured(m,policy,side,search=False,spreads_only=False,*,stream_premium=False):
     """Search only outward and only at the selected exact hedge gap."""
     from .engine import evaluate, ranking_key
     require(side in ('PE','CE','BOTH'),'Select a strategy.')
@@ -171,7 +177,8 @@ def configured(m,policy,side,search=False,spreads_only=False):
             notes.append(f'{kind} · no listed short beyond {ref:,.2f}')
         pairs=[]
         for k in strikes if search else strikes[:1]:
-            if optimized and search and cfg.get('width_mode')=='AUTO' and not cfg.get(kind.lower()+'_gap'):
+            auto_width=bank_auto_width(spec(m),cfg) or (spec(m)==PLUS and cfg.get('width_mode')=='AUTO')
+            if optimized and search and auto_width and not cfg.get(kind.lower()+'_gap'):
                 for width in sorted(spec(m).gaps,key=lambda w:abs(w-gap)):
                     h=k+sign*width
                     if h in index and chain[index[h]]['lot_size']==chain[index[k]]['lot_size']:
@@ -187,8 +194,13 @@ def configured(m,policy,side,search=False,spreads_only=False):
             pairs.append([index[h],index[k]])
         wings[kind]=pairs
     if optimized and search:
-        from .condor import shortlist
-        result['BOTH']=shortlist(m,wings,policy,notes)
+        from .condor import premium_finalists, shortlist
+        if bank_auto_width(spec(m),cfg):
+            from itertools import islice
+            stream=premium_finalists(m,wings,policy,notes)
+            result['BOTH']=stream if stream_premium else list(islice(stream,9))
+        else:
+            result['BOTH']=shortlist(m,wings,policy,notes)
         return result,notes
     if side=='BOTH' and not search:
         groups={side:[a+b for a,b in product(wings['PE'],wings['CE'])]}

@@ -96,8 +96,43 @@ assert.equal(new URL(base).hostname, "127.0.0.1");
     assert.equal(await page.locator("#marketOrder").count(),0);
     await mock("/mock-neutral");
     await mock("/mock-weekend");
+    // Simulate a worker serving the previous template with the current inline JS.
+    await page.route(base+"/banknifty",async route=>{
+      const response=await route.fetch();
+      const body=(await response.text()).replace(/<label>Balanced hedge widths<select id="width_mode">[\s\S]*?<\/select><\/label>/,'');
+      assert(!body.includes('<select id="width_mode">'));
+      await route.fulfill({response,body});
+    },{times:1});
     await page.goto(base+"/banknifty");
     await page.locator('#configNote').filter({hasText:'no listed short'}).waitFor();
+    assert.equal(await page.inputValue('#width_mode'),'AUTO');
+    assert.equal(await page.inputValue('#mode'),'PAPER');
+    assert.deepEqual(errors,[]);
+    let releaseScan;
+    const scanGate=new Promise(resolve=>{releaseScan=resolve;});
+    await page.route(base+'/banknifty/scan',async route=>{
+      await scanGate;
+      await route.continue();
+    },{times:1});
+    await page.goto(base+"/banknifty");
+    const loader=page.locator('#bnLoading');
+    await loader.filter({hasText:'Comparing baskets'}).waitFor();
+    assert.equal(await loader.evaluate(e=>getComputedStyle(e).pointerEvents),'none');
+    releaseScan();
+    await page.locator('#configNote').filter({hasText:'no listed short'}).waitFor();
+    await loader.waitFor({state:'hidden'});
+    await page.route(base+'/banknifty/activation',route=>route.fulfill({
+      status:503,json:{error:'Mock activation unavailable'}
+    }),{times:1});
+    await page.click('#checkLive');
+    await page.locator('#activationStatus').filter({hasText:'Mock activation unavailable'}).waitFor();
+    await loader.waitFor({state:'hidden'});
+    await page.click('#checkLive');
+    await loader.waitFor({state:'hidden'});
+    for(const id of ['gap','pe_gap','ce_gap']){
+      const choices=await page.locator('#'+id+' option').evaluateAll(options=>options.map(o=>Number(o.value)));
+      for(const width of [100,200,300,400,500,600,700,800,900])assert(choices.includes(width));
+    }
     await page.click('#scan');
     await page.locator("#bestBasket table").waitFor();
     assert.equal(await page.locator('[data-spread]:disabled').count(),3);
@@ -113,8 +148,20 @@ assert.equal(new URL(base).hostname, "127.0.0.1");
     }
     assert.equal(await page.locator('.spreadPair .matched').count(),0);
     await mock('/mock-condor');
-    await page.click('#generateCondor');
+    const initialScan=page.waitForRequest(r=>r.url()===base+'/banknifty/scan');
+    await page.reload();
+    const request=JSON.parse(new URLSearchParams((await initialScan).postData()).get('payload'));
+    assert.deepEqual(request.history_settings,{years:1,sessions:10,percentile:70});
+    assert.equal(request.policy.risk.optimizer,'BALANCED');
+    assert.equal(request.policy.positional,true);
+    assert.equal(request.mode,'PAPER');
+    assert.deepEqual(await orders(),[]);
     await page.locator('#ranking .matched').filter({hasText:'BALANCED IRON CONDOR'}).waitFor();
+    assert.match(await page.innerText('#ranking .matched'),/Worst entry stage/);
+    assert.match(await page.innerText('#results'),/P70/);
+    assert.match(await page.innerText('#results'),/10 sessions/);
+    assert.equal(await page.inputValue('#width_mode'),'AUTO');
+    assert.match(await page.innerText('#ranking .matched'),/Auto widths · PE 600 pts · CE 600 pts/);
     assert.equal(await page.locator('#ranking article').count(),3);
     assert.equal(await page.locator('#bestBasket tbody tr').count(),4);
     assert.match(await page.innerText('#bestBasket'),/47,500 PE/);

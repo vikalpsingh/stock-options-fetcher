@@ -199,6 +199,63 @@ def test_positional_horizon(m,days,blocked):
     assert len(c['budget']['blocks'])>=2
 
 
+@pytest.mark.parametrize('deny_top,expected_width', [(False,300),(True,200)])
+def test_balanced_auto_margin_fallback(tmp_path,m,monkeypatch,deny_top,expected_width):
+    from test_banknifty import Feed, dispatch, income_v2_config, NOW
+    monkeypatch.setattr('banknifty.market.classify',lambda *_:'SIDEWAYS')
+    monkeypatch.setattr('banknifty.condor.sessions',lambda *_:24)
+    template=next(iter(m['chain'].values()))
+    m['chain']={}
+    for kind,short,sign in [('PE',48000,-1),('CE',52000,1)]:
+        for i,bid in enumerate([150,124,99,79,69,64,59,54,49,44]):
+            strike=short+sign*100*i
+            symbol=f'BANKNIFTY27JAN{strike}{kind}'
+            m['chain'][symbol]=dict(template,tradingsymbol=symbol,strike=strike,
+                instrument_type=kind,bid=bid,instrument_token=1000+len(m['chain']))
+
+    class MarginFeed(Feed):
+        def basket_order_margins(self,payload):
+            if deny_top and any(l['transaction_type']=='BUY' and l['price']<100 for l in payload):
+                return dict(initial=dict(total=900000),final=dict(total=900000))
+            return super().basket_order_margins(payload)
+
+    kite=MarginFeed(m)
+    policy=dict(positional=True,holding='POSITIONAL',basis='INR_NET_PROFIT',value=500,
+                risk=dict(optimizer='BALANCED',otm=4))
+    def request(action,**extra):
+        return dispatch(tmp_path/'auto.db','demo',action,dict(policy=policy,**extra),kite,
+                        kite.master,income_v2_config({}),lambda k,f,t:f(),lambda:NOW)
+    result=request('scan',find=True,side='BOTH')
+    c=result['ranked']['BOTH'][0]
+    assert c['eligible'] and c['id']==result['best'],c['blocks']
+    assert {w['width'] for w in c['budget']['sides'].values()}=={expected_width}
+    assert c['profit']==pytest.approx((70 if expected_width==300 else 50)*60-512)
+    assert max(c['stage_loss'],c['loss'])<=10000
+    assert request('review',symbols=c['symbols'],expiry=c['expiry'])['review']
+    policy['risk']['width_mode']='FIXED'
+    assert not request('review',symbols=c['symbols'],expiry=c['expiry'])['review']
+    policy['risk'].update(width_mode='AUTO',per_lot=1000)
+    assert request('scan',find=True,side='BOTH')['best'] is None
+
+
+def test_auto_width_extremes_and_locked_wing(m):
+    data=contracts(m,lot=10,gap=900)
+    data['condor_sessions']=24
+    for leg in list(data['chain'].values()):
+        if leg['bid']!=150:
+            continue
+        direction=1 if leg['instrument_type']=='CE' else -1
+        symbol=leg['tradingsymbol']+'hedge'
+        data['chain'][symbol]=dict(leg,tradingsymbol=symbol,instrument_token=len(data['chain'])+1,
+                                   strike=leg['strike']+100*direction,bid=115,ask=116)
+    policy=dict(positional=True,configured=True,basis='INR_NET_PROFIT',value=100,
+                risk=dict(optimizer='BALANCED',pe_gap=100))
+    c=configured(data,policy,'BOTH',search=True)[0]['BOTH'][0]
+    assert not c['blocks']
+    assert {k:w['width'] for k,w in c['budget']['sides'].items()}=={'PE':100,'CE':900}
+    assert c['profit']==pytest.approx((34+100)*10-504)
+
+
 def test_condor_session_count():
     from datetime import date
     from banknifty.condor import sessions

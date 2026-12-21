@@ -1640,6 +1640,8 @@ def load_kite_profiles() -> dict[str, dict[str, Any]]:
                 merged["TRADING_MAX_OTM_PERCENT"] = saved_profile["TRADING_MAX_OTM_PERCENT"]
             merged["NIFTY_PLUS_LIVE_ENABLED"] = saved_profile.get("NIFTY_PLUS_LIVE_ENABLED") is True
             merged["BANKNIFTY_LIVE_ENABLED"] = saved_profile.get("BANKNIFTY_LIVE_ENABLED") is True
+            if isinstance(saved_profile.get("BANKNIFTY_ALERT"), dict):
+                merged["BANKNIFTY_ALERT"] = saved_profile["BANKNIFTY_ALERT"]
             merged["VISIBLE_TABS"] = normalize_profile_visible_tabs(saved_profile.get("VISIBLE_TABS"))
             profiles[name] = merged
     return profiles
@@ -1702,6 +1704,8 @@ def save_kite_profile(profile_name: str, values: dict[str, Any]) -> dict[str, An
         current["NIFTY_PLUS_LIVE_ENABLED"] = values["NIFTY_PLUS_LIVE_ENABLED"] is True
     if "BANKNIFTY_LIVE_ENABLED" in values:
         current["BANKNIFTY_LIVE_ENABLED"] = values["BANKNIFTY_LIVE_ENABLED"] is True
+    if "BANKNIFTY_ALERT" in values:
+        current["BANKNIFTY_ALERT"] = values["BANKNIFTY_ALERT"]
     if "VISIBLE_TABS" in values:
         current["VISIBLE_TABS"] = normalize_profile_visible_tabs(values.get("VISIBLE_TABS"))
         current["NIFTY_INCOME_ENABLED"] = bool(set(current["VISIBLE_TABS"]) & {"nifty-2", "nifty-income", "nifty-grow"})
@@ -20504,6 +20508,35 @@ def _recover_index_profile(account, exits_only, desk):
     dispatch(APP_DB_PATH, account, "monitor", {"mode": "LIVE", "exits_only": exits_only}, client, [], cfg, cached_value, clock, permit=permit, desk=desk)
 
 
+def banknifty_alert_loop(stop_event: threading.Event) -> None:
+    from banknifty.alerts import run_due, scan
+    def clock():
+        return datetime.now(INDIA_TIME_ZONE)
+
+    def evaluate(account):
+        kite, _ = income_cash_client(account)
+        return scan(APP_DB_PATH, account, kite, cached_kite_instruments(kite, "NFO"),
+                    nifty_income_config()["nifty_income_v2"], cached_value, clock)
+
+    while not stop_event.is_set():
+        try:
+            if scheduler_master_state().get("enabled"):
+                for account, profile in load_kite_profiles().items():
+                    alert = profile.get("BANKNIFTY_ALERT") or {}
+                    if alert.get("enabled") is not True or stop_event.is_set():
+                        continue
+                    def still_enabled():
+                        return (not stop_event.is_set() and scheduler_master_state().get("enabled")
+                                and load_kite_profiles()[account].get("BANKNIFTY_ALERT") == alert)
+                    try:
+                        run_due(APP_DB_PATH, account, alert, clock, lambda: evaluate(account), still_enabled)
+                    except Exception as exc:
+                        logger.warning("BANKNIFTY_ALERT_JOB_FAILED type=%s", type(exc).__name__)
+        except Exception as exc:
+            logger.warning("BANKNIFTY_ALERT_LOOP_FAILED type=%s", type(exc).__name__)
+        stop_event.wait(30)
+
+
 def position_close_scheduler_loop(stop_event: threading.Event) -> None:
     while not stop_event.is_set():
         try:
@@ -36206,6 +36239,7 @@ def render_page(state: PageState) -> bytes:
     active_profile_hint = "Ready" if active_profile_ready else "Setup needed"
     if state.active_tab == "kite-setup":
         active_kite_values = {
+            "BANKNIFTY_ALERT": active_kite_values.get("BANKNIFTY_ALERT", {}),
             "TRADING_MAX_OTM_PERCENT": active_kite_values.get("TRADING_MAX_OTM_PERCENT", MAX_TRADING_ORDER_OTM_PERCENT),
             "NIFTY_PLUS_LIVE_ENABLED": active_kite_values.get("NIFTY_PLUS_LIVE_ENABLED") is True,
             "BANKNIFTY_LIVE_ENABLED": active_kite_values.get("BANKNIFTY_LIVE_ENABLED") is True,
@@ -36241,6 +36275,8 @@ def render_page(state: PageState) -> bytes:
         nifty_income_enabled = kite_profile_nifty_income_enabled(active_kite_profile, kite_profiles)
         nifty_grow_enabled = kite_profile_nifty_grow_enabled(active_kite_profile, kite_profiles)
         profile_visible_tabs = kite_profile_visible_tabs(active_kite_profile, kite_profiles)
+    from banknifty.alerts import mail_status as bank_mail_status
+    bank_alert = active_kite_values.get("BANKNIFTY_ALERT", {})
     kite_profiles_json = html.escape(json.dumps(kite_profiles), quote=True)
     default_profile_tabs_json = json.dumps(list(DEFAULT_PROFILE_VISIBLE_TABS))
     always_profile_tabs_json = json.dumps(list(ALWAYS_VISIBLE_PROFILE_TABS))
@@ -36410,6 +36446,15 @@ def render_page(state: PageState) -> bytes:
           <input type="hidden" name="np_settings_present" value="yes">
           <label><input type="checkbox" id="np-live" name="np_live" value="yes" {"checked" if active_kite_values.get("NIFTY_PLUS_LIVE_ENABLED") else ""}> Enable NIFTY+ entries for this profile</label>
           <p>Uses the shared index account binding, server switch and daily approval below. NIFTY+ starts in PAPER. Keep the LIVE page open for monitoring.</p>
+          <h3>BANKNIFTY · Balanced Iron Condor alerts</h3>
+          <input type="hidden" name="bn_alert_present" value="yes">
+          <label><input type="checkbox" id="bn-alert" name="bn_alert" value="yes" autocomplete="off"
+            {"checked" if bank_alert.get("enabled") is True else ""}> Email eligible baskets every 20 minutes during trading hours</label>
+          <label>Alert email for this profile
+            <input type="email" id="bn-alert-email" name="bn_alert_email" maxlength="254" autocomplete="off"
+              value="{html.escape(str(bank_alert.get('recipient', '')), quote=True)}"></label>
+          <p class="status">Uses saved BANKNIFTY profit and risk limits. Repeated matches are suppressed until the opportunity changes.
+          No order placement. {html.escape(bank_mail_status())}</p>
           <h3>BANKNIFTY · LIVE execution</h3>
           <input type="hidden" name="bn_settings_present" value="yes">
           <label><input type="checkbox" id="bn-live" name="bn_live" value="yes" autocomplete="off"
@@ -44039,6 +44084,9 @@ def render_page(state: PageState) -> bytes:
       }}
       const profile = profiles[kiteProfileSelect.value] || {{}};
       const bankLive = document.getElementById('bn-live');
+      const bankAlert = document.getElementById('bn-alert');
+      if (bankAlert) bankAlert.checked = profile.BANKNIFTY_ALERT?.enabled === true;
+      setInputValue('bn-alert-email', profile.BANKNIFTY_ALERT?.recipient);
       const plusLive = document.getElementById('np-live');
       setInputValue('trading-max-otm-percent', profile.TRADING_MAX_OTM_PERCENT ?? {MAX_TRADING_ORDER_OTM_PERCENT});
       if (plusLive) plusLive.checked = profile.NIFTY_PLUS_LIVE_ENABLED === true;
@@ -48516,6 +48564,12 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 else:
                     state.message = persist_message
             elif request_path == "/kite-setup":
+                alert_settings = None
+                if first(form, "bn_alert_present") == "yes":
+                    from banknifty.alerts import settings as alert_options
+                    if first(form, "kite_profile") != selected_kite_profile_name(state.kite_profile):
+                        raise ValueError("Select a valid Kite profile before changing email alerts.")
+                    alert_settings = alert_options(first(form, "bn_alert") == "yes", first(form, "bn_alert_email"))
                 trading_cap = (
                     validate_trading_otm_cap(first(form, "trading_max_otm_percent"))
                     if "trading_max_otm_percent" in form else None
@@ -48547,6 +48601,8 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                     if agent_enabled and "agentic-dhan" not in state.profile_visible_tabs:
                         state.profile_visible_tabs.append("agentic-dhan")
                 profile_values = kite_profile_values_from_state(state)
+                if alert_settings is not None:
+                    profile_values["BANKNIFTY_ALERT"] = alert_settings
                 if trading_cap is not None:
                     profile_values["TRADING_MAX_OTM_PERCENT"] = trading_cap
                 if first(form, "bn_settings_present") == "yes":
@@ -51768,7 +51824,13 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             if action == "preferences":
                 from banknifty.strategy import preferences
                 from banknifty.journal import Journal
-                self.send_json(preferences(Journal(APP_DB_PATH,account,desk),body if body.get("save") is True else None))
+                result = preferences(Journal(APP_DB_PATH,account,desk),body if body.get("save") is True else None)
+                if not plus:
+                    from banknifty.alerts import status as alert_status
+                    enabled = load_kite_profiles()[account].get("BANKNIFTY_ALERT", {}).get("enabled") is True
+                    result["alert_status"] = (alert_status(APP_DB_PATH, account) if scheduler_master_state().get("enabled")
+                                              else "Scheduler paused") if enabled else "Off · configure in Kite Setup"
+                self.send_json(result)
                 return
             if action == "replay":
                 from banknifty.research import replay
@@ -52224,6 +52286,9 @@ def main() -> int:
         daemon=True,
     )
     scheduler_thread.start()
+    alert_thread = threading.Thread(target=banknifty_alert_loop, args=(scheduler_stop,),
+                                    name="banknifty-email-alerts", daemon=True)
+    alert_thread.start()
     print(f"Kite CSV Trader running at http://{host}:{port}")
     print("Default close-position BUY scheduler enabled for weekdays at 09:20 IST.")
     print("Intraday missing close-order guard enabled every 15 minutes from 09:30 to 15:15 IST.")
@@ -52237,6 +52302,7 @@ def main() -> int:
     finally:
         scheduler_stop.set()
         scheduler_thread.join(timeout=2)
+        alert_thread.join(timeout=2)
         server.server_close()
     return 0
 

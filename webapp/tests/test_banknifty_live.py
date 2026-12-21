@@ -59,13 +59,14 @@ class SDK(Feed):
 @pytest.fixture
 def desk(tmp_path,m,monkeypatch,request):
     side=getattr(request,"param","PE")
-    balanced=side=='PLUS_BALANCED'
+    balanced=side in ('PLUS_BALANCED','BANK_BALANCED')
     if balanced:
-        side='PLUSBOTH'
+        side='PLUSBOTH' if side=='PLUS_BALANCED' else 'BOTH'
         monkeypatch.setattr('banknifty.condor.sessions',lambda *_:24)
         for leg in m['chain'].values():
             leg['strike']+=1500 if leg['instrument_type']=='CE' else -1500
-            leg['tradingsymbol']=f"NIFTY27JAN{leg['strike']}{leg['instrument_type']}"
+            prefix='NIFTY' if side=='PLUSBOTH' else 'BANKNIFTY'
+            leg['tradingsymbol']=f"{prefix}27JAN{leg['strike']}{leg['instrument_type']}"
         m['chain']={l['tradingsymbol']:l for l in m['chain'].values()}
     auto=side=='AUTO'
     if auto:
@@ -110,7 +111,9 @@ def desk(tmp_path,m,monkeypatch,request):
     if balanced:
         policy=dict(positional=True,holding='POSITIONAL',configured=True,lots=1,
                     basis='EARLY_EXIT_REALIZED_NET_PROFIT',value=1000,
-                    risk=dict(optimizer='BALANCED',ce_gap=300))
+                    risk=dict(optimizer='BALANCED',gap=200,ce_gap=300,otm=4))
+        if index==BANK:
+            policy['basis']='INR_NET_PROFIT'
     result=request('scan',find=balanced,side=side,policy=policy)
     assert not kite.sent
     c=result['ranked'][side][0]
@@ -175,7 +178,7 @@ def test_monthly_lock_after_hedge(desk):
     assert kite.sent[-1]['tradingsymbol']==kite.sent[0]['tradingsymbol']
 
 
-@pytest.mark.parametrize('desk',['BOTH','CE','PLUSBOTH','PLUSCE','PLUS_BALANCED'],indirect=True)
+@pytest.mark.parametrize('desk',['BOTH','CE','PLUSBOTH','PLUSCE','PLUS_BALANCED','BANK_BALANCED'],indirect=True)
 def test_condor_and_call(desk):
     call,kite,key,repo=desk
     call('enter',ack=True,id=key)

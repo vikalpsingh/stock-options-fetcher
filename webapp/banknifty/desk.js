@@ -10,11 +10,27 @@ const metrics=data=>'<div class="metrics">'+Object.entries(data).map(([k,v])=>'<
 const say=s=>el('message').textContent=s;
 const options=(id,rows,preferred)=>{const x=el(id),v=preferred||x.value;x.replaceChildren(...rows.map(([k,label])=>new Option(label,k)));if(rows.some(([k])=>k===v))x.value=v;};
 let market,current,ranked=[],revision=0,ticket=null,timer,lastScan;
-/* guide */
-/* strategy */
+// The injected scripts register callbacks that use api() and mode().
+let generation=0,activationReady=false;
+const loadingBadge=el('bnLoading'), pendingLoads=new Map();
+const loadingLabels={
+ preferences:'Loading strategy settings…', activation:'Checking LIVE readiness…',
+ scan:'Comparing baskets…', preview:'Refreshing quotes and risk…', review:'Checking order details…',
+ 'chart-history':'Loading chart history…', movement:'Calculating historical movement…',
+ advisor:'Analyzing market data…', replay:'Running historical replay…', mtm:'Refreshing positions and P&L…'
+};
+function showLoading(){
+ if(!loadingBadge)return;
+ loadingBadge.hidden=!pendingLoads.size;
+ if(pendingLoads.size){
+  const label=Array.from(pendingLoads.values()).at(-1);
+  if(loadingBadge.textContent!==label)loadingBadge.textContent=label;
+ }
+}
 const mode=()=>val('mode');
 el('mode').value='PAPER';
-let generation=0,activationReady=false;
+/* guide */
+/* strategy */
 function updateReview(){
  showMatch();
  updateSpreadButtons();
@@ -22,6 +38,15 @@ function updateReview(){
  if(el('placeBasket'))el('placeBasket').disabled=el('review').disabled;
 }
 async function api(action,data={}){
+ const label=action==='preferences'&&data.save?'Saving strategy settings…':loadingLabels[action];
+ if(!loadingBadge||!label)return requestData(action,data);
+ const key=Symbol(action);
+ pendingLoads.set(key,label);
+ showLoading();
+ try{return await requestData(action,data);}
+ finally{pendingLoads.delete(key);showLoading();}
+}
+async function requestData(action,data){
  const epoch=generation;
  const response=await fetch('/banknifty/'+action,{method:'POST',body:new URLSearchParams({payload:JSON.stringify({...data,mode:mode(),account:document.querySelector('main').dataset.profile})})});
  const result=await response.json();
@@ -194,6 +219,7 @@ async function load(action='scan',extra={}){
  clearRanking();
  if(action==='scan'){
   positional=!!extra.condor;
+  if(!plusDesk&&positional&&mode()==='LIVE'&&!activationReady)activation();
   configuredSelection=!!extra.find;
   if(positional)extra.history_settings={years:+val('years'),sessions:+val('sessions'),percentile:+val('percentile')};
  }
@@ -558,21 +584,23 @@ el('mode').onchange=()=>{
 };
 let checkSequence=0;
 async function activation(){
- const seq=++checkSequence;activationReady=false;updateReview();
+ const seq=++checkSequence;activationReady=false;
  el('activationStatus').textContent='Checking…';
+ updateReview();
  for(const id of ['pending','passed','checkedAt'])el(id).replaceChildren();
  try{
   const {checks,asof}=await api('activation');
   if(seq!==checkSequence)return;
   const pending=checks.filter(c=>!c.ok),count=pending.filter(c=>c.scope!=='optional').length;
   const status=el('activationStatus');
-  activationReady=count===0;updateReview();
+  activationReady=count===0;
   status.className=count?'bad':'good';
   status.textContent=count?count+' pending · LIVE entries blocked':'Activation checks passed · basket review required';
   el('pending').innerHTML=pending.map(c=>'<p class="note"><b>'+esc(c.label)+'</b> · '+esc(c.fix)+'</p>').join('');
   el('passed').textContent=checks.filter(c=>c.ok).map(c=>c.label).join(' · ')||'None verified';
   el('checkedAt').textContent='Checked '+stamp(asof)+'.';
  }catch(e){if(seq===checkSequence)el('activationStatus').textContent='Unverified · '+e.message;}
+ finally{if(seq===checkSequence)updateReview();}
 }
 el('checkLive').onclick=activation;
 activation();startDesk();monitor(true);

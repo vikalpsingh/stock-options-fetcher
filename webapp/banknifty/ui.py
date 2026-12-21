@@ -24,6 +24,24 @@ def render(navigation,account,desk=BANK):
           <small>More than 20 trading sessions · 45 calendar days maximum for entry · ₹10,000 per lot and ₹25,000 total hard ceilings</small></div>
           <details><summary>Independent wings and delta balance</summary><div class="grid">"""+advanced+"""
           <label>Preferred |Δ| difference<input id="imbalance" type="number" min="0" max="1" step="0.01" value="0.05"></label></div></details>""")
+    if desk==BANK:
+        page=page.replace('<p id="configNote"', '<small>20-minute email alerts · <span id="bnAlertStatus">Checking…</span></small><p id="configNote"')
+        page=page.replace('</style>', """
+          #bnLoading:not([hidden]){position:fixed;bottom:calc(18px + env(safe-area-inset-bottom,0px));left:50%;
+            transform:translateX(-50%);z-index:1000;display:flex;align-items:center;gap:10px;
+            width:max-content;max-width:90vw;box-sizing:border-box;border-radius:24px;padding:10px 17px;
+            background:#103549;color:#fff;border:1px solid #42737b;box-shadow:0 4px 18px #08263533;
+            font-size:14px;font-weight:600;pointer-events:none}
+          #bnLoading::before{content:'';flex:none;width:15px;height:15px;border-radius:50%;
+            border:2px solid #ffffff55;border-top-color:#65f0cd;animation:bnSpin .8s linear infinite}
+          @keyframes bnSpin{to{transform:rotate(360deg)}}
+          @media(prefers-reduced-motion:reduce){#bnLoading::before{animation:none}}
+        </style>""").replace('<nav>@NAV@</nav>',
+            '<div id="bnLoading" role="status" aria-live="polite" aria-atomic="true">Loading BANKNIFTY…</div><nav>@NAV@</nav>')
+        page=page.replace('<button id="generateCondor">','''<label>Balanced hedge widths<select id="width_mode">
+          <option value="AUTO">Auto · 100–900 points</option><option value="FIXED">Fixed · use selected gap</option></select></label>
+          <small>Auto compares PE and CE widths independently for maximum net premium. Separate wing settings lock that side.</small>
+          <button id="generateCondor">''')
     if desk==PLUS:
         page=page.replace('<option value="5" selected>5%</option>','<option value="5">5%</option>').replace('<option value="4">4%</option>','<option value="4" selected>4%</option>')
         page=page.replace('id="target" type="number" value="35"','id="target" type="number" value="6000"')

@@ -17,7 +17,7 @@ class IndexDesk:
         return self.origin+'/PAPER/'
 
 
-BANK=IndexDesk('BANKNIFTY','NSE:NIFTY BANK','BANKNIFTY','BANKNIFTY','banknifty',(500,600,700,800,900),600)
+BANK=IndexDesk('BANKNIFTY','NSE:NIFTY BANK','BANKNIFTY','BANKNIFTY','banknifty',tuple(range(100,901,100)),600)
 PLUS=IndexDesk('NIFTY','NSE:NIFTY 50','NIFTY_PLUS','NIFTY+','nifty-plus',(100,200,300,400,500),200)
 
 
