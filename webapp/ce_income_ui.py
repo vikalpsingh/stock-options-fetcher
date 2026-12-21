@@ -378,6 +378,83 @@ def cash_panel(p,manual,budget,args):
     Manual funds and ETF value count toward planning. Orders require verified Kite cash for delivery, the separate order reserve and charges. No automatic sale or transfer.</small></details>"""
 
 
+def put_approval_table(p,listed,stocks,prices,notice=""):
+    rows = []
+    for stock in sorted(stocks,key=lambda s:(not p.watch.get(s,{}).get("approved"),s)):
+        entry = p.watch.get(stock,{})
+        cmp = prices.get(stock)
+        default = (cmp*dec("0.90")).quantize(dec(".01")) if cmp else None
+        saved = entry.get("ceiling")
+        price = saved or (str(default) if default else "")
+        ticker = e(stock)
+        reset = (f'<button type="button" data-price="{default}" '
+                 'onclick="this.previousElementSibling.value=this.dataset.price">Use 90%</button>'
+                 if default else "")
+        rows.append(f"""<tr><th scope="row"><input type="hidden" name="pe_row" value="{ticker}">
+        <label><input type="checkbox" name="pe_pick" value="{ticker}"> {ticker}</label></th>
+        <td>{num(cmp)}</td><td>{num(default)}</td>
+        <td><input type="number" aria-label="Maximum purchase price for {ticker}" min="0.01" step="any"
+             name="pe_price_{ticker}" value="{e(price)}"> {reset}</td>
+        <td><label><input type="checkbox" name="pe_approved" value="{ticker}"
+             {"checked" if entry.get("approved") else ""}> Willing to own</label></td>
+        <td><button name="pe_save" value="row:{ticker}" aria-label="Save PE approval for {ticker}">Save</button></td></tr>""")
+    headers = ("Stock","CMP (₹)","90% CMP (₹)","Maximum purchase price (₹)","Ownership approval","Save")
+    table = stock_table("Manage INCOME approvals",headers,rows) if rows else "<p>No current watchlist puts.</p>"
+    fields = scan_fields(p)+f'<input type="hidden" name="side" value="PE"><input type="hidden" name="watch" value="{"yes" if p.filters["watch"] else "no"}">'
+    choices = "".join(f'<option>{e(s)}</option>' for s in sorted(listed-stocks))
+    add = (f'<form method="get" action="/ce-income#pe-approvals">{fields}'
+           f'<label>Another NSE stock <select name="pe_stock">{choices}</select></label>'
+           '<button>Show stock</button></form>') if choices else ""
+    return f"""<details id="pe-approvals" {"open" if notice else ""}>
+    <summary>Manage INCOME approvals ({len(stocks)})</summary>{notice}
+    <p>Approve only stocks you are willing to own after assignment. Selection alone does not grant approval.
+    The suggested ceiling is 90% of CMP. Saved prices stay fixed until edited.</p>
+    {add}
+    <form id="pe-approval-form" method="post" action="/ce-income#pe-approvals" novalidate>
+    {fields}<input type="hidden" name="scope" value="{e(p.scope)}">
+    <label><input type="checkbox" id="pe-all"> Select all</label>
+    <small id="pe-count" aria-live="polite"></small>
+    <button type="button" id="pe-approve" disabled>Approve selected</button>
+    <button name="pe_save" value="selected" disabled>Save selected</button>
+    <button name="pe_save" value="all" {"disabled" if not rows else ""}>Save all</button>
+    {table}</form></details>""" + PUT_APPROVAL_SCRIPT
+
+
+PUT_APPROVAL_SCRIPT = """<script>
+(() => {
+  const form = document.getElementById('pe-approval-form');
+  const all = form.querySelector('#pe-all');
+  const picks = Array.from(form.querySelectorAll('[name=pe_pick]'));
+  const approve = form.querySelector('#pe-approve');
+  const save = form.querySelector('[value=selected]');
+  function sync() {
+    const count = picks.filter(p => p.checked).length;
+    all.checked = count > 0 && count === picks.length;
+    all.indeterminate = count > 0 && count < picks.length;
+    approve.disabled = save.disabled = count === 0;
+    form.querySelector('#pe-count').textContent = count + ' of ' + picks.length + ' selected';
+  }
+  all.onchange = () => { picks.forEach(p => p.checked = all.checked); sync(); };
+  picks.forEach(p => p.onchange = sync);
+  approve.onclick = () => {
+    for (const p of picks) if (p.checked) p.closest('tr').querySelector('[name=pe_approved]').checked = true;
+  };
+  form.onsubmit = event => {
+    const action = event.submitter?.value;
+    if (!action) { event.preventDefault(); return; }
+    for (const pick of picks) {
+      if (!(action==='all' || (action==='selected' && pick.checked) || action==='row:'+pick.value)) continue;
+      const row = pick.closest('tr');
+      const price = row.querySelector('input[type=number]');
+      price.required = row.querySelector('[name=pe_approved]').checked;
+      if (!price.reportValidity()) { event.preventDefault(); return; }
+    }
+  };
+  sync();
+})();
+</script>"""
+
+
 def ownership_changes(items,stocks):
     if not isinstance(items,list) or not items or len(items)>len(stocks):
         raise ValueError("Invalid selection")
@@ -448,10 +525,11 @@ OWNERSHIP_SCRIPT = """<script>
 </script>"""
 
 
-def ownership(portfolio,side="CE",clock=None,notice=""):
+def ownership(portfolio,side="CE",clock=None,notice="",prices=None):
     rows = []
     total, lots = 0,0
-    prices = portfolio.stock_prices(clock)
+    if prices is None:
+        prices = portfolio.stock_prices(clock)
     headers = ("Stock","CMP (₹)","Shares","Free","Lot size","Full lots","Shares short","Buy (₹ K)",
                "Allow CE lots","Category",
                "Exit floor (₹)","Approve delivery","Save")
@@ -733,7 +811,7 @@ def page(profile,nav,form,post,path,client,instruments,iv,greeks,rsi,clock,cache
                                 ("yield","Min net yield %"),("delta","Max |delta|"),("coverage","Max coverage %")))
         watch = (f'<label>PE candidates<select name="watch"><option value="yes">All approved stocks</option>'
                  f'<option value="no" {"selected" if not f["watch"] else ""}>Owned and approved only</option>'
-                 '</select></label><a href="/income">Manage INCOME approvals</a>') if side=="PE" else ""
+                 '</select></label><a href="#pe-approvals" onclick="document.getElementById(&quot;pe-approvals&quot;).open=true">Manage INCOME approvals</a>') if side=="PE" else ""
         target = "cash-secured-puts" if side=="PE" else "covered-calls"
         refresh = (f'<button name="refresh_growth" value="1" formaction="/ce-income#{target}">'
                    'Refresh Income Growth</button>') if side in ("CE","PE") else ""
@@ -757,8 +835,14 @@ def page(profile,nav,form,post,path,client,instruments,iv,greeks,rsi,clock,cache
             calls = copy(p)
             calls.set_call_inventory(investing)
         sizes = None
-        notice = ""
-        if post and side=="CE" and get("scan_picks")=="yes":
+        notice = pe_notice = ""
+        if post and side=="PE" and "pe_save" in form:
+            try:
+                count = p.save_put_approvals(form)
+                pe_notice = f'<p role="status">Saved {count} INCOME approval rows. No order sent.</p>'
+            except (ValueError,ArithmeticError):
+                pe_notice = '<p class="warn" role="alert">Check the stock selection and positive purchase ceilings. No approvals changed.</p>'
+        elif post and side=="CE" and get("scan_picks")=="yes":
             sizes = {}
             limits = {r["stock"]:r["allowed"] for r in calls.call_rows()}
             if not calls.call_breaches():
@@ -788,7 +872,16 @@ def page(profile,nav,form,post,path,client,instruments,iv,greeks,rsi,clock,cache
             except (ValueError,ArithmeticError,TypeError):
                 notice = '<p class="warn" role="alert">Check the selected stocks, lot allowances and exit floors. Previous settings retained.</p>'
         stage("Checking share coverage, current prices and available lots")
-        total,lots,holdings = ownership(calls,side,clock,notice)
+        prices = None
+        if side=="PE":
+            listed = p.listed_put_stocks()
+            stocks = listed & (set(p.watch)|calls.call_stocks|set(p.holdings))
+            if get("pe_stock") in listed:
+                stocks.add(get("pe_stock"))
+                pe_notice = "<p>Set the purchase ceiling and save the new row to add it to INCOME.</p>"
+            prices = p.stock_prices(clock,stocks|calls.call_stocks)
+            body.append(put_approval_table(p,listed,stocks,prices,pe_notice))
+        total,lots,holdings = ownership(calls,side,clock,notice,prices)
         monthly = None
         try:
             records = PnlRepository(path).query_daily_records(PnlFilters(account_id=profile,asset_class="FNO_OPTIONS"),today=now.date())
@@ -865,7 +958,7 @@ def page(profile,nav,form,post,path,client,instruments,iv,greeks,rsi,clock,cache
                 ideas = [f'<h2>Top 3 {side} SELL ideas</h2>']
                 if side=="PE":
                     if not results and not rejected:
-                        ideas.append("<p>Approve acquisition stocks and set purchase ceilings in INCOME to find cash-secured puts.</p>")
+                        ideas.append("<p>Use Manage INCOME approvals above to choose stocks and set purchase ceilings.</p>")
                     if budget["available"] is None:
                         ideas.append('<p class="warn">Planning total unavailable. Check LIQUIDCASE and the broker balance.</p>')
                     ideas.append('<p>One lot per stock at most. Ideas share the remaining verified cash after open positions, pending sells, charges and the order reserve. Research only cards cannot be traded.</p>')

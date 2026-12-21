@@ -424,16 +424,43 @@ class Portfolio:
                 # Missing volatility affects POP alone.
                 continue
 
-    def stock_prices(self, clock):
-        """Display quotes for combined holdings, including stocks absent from Kite holdings."""
+    def listed_put_stocks(self):
+        today = self.now.date().isoformat()
+        return {s for s,contracts in self.chain.items() if any(
+            m["instrument_type"]=="PE" and str(m.get("expiry") or "")[:10]>=today
+            for m in contracts)}
+
+    def save_put_approvals(self, form):
+        listed = self.listed_put_stocks()
+        displayed = form.get("pe_row",[])
+        action = form["pe_save"][0]
+        stocks = (displayed if action=="all" else form.get("pe_pick",[]) if action=="selected"
+                  else [action.removeprefix("row:")] if action.startswith("row:") else [])
+        if not stocks or not set(stocks)<=set(displayed)<=listed:
+            raise ValueError("Invalid stock selection")
+        approved = set(form.get("pe_approved",[]))
+        changes = []
+        for stock in stocks:
+            values = form.get("pe_price_"+stock,[""])
+            price = values[0].strip()
+            if len(values)!=1 or (not price and stock in approved):
+                raise ValueError("A purchase ceiling is required for approval")
+            changes.append((stock,stock in approved,price))
+        self.repo.watch_many(self.profile,changes,listed)
+        self.watch = self.repo.settings(self.profile)[1]
+        return len(changes)
+
+    def stock_prices(self, clock, stocks=None):
+        """Display quotes for listed stocks, including stocks absent from Kite holdings."""
+        stocks = self.call_stocks if stocks is None else stocks
         try:
-            quotes = batch(self.kite,["NSE:"+s for s in self.call_stocks])
+            quotes = batch(self.kite,["NSE:"+s for s in stocks])
         except Exception:
             return {}
         now = clock() if clock else self.now
         session = get_nse_market_session(now)
         out = {}
-        for stock in self.call_stocks:
+        for stock in stocks:
             try:
                 q = quotes["NSE:"+stock]
                 if int(q["instrument_token"])!=int(self.eq[stock]["instrument_token"]):

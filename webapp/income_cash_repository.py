@@ -1,5 +1,6 @@
 """Profile-scoped INCOME configuration and immutable evaluated snapshots."""
 import json,sqlite3,secrets
+from contextlib import closing
 from datetime import datetime
 from income_cash_policy import DEFAULTS,SEEDS,dec,symbol
 
@@ -31,13 +32,26 @@ class Repository:
             db.execute('INSERT OR REPLACE INTO income_cash_config VALUES(?,?)',(profile,json.dumps(config)))
             db.execute('DELETE FROM income_cash_snapshots WHERE profile=?',(profile,))
     def watch(self,profile,stock,approved,ceiling,valid_stocks):
-        stock=symbol(stock)
-        if stock not in valid_stocks:raise ValueError('Stock must have a current NSE equity and listed NFO put')
-        ceiling=str(dec(ceiling)) if ceiling else None
-        if ceiling is not None and dec(ceiling)<=0:raise ValueError('Purchase ceiling must be positive')
-        with self.connect() as db:
-            db.execute('INSERT OR REPLACE INTO income_cash_watch VALUES(?,?,?)',(profile,stock,json.dumps(dict(approved=approved,ceiling=ceiling))))
-            db.execute('DELETE FROM income_cash_snapshots WHERE profile=?',(profile,))
+        self.watch_many(profile,[(stock,approved,ceiling)],valid_stocks)
+
+    def watch_many(self,profile,changes,valid_stocks):
+        """Validate every row before updating the shared INCOME watchlist."""
+        pending={}
+        for stock,approved,ceiling in changes:
+            stock=symbol(stock)
+            if stock not in valid_stocks or stock in pending or type(approved) is not bool:
+                raise ValueError("Invalid or duplicate NSE put stock")
+            ceiling=str(dec(ceiling)) if ceiling else None
+            if ceiling is not None and dec(ceiling)<=0:
+                raise ValueError("Purchase ceiling must be positive")
+            pending[stock]=json.dumps(dict(approved=approved,ceiling=ceiling))
+        if not pending:
+            raise ValueError("Select at least one stock")
+        with closing(self.connect()) as db, db:
+            db.executemany("INSERT OR REPLACE INTO income_cash_watch VALUES(?,?,?)",
+                           [(profile,stock,payload) for stock,payload in pending.items()])
+            db.execute("DELETE FROM income_cash_snapshots WHERE profile=?",(profile,))
+
     def source(self,profile,key,kind,amount,deadline):
         if not key or kind not in {'BANK','PLEDGED','LIQUID_FUND'} or dec(amount)<0:raise ValueError('Invalid reserve declaration')
         datetime.fromisoformat(deadline)

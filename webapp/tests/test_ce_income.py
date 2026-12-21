@@ -886,3 +886,49 @@ def test_idea_movement_highlights_only_decision_cards(tmp_path,side):
         assert ("move-lower" in html)==(expected=="move-lower")
         assert "Review Order" in html
         assert "move-" not in card(r,{},True)
+
+
+def test_pe_approval_table_and_bulk_save(tmp_path):
+    path=tmp_path/"approvals.db"
+    class Feed(Mock):
+        cmp=1000
+        def instruments(self,ex):
+            return ([PE,dict(PE,name="ABC",tradingsymbol="ABC880PE",instrument_token=23)]
+                    if ex=="NFO" else [EQ,dict(EQ,tradingsymbol="ABC",instrument_token=10)])
+        def quote(self,keys):
+            out=super().quote(keys)
+            if "NSE:INFY" in out:
+                out["NSE:INFY"]["last_price"]=self.cmp
+            if "NSE:ABC" in keys:
+                out["NSE:ABC"]=dict(timestamp=NOW,last_price=250,instrument_token=10)
+            return out
+    k=Feed()
+    p=portfolio(k,path)
+    def render(form,post=False):
+        return page("Shanti",[],dict(side=["PE"],**form),post,path,lambda profile:(k,{}),
+                    Feed.instruments,*MODELS,lambda:NOW,lambda key,fetch,ttl:fetch()).decode()
+    html=render({})
+    assert 'href="#pe-approvals"' in html and '<table aria-label="Manage INCOME approvals">' in html
+    assert 'name="pe_price_INFY" value="900.00"' in html and 'name="pe_price_ABC"' not in html
+    assert 'name="pe_price_ABC" value="225.00"' in render({"pe_stock":["ABC"]})
+    assert not p.repo.settings(p.profile)[1]["INFY"]["approved"]
+    data=dict(scope=[p.scope],pe_row=["INFY","ABC"],pe_price_INFY=["900.00"],
+              pe_price_ABC=["225.00"],pe_approved=["INFY"],pe_save=["all"])
+    assert "Saved 2 INCOME" in render(data,True)
+    saved=p.repo.settings(p.profile)[1]
+    assert saved["INFY"]==dict(approved=True,ceiling="900.00")
+    assert saved["ABC"]==dict(approved=False,ceiling="225.00")
+    k.cmp=1100
+    html=render({})
+    assert 'name="pe_price_INFY" value="900.00"' in html and 'data-price="990.00"' in html
+    for invalid in (dict(pe_price_ABC=["-1"]),dict(pe_row=["INFY","INFY"]),
+                    dict(pe_row=["BAD"]),dict(pe_price_INFY=[""]),dict(pe_price_ABC=["NaN"])):
+        assert "No approvals changed" in render(dict(data,pe_price_INFY=["880"])|invalid,True)
+        assert p.repo.settings(p.profile)[1]==saved
+    assert "Request blocked" in render(dict(data,scope=["other"]),True)
+    assert "Saved 1 INCOME" in render(dict(data,pe_approved=["ABC"],pe_save=["selected"],pe_pick=["ABC"]),True)
+    assert p.repo.settings(p.profile)[1]["INFY"]==saved["INFY"]
+    assert p.repo.settings(p.profile)[1]["ABC"]["approved"]
+    assert "Saved 1 INCOME" in render(dict(data,pe_save=["row:ABC"]),True)
+    assert not p.repo.settings(p.profile)[1]["ABC"]["approved"]
+    assert "ABC" not in p.repo.settings("Other")[1]
