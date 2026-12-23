@@ -29,7 +29,7 @@ def plan_close(order, positions, orders):
     return 'MODIFY', target, current
 
 
-def execute_close(kite, order, db_path, account, day, reprice):
+def execute_close(kite, order, db_path, account, day, reprice, *, place_only=False):
     intent = json.dumps([account, day, *key(order)])
     with sqlite3.connect(str(db_path), timeout=15) as db:
         db.execute('CREATE TABLE IF NOT EXISTS close_intents (id TEXT PRIMARY KEY, order_id TEXT)')
@@ -43,6 +43,8 @@ def execute_close(kite, order, db_path, account, day, reprice):
             if known[0].get('status') not in {'CANCELLED','REJECTED'}:
                 pass
         action, target, existing = plan_close(order, kite.positions()['net'], book)
+        if place_only and action!='PLACE':
+            raise ValueError('Outstanding order appeared during close. Reconcile in Kite.')
         if action == 'SKIP':
             return 'SKIPPED_EXISTING', str(existing['order_id']), 'Matching pending close quantity preserved.'
         target = reprice(target)

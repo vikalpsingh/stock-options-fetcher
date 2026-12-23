@@ -145,15 +145,9 @@ async function startDesk(){
   }
   syncTarget();
   preferencesReady=true;
-  if(plusDesk&&(!r.revision||s.condor)){generateCondor(!!r.revision);return;}
-  if(!plusDesk){
-   // The scan computes watch levels before pricing, using the same snapshot.
-   el('optimizer').value='BALANCED';
-   generateCondor(!!r.revision);
-   return;
-  }
-  if(r.revision){load('scan',{find:true,restore:true,compare:true});}
-  else{el('strategy').value='BOTH';load('scan',{find:true,initial:true});}
+  // Opening the desk never writes back the strategy used by scheduled checks.
+  if(!plusDesk)el('optimizer').value='BALANCED';
+  generateCondor(!!r.revision);
  }catch(e){say('Unable to load strategy preferences. '+e.message);}
 }
 
@@ -214,6 +208,26 @@ function renderCondors(){
  }
  updateSpreadButtons();
 }
+function manualBlock(){
+ if(plusDesk)return '';
+ const pause=el('pauseManual');
+ return !pause||pause.disabled?'Manual entry settings unverified':pause.checked?'Manual entries paused':'';
+}
+function bankCondorActions(c){
+ if(plusDesk||c.side!=='BOTH')return '';
+ const gap=Number.isFinite(c.margin)&&Number.isFinite(market.funds)?market.funds-c.margin:null;
+ return metrics({'Trading sessions · min 21':c.entry_sessions??'Unverified',
+  'Available funds':cash(market.funds),'Funds less margin':cash(gap),
+  '50% margin ceiling':cash(Number.isFinite(market.margin)?market.margin/2:null),
+  'Minimum equity.net':cash(Number.isFinite(c.margin)?2*c.margin:null),
+  'Worst stage / cap':cash(c.stage_loss)+' / '+cash(c.stage_cap),
+  'PE loss / limit':cash(c.budget.sides.PE.loss)+' / '+cash(c.budget.sides.PE.limit),
+  'CE loss / limit':cash(c.budget.sides.CE.loss)+' / '+cash(c.budget.sides.CE.limit)})+
+  '<small>Four legs · exact hedge gaps. Margin is an estimate. Order review checks fresh depth, funds and risk.</small>'+
+  '<div class="row"><button class="light" data-recheck-ic="'+ranked.indexOf(c)+'">Recheck 4 legs</button>'+
+  '<button class="light" data-search-ic>Search allowed widths</button></div>'+
+  '<small data-activation-note class="bad"></small>';
+}
 function renderSpreads(){
  if(positional){renderCondors();return;}
  const cards=['PE','CE','BOTH'].map(side=>{
@@ -229,7 +243,7 @@ function renderSpreads(){
   return '<article><div class="row">'+heading+'<b class="'+(c.eligible?'good':'bad')+'">'+status+'</b></div>'+
    '<small>'+esc(c.expiry)+' · '+c.lots+' lot(s) · '+c.legs[0].quantity+' units / leg · '+mode()+'</small>'+
    strikes+
-   metric+'<small>'+esc(detail)+'</small><footer><div class="row"><button class="light" data-candidate="'+ranked.indexOf(c)+'">View payoff</button>'+
+   metric+bankCondorActions(c)+'<small>'+esc(detail)+'</small><footer><div class="row"><button class="light" data-candidate="'+ranked.indexOf(c)+'">View payoff</button>'+
    '<button data-spread="'+side+'" data-index="'+ranked.indexOf(c)+'" disabled>Place Order · '+mode()+'</button></div></footer></article>';
  });
  el('ranking').innerHTML='<h3>Best PE, CE and Iron Condor</h3><small>Expected profit is your target after estimated costs. POP models expiry. Order review refreshes all legs.</small>'+
@@ -240,22 +254,36 @@ function renderSpreads(){
 function updateSpreadButtons(){
  for(const button of el('ranking').querySelectorAll('[data-spread]')){
   const c=ranked[+button.dataset.index];
-  button.disabled=!c?.eligible||market?.research||mode()==='LIVE'&&!activationReady;
+  button.disabled=!!manualBlock()||!c?.eligible||market?.research||mode()==='LIVE'&&!activationReady;
   const hint=button.closest('article')?.querySelector('[data-activation-note]');
-  if(hint)hint.textContent=mode()==='LIVE'&&!activationReady
-    ?'LIVE activation · '+(el('activationStatus').textContent||'Checking…')+' · See LIVE activation above.':'';
+  if(hint)hint.textContent=[manualBlock(),mode()==='LIVE'&&!activationReady
+    ?'LIVE activation · '+(el('activationStatus').textContent||'Checking…')+' · See LIVE activation above.':''].filter(Boolean).join(' · ');
  }
 }
 el('ranking').addEventListener('click',event=>{
+ if(!plusDesk&&event.target.closest('[data-search-ic]')){
+  el('optimizer').value='BALANCED';
+  el('width_mode').value='AUTO';
+  generateCondor();return;
+ }
+ const retry=event.target.closest('[data-recheck-ic]');
+ if(retry&&!plusDesk){
+  const c=ranked[+retry.dataset.recheckIc];
+  if(!c||c.side!=='BOTH'||c.legs.length!==4||c.expiry!==val('expiry'))return;
+  choose(c);
+  if(JSON.stringify(symbols())!==JSON.stringify(c.symbols)){clearRanking();say('Contracts changed. Scan again.');return;}
+  load('preview',{expiry:c.expiry,symbols:c.symbols,policy:c.policy,side:'BOTH'}).then(()=>revealDesk('bestBasket'));
+  return;
+ }
  const button=event.target.closest('[data-spread]');
- if(!button||button.disabled)return;
+ if(!button||button.disabled||manualBlock())return;
  const c=ranked[+button.dataset.index];
  if(!c?.eligible||c.side!==button.dataset.spread||market.research||mode()==='LIVE'&&!activationReady)return;
  configuredSelection=c.policy.configured===true;
  choose(c);
- if(!symbols().every((symbol,i)=>symbol===c.symbols[i])){clearRanking();say('Contracts changed. Scan the spreads again.');return;}
+ if(c.expiry!==val('expiry')||JSON.stringify(symbols())!==JSON.stringify(c.symbols)){clearRanking();say('Contracts changed. Scan the spreads again.');return;}
  clearRanking();
- load('review',{symbols:c.symbols,policy:{...c.policy,auto:plusDesk?el('auto').checked:c.policy.auto}});
+ load('review',{expiry:c.expiry,symbols:c.symbols,policy:{...c.policy,auto:plusDesk?el('auto').checked:c.policy.auto}});
 });
 
 
@@ -289,7 +317,7 @@ function showMatch(){
  const card=el('ranking').querySelector('[data-index="'+index+'"]')?.closest('article');
  if(!card)return;
  if(!positional)card.classList.add('matched');
- if(plusDesk&&!market.research)showMarketBasket(ranked[index],card.querySelector('[data-spread]'));
+ if(plusDesk&&!positional&&!market.research)showMarketBasket(ranked[index],card.querySelector('[data-spread]'));
  text.classList.add('matched');
  const label={PE:'PE spread',CE:'CE spread',BOTH:'Iron Condor'}[ranked[index].side];
  message((plusDesk?'Best eligible · '+label+' · ':'Best directional match · ')+scanMatch.reason+' · Review required');

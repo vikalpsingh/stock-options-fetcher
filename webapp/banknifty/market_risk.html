@@ -1,0 +1,23 @@
+<div id="bankMarket" hidden>
+<section>
+<div class="row"><h2>BANKNIFTY · Market &amp; risk</h2>
+<label>Expiry <select id="mrExpiry"><option value="">Desk expiry</option></select></label>
+<button id="mrRefresh">Refresh market risk</button><button class="light" id="mrAnalyze">Analyze direction</button></div>
+<p id="mrStatus" role="status">Research only. No order permission.</p>
+<div id="mrDecision"></div>
+<div class="row" id="mrActions">
+<button data-study="PE">View PE spreads</button><button data-study="CE">View CE spreads</button>
+<button data-study="BOTH">Generate balanced iron condor</button><button class="light" id="mrWait">No trade / wait</button></div>
+<div id="mrCandidate" aria-live="polite"></div>
+</section>
+<div id="mrOverview"></div>
+<div class="mrColumns"><div><section id="mrMood"></section>
+<iframe title="BANKNIFTY completed trend history" id="mrHistory" sandbox="allow-scripts"></iframe></div>
+<section id="mrDirection"></section></div>
+<div class="mrColumns"><section id="mrBreadth"></section><section id="mrVol"></section></div>
+<section><h2>Historical PE / CE watch levels</h2><div class="row">
+<label>History<select id="mrYears"><option value="1">1 year</option><option value="2">2 years</option></select></label>
+<label>Trading sessions<select id="mrSessions"><option>10</option><option>20</option></select></label>
+<label>Percentile<select id="mrPercentile"><option>70</option><option>80</option><option>90</option><option>95</option></select></label>
+<button id="mrMove">Recalculate movement</button></div><div id="mrLevels"></div></section>
+</div>

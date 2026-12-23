@@ -59,12 +59,30 @@ class SDK(Feed):
 @pytest.fixture
 def desk(tmp_path,m,monkeypatch,request):
     side=getattr(request,"param","PE")
-    balanced=side in ('PLUS_BALANCED','BANK_BALANCED')
+    if side=='BOTH':
+        monkeypatch.setattr('banknifty.condor.sessions',lambda *_:24)
+    serial=side=='BANK_SERIAL'
+    default_bank=serial or side=='BANK_DEFAULT'
+    balanced=default_bank or side in ('PLUS_BALANCED','BANK_BALANCED')
     if balanced:
         side='PLUSBOTH' if side=='PLUS_BALANCED' else 'BOTH'
-        monkeypatch.setattr('banknifty.condor.sessions',lambda *_:24)
+        if default_bank:
+            # Exercise the real session counter against a synthetic next-year calendar.
+            monkeypatch.setattr('nifty_options_engine.market_session.calendar_2027',
+                                lambda:({'2027-01-26':'Test holiday'},NOW.date(),'fixture'))
+        else:
+            monkeypatch.setattr('banknifty.condor.sessions',lambda *_:24)
         for leg in m['chain'].values():
-            leg['strike']+=1500 if leg['instrument_type']=='CE' else -1500
+            if default_bank:
+                short=leg['strike'] in (49500,50500)
+                leg['strike']=50000+(1 if leg['instrument_type']=='CE' else -1)*(2500 if short else 2800)
+                leg['bid']=170 if short else 39
+                if serial:
+                    # Both hedges cost 10,112 with fees. PE first peaks at 9,062.
+                    ask=205 if leg['instrument_type']=='PE' else 115
+                    leg['bid']=ask+130 if short else ask-1
+            else:
+                leg['strike']+=1500 if leg['instrument_type']=='CE' else -1500
             prefix='NIFTY' if side=='PLUSBOTH' else 'BANKNIFTY'
             leg['tradingsymbol']=f"{prefix}27JAN{leg['strike']}{leg['instrument_type']}"
         m['chain']={l['tradingsymbol']:l for l in m['chain'].values()}
@@ -114,6 +132,9 @@ def desk(tmp_path,m,monkeypatch,request):
                     risk=dict(optimizer='BALANCED',gap=200,ce_gap=300,otm=4))
         if index==BANK:
             policy['basis']='INR_NET_PROFIT'
+    if default_bank:
+        policy.update(value=7000,risk=dict(optimizer='BALANCED'))
+        if serial: policy['serial']=True
     result=request('scan',find=balanced,side=side,policy=policy)
     assert not kite.sent
     c=result['ranked'][side][0]
@@ -206,6 +227,33 @@ def test_condor_and_call(desk):
         assert kite.sent[i]['transaction_type']=='SELL'
         kite.fill(i)
     assert call('monitor')['active'][0]['state']=='CLOSED'
+
+
+@pytest.mark.parametrize('desk',['BOTH'],indirect=True)
+def test_comparison_calendar_and_after_hours_do_not_send(desk,monkeypatch):
+    call,kite,key,repo=desk
+    preview=repo.owned(key)['preview']
+    for count,reason in [(20,'20 trading'),(None,'unverified through expiry')]:
+        monkeypatch.setattr('banknifty.condor.sessions',lambda *_:count)
+        result=call('review',symbols=preview['symbols'],expiry=preview['expiry'],policy=preview['policy'])
+        assert not result['review'] and any(reason in b for b in result['selected']['blocks'])
+    monkeypatch.setattr('banknifty.live.get_nse_market_session',
+                        lambda *_:dict(new_entries_allowed=False,regular_session_open=False))
+    with pytest.raises(ValueError,match='Outside exchange session'):
+        call('enter',ack=True,id=key)
+    assert not kite.sent
+
+
+@pytest.mark.parametrize('desk',['BOTH'],indirect=True)
+def test_condor_broker_hedge_rejections_never_sell(desk):
+    call,kite,key,repo=desk
+    call('enter',ack=True,id=key)
+    assert len(kite.sent)==2
+    for order in kite.sent:
+        order.update(status='REJECTED',status_message='Mock broker rejection')
+    call('monitor')
+    assert repo.owned(key)['state']=='CLOSED'
+    assert [o['transaction_type'] for o in kite.sent]==['BUY','BUY']
 
 
 def test_rejected_short_and_orphan_recovery(desk):
@@ -317,7 +365,7 @@ def test_profile_isolation():
     saved={}
     ns=dict(Any=object,load_app_settings=lambda:saved,save_app_settings=saved.update,
             DEFAULT_KITE_ENV={},KITE_PROFILE_NAMES=['first','second'],DEFAULT_KITE_PROFILE='first',
-            blank_kite_profile=lambda name:{},shanti_default_kite_profile=dict,
+            blank_kite_profile=lambda name:dict(VISIBLE_TABS=[]),shanti_default_kite_profile=dict,
             selected_kite_profile_name=lambda name:name,normalize_profile_visible_tabs=lambda tabs:tabs or [],
             default_nifty_income_enabled_for_profile=lambda name:False,
             default_nifty_grow_enabled_for_profile=lambda name:False,profile_flag=lambda v,d:bool(v))
@@ -534,3 +582,91 @@ def test_auto_exit_disabled_worker_and_rejection(desk,monkeypatch):
         call('monitor')
     assert len(kite.sent)==6
     assert repo.owned(key)['state']!='CLOSED'
+
+
+@pytest.mark.parametrize('desk',['BANK_DEFAULT'],indirect=True)
+def test_bank_default_four_leg_approval(desk,monkeypatch):
+    call,kite,key,repo=desk
+    c=repo.owned(key)['preview']
+    assert c['target']==7000 and c['profit']==7288
+    assert c['loss']==1712 and c['stage_loss']==6812 and c['stage_cap']==10000
+    assert c['dte']==38 and c['condor']['sessions']>20
+    def review(**changes):
+        return call('review',symbols=c['symbols'],expiry=c['expiry'],policy=dict(c['policy'],**changes))
+    assert not review(value=7289)['review']
+    loss_block=review(risk=dict(c['policy']['risk'],basket=1711))
+    assert not loss_block['review']
+    assert any('Basket RISK LIMIT EXCEEDED' in b for b in loss_block['selected']['blocks'])
+    assert not review(risk=dict(c['policy']['risk'],per_lot=6811))['review']
+    with monkeypatch.context() as patch:
+        patch.setattr('banknifty.condor.sessions',lambda *_:20)
+        assert not review()['review']
+        patch.setattr('banknifty.condor.sessions',lambda *_:None)
+        assert not review()['review']
+        with pytest.raises(ValueError,match='risk changed'):
+            call('enter',ack=True,id=key)
+    assert not kite.sent
+    call('enter',ack=True,id=key)
+    assert [o['transaction_type'] for o in kite.sent]==['BUY','BUY']
+    kite.fill(0)
+    call('monitor')
+    assert len(kite.sent)==2
+    kite.fill(1)
+    call('monitor')
+    for i in (2,3):
+        assert kite.sent[i]['transaction_type']=='SELL'
+        kite.fill(i)
+        call('monitor')
+    assert len(kite.sent)==4 and repo.owned(key)['state']=='OPEN'
+    assert {o['tradingsymbol'] for o in kite.sent}==set(c['symbols'])
+    assert all(o['filled_quantity']==o['quantity']==30 for o in kite.sent)
+
+
+@pytest.mark.parametrize('desk',['BANK_SERIAL'],indirect=True)
+def test_serial_requires_review_and_confirmed_mock_fills(desk):
+    call,kite,key,repo=desk
+    c=repo.owned(key)['preview']
+    assert c['sequence']['standard_peak']>10000 and c['stage_loss']==9062
+    with pytest.raises(ValueError,match='Confirm'):
+        call('enter',id=key,ack=True)
+    assert not kite.sent
+    call('enter',id=key,ack=True,serial_ack=True)
+    for i,symbol in enumerate(c['sequence']['symbols']):
+        assert len(kite.sent)==i+1 and kite.sent[i]['tradingsymbol']==symbol
+        kite.fill(i,15)
+        call('monitor',serial_id=key)
+        assert len(kite.sent)==i+1
+        kite.fill(i)
+        call('monitor')
+        assert len(kite.sent)==i+1
+        call('monitor',serial_id=key)
+    assert repo.owned(key)['state']=='OPEN'
+    assert [o['transaction_type'] for o in kite.sent]==['BUY','SELL','BUY','SELL']
+
+
+@pytest.mark.parametrize('desk',['BANK_SERIAL'],indirect=True)
+def test_serial_rejection_preserves_first_spread(desk):
+    call,kite,key,repo=desk
+    call('enter',id=key,ack=True,serial_ack=True)
+    for i in range(2):
+        kite.fill(i)
+        call('monitor',serial_id=key)
+    kite.sent[2]['status']='REJECTED'
+    call('monitor',serial_id=key)
+    assert len(kite.sent)==3 and repo.owned(key)['state']=='RECOVERY_READY'
+    call('close',ack=True,id=key)
+    assert kite.sent[3]['transaction_type']=='BUY' and kite.sent[3]['tradingsymbol']==kite.sent[1]['tradingsymbol']
+
+
+@pytest.mark.parametrize('desk',['BANK_SERIAL'],indirect=True)
+def test_serial_stops_on_monthly_lock_after_hedge(desk):
+    call,kite,key,repo=desk
+    call('enter',id=key,ack=True,serial_ack=True)
+    kite.fill(0)
+    with repo.connect() as db:
+        db.execute('UPDATE monthly_risk_ledger SET hard_locked=1')
+    call('monitor',serial_id=key)
+    assert len(kite.sent)==1
+    call('close',ack=True,id=key)
+    assert kite.sent[-1]['transaction_type']=='SELL'
+    assert kite.sent[-1]['tradingsymbol']==kite.sent[0]['tradingsymbol']

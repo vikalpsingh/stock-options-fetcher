@@ -16,6 +16,7 @@ from .market import require, quotes
 
 LOG=logging.getLogger(__name__)
 from .index_spec import BANK
+from .sequence import serial, check_plan, send_next
 ORIGIN='BANKNIFTY'
 TERMINAL={'COMPLETE','REJECTED','CANCELLED'}
 
@@ -124,7 +125,7 @@ class LiveJournal(Journal):
     def save(self,row):
         # A close latch withdraws authorization for never-sent legs. A
         # completed first short with an untouched second short is recoverable.
-        if (row.get('exit_reason') and not row.get('exit_legs')
+        if ((row.get('exit_reason') or row.get('serial_stopped')) and not row.get('exit_legs')
                 and row['state'] in ('SHORT_PARTIAL','HEDGE_PARTIAL','HEDGE_PENDING')
                 and all(l['status'] in TERMINAL|{'NOT_SUBMITTED'} for l in row['legs'])):
             row['state']='RECOVERY_READY' if any(l['filled'] for l in row['legs']) else 'CLOSED'
@@ -187,6 +188,11 @@ class Coordinator:
             require(10<=age<=90,'Approval expired. Manage any filled hedges.')
             c=row['preview']
             fresh=self.reprice(dict(row,amending=True) if stage=='MODIFY' else row)
+            if serial(c):
+                require(stage!='MODIFY','Optimized entry uses fixed reviewed LIMIT prices.')
+                require(fresh['sequence']['symbols']==c['sequence']['symbols']
+                        and c['stage_loss']<=fresh['stage_cap'],
+                        'Optimized sequence or allowance changed. Reconcile before continuing.')
             if stage=='MODIFY':
                 require(fresh['eligible'] and fresh['margin']<=c['margin'] and
                         (self.clock()-datetime.fromisoformat(row['reviewed_at'])).total_seconds()<=90,
@@ -220,7 +226,7 @@ class Coordinator:
         verify_positions(row,self.broker.get_positions()['net'],self.broker.get_orders())
         return self.repo.save(dict(row,origin=self.repo.desk.origin,binding=self.identity))['id']
 
-    def submit(self,key,ack,auto_ack=False):
+    def submit(self,key,ack,auto_ack=False,serial_ack=False):
         row=self.repo.owned(key)
         require(ack is True and row['state']=='REVIEW','Explicit LIVE approval required. Do not resubmit.')
         automatic=row['preview']['policy'].get('auto') is True
@@ -228,11 +234,18 @@ class Coordinator:
             require(self.repo.desk.symbol=='NIFTY' and auto_ack is True,'Confirm automatic basket exits.')
             self.permit.background()
         self.check(row,'ENTRY')
+        if serial(row['preview']):
+            require(serial_ack is True and self.repo.desk==BANK,'Confirm the optimized sequence.')
+            check_plan(row['preview'])
+            row=self.repo.save(dict(row,basket_consent=self.clock().isoformat(),serial_consent=True))
+            row=self.repo.claim_basket(row)
+            send_next(self.repo,row,self.broker,self.check)
+            return reconcile_basket(self.repo,self.repo.owner,key,self.broker)
         self.repo.save(dict(row,basket_consent=self.clock().isoformat(),auto_exit_consent=automatic))
         submit_basket_hedges(self.repo,self.repo.owner,key,self.broker,self.check,True,self.clock())
         return self.advance(key)
 
-    def advance(self,key,close=False,wing=None,background=False):
+    def advance(self,key,close=False,wing=None,background=False,serial_id=None):
         repo=self.repo
         args=repo,repo.owner,key,self.broker
         row=repo.owned(key)
@@ -306,6 +319,13 @@ class Coordinator:
                 submit_basket_exit(*args,self.check,prices,True,row['state']=='SHORT_CLOSED_HEDGE_OPEN')
                 row=reconcile_basket(*args)
             return row
+        if serial(row['preview']):
+            if row.get('serial_stopped'):
+                return repo.save(dict(row,state='RECOVERY_READY'))
+            # Background recovery may reconcile, but cannot initiate the next leg.
+            if serial_id==key and not background and row['state'] not in ('OPEN','RECOVERY_READY'):
+                row=send_next(repo,row,self.broker,self.check)
+            return row
         if row['state'] in ('VALIDATED','HEDGE_PENDING','HEDGE_PARTIAL'):
             row=resume_unsent_hedges(repo,repo.owner,row,self.broker,self.check)
         if row['state'] in ('SHORT_PENDING','SHORT_PARTIAL') and any(
@@ -331,6 +351,7 @@ class Coordinator:
                 result['reason']='Automatic exit waiting for fresh depth on all legs. Monitor exposure in Kite.'
             elif not get_nse_market_session(self.clock())['regular_session_open']:
                 result['reason']='Automatic exit waiting for a verified regular session.'
+        result['serial']=serial(row['preview'])
         if result['automatic'] and row.get('exit_reason') and row['state']!='CLOSED':
             if any(l['status'] in ('REJECTED','CANCELLED','SUBMISSION_UNKNOWN') for l in row.get('exit_legs',[])):
                 result['reason']='Exit needs operator review. Reconcile remaining quantities and orders in Kite.'

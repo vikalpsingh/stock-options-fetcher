@@ -48,7 +48,7 @@ def prepare_research(m):
 def policy_from(body):
     raw=body.get('policy',{})
     require(isinstance(raw,dict),'Invalid policy')
-    return {k:raw[k] for k in ('holding','auto','basis','value','capital','stop','lots','manual_trend','risk','revision','configured','positional') if k in raw}
+    return {k:raw[k] for k in ('holding','auto','basis','value','capital','stop','lots','manual_trend','risk','revision','configured','positional','serial') if k in raw}
 
 
 def check_fresh(candidate,now):
@@ -60,6 +60,16 @@ def check_fresh(candidate,now):
 
 
 def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=None,*,permit=None,owned=None,desk=BANK):
+    if action=='market-risk' and desk==BANK:
+        from .market_risk import snapshot
+        return snapshot(path,account,body,kite,master,config,cache,clock)
+    if action=='holdings' and desk==BANK:
+        # Independent of expiry selection, entry permission and option scan availability.
+        from .status import holdings
+        return holdings(kite,master,clock)
+    if desk==BANK and action in ('review','enter'):
+        from .alerts import entry_controls
+        require(not entry_controls(path,account)['manual_paused'],'Manual BANKNIFTY entries are paused.')
     if action=='long-frames' and desk==PLUS:
         from .nifty_plus import long_frames
         token=kite.quote([desk.spot])[desk.spot]['instrument_token']
@@ -85,16 +95,19 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
             return dispatch(path,account,'preview',request,kite,listing,config,cache,clock,
                             permit=permit,owned=row,desk=desk)['selected']
         coord=Coordinator(path,account,kite,clock,permit,reprice,desk)
+        if desk==BANK and action in ('pair-review','pair-submit','pair-status'):
+            from .status import manual_pair
+            return manual_pair(path,account,action,body,kite,master,clock,coord)
         if action=='history':
             return history(coord.repo,clock())
         if action=='modify':
             from .reprice import modify
             return modify(coord,body['id'],body)
         if action=='enter':
-            row=coord.submit(body['id'],body.get('ack'),body.get('auto_ack'))
+            row=coord.submit(body['id'],body.get('ack'),body.get('auto_ack'),body.get('serial_ack'))
             from .journal import orders as order_status
             return dict(id=row['id'],state=row['state'],
-                        status=dict(state=row['state'],orders=order_status(row)))
+                        status=dict(state=row['state'],orders=order_status(row),serial=bool(row.get('serial_consent'))))
         if action=='mtm':
             return dict(active=[coord.view(row) for row in coord.repo.active()])
         if action in ('monitor','close'):
@@ -111,7 +124,8 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
                     if action=='close' and body['id']!=row['id']:
                         output.append(coord.view(row))
                         continue
-                    current=coord.advance(row['id'],action=='close',body.get('wing') if action=='close' else None,body.get('background_exit') is True)
+                    current=coord.advance(row['id'],action=='close',body.get('wing') if action=='close' else None,body.get('background_exit') is True,
+                                          serial_id=body.get('serial_id') if action=='monitor' else None)
                     output.append(coord.view(current))
                 except Exception as exc:
                     import logging
@@ -119,6 +133,7 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
                     logging.getLogger(__name__).warning('BANKNIFTY_RECOVERY basket=%s type=%s',row['id'],type(exc).__name__)
                     current=coord.repo.owned(row['id'])
                     item=mark(current,{},clock())
+                    item['serial']=current['preview']['policy'].get('serial') is True
                     item['reason']='Verify Kite orders and positions before continuing. No blind retries.'
                     output.append(item)
             return dict(active=output)
@@ -160,6 +175,8 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
     if 'risk' in policy or saved['revision'] and not owned or policy.get('positional'):
         policy['risk']=risk
     positional=policy.get('positional') is True
+    if policy.get('serial') is True:
+        require(desk==BANK and positional,'Optimized entry requires a BANKNIFTY positional condor')
     premium_search=positional and bank_auto_width(desk,risk)
     if positional:
         from .condor import sessions, annotate, score, BANDS
@@ -284,6 +301,16 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         if history_data and history_data['end']==m['session']['last_trading_date'] and history_data['expiry']==m['expiry']:
             m['condor_history']=history_data
     def price(c):
+        if desk==BANK and not positional and c['side']=='BOTH':
+            from .condor import entry_window, sessions
+            if 'condor_sessions' not in m:
+                m['condor_sessions']=sessions(now.date(),m['expiry'])
+            c['entry_sessions']=m['condor_sessions']
+            entry_window(c,c['entry_sessions'])
+            if research:
+                target=target_amount(policy,c['credit'],None,c['costs'])
+                if target is not None and (target<=0 or target>c['profit']):
+                    c['blocks'].append('TARGET NOT FEASIBLE · income above maximum profit')
         if positional:
             require(c['side']=='BOTH' and len(c['legs'])==4,'Select both protected spreads')
             if 'condor' not in c:
@@ -357,7 +384,7 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         if research:
             research_margin(c)
         if action=='enter':
-            row=start(repo,body['id'],c,clock())
+            row=start(repo,body['id'],c,clock(),body.get('serial_ack'))
             return dict(id=row['id'],state=row['state'])
         lot_options(c)
         review=(coord.review(c) if live else repo.review(c)) if action=='review' and c['eligible'] else None
@@ -374,13 +401,21 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
                                                   search=True,spreads_only=spreads_only,stream_premium=premium_search)
     else:
         candidates=rank(m,policy)
+    if action=='scan' and desk==BANK and positional and body.get('premium_comparisons') is True:
+        from .condor import premium_comparisons
+        m['premium_comparisons']=premium_comparisons(m,policy)
     def preference(c):
         return (round(c['profit'], 2), c['rank'], -c['stage_loss']) if premium_search else (c['rank'],)
 
     for side,group in candidates.items():
         checked=[]
+        compare_bank = desk==BANK and not research and not positional and side=='BOTH' and bool(selection)
         for c in group:
             price(c)
+            if compare_bank:
+                checked.append(c)
+                if c['eligible'] or not c.get('margin') or 'Market snapshot expired' in c['blocks']:
+                    break
             if positional:
                 if research:
                     research_margin(c)
@@ -396,6 +431,8 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
                 # the snapshot or broker margin service can no longer be used.
                 if research or c['eligible'] or not c['margin'] or 'Market snapshot expired' in c['blocks']:
                     break
+        if compare_bank:
+            group=candidates[side]=checked
         if premium_search:
             group=candidates[side]=checked[-3:]
         if research and spreads_only:

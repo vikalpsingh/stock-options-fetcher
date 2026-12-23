@@ -105,19 +105,11 @@ def evidence(m,book,now,source):
             ages=[get_quote_age_seconds(book.get('NSE:'+s,{}),now) for s in contributions]
             if all(age is not None and -1<=age<15 for age in ages):
                 w['oldest']=(now-timedelta(seconds=max(ages))).isoformat()
-    sessions=0
-    day=now.date()
-    end=date.fromisoformat(m['expiry'])
-    while day<end:
-        day+=timedelta(days=1)
-        session=get_nse_market_session(now.replace(year=day.year,month=day.month,day=day.day))
-        if session['status']=='SESSION_UNKNOWN':
-            sessions=None
-            break
-        sessions+=int(bool(session['open_time']))
+    # Match BANKNIFTY, including the requirement that expiry itself is open.
+    from .condor import sessions
     from nifty_options_engine.market_session import calendar_2027
     m['calendar_ready']=bool(calendar_2027())
-    m['sessions']=sessions
+    m['sessions']=sessions(now.date(),m['expiry'])
 
 
 

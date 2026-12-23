@@ -3,17 +3,22 @@ import json
 from html import escape
 
 
-def chart(data, rows, spot):
+def chart(data, rows, spot, *, profit_level=None, wide=False):
     pts = data['points']
     lo,hi = pts[0][0],pts[-1][0]
     low,high = min(0,*[v for _,v in pts]),max(0,*[v for _,v in pts])
-    def x(k): return 90+680*(k-lo)/(hi-lo)
+    width = max(820, 140 + 48 * len(rows)) if wide else 820
+    def x(k): return 90+(width-140)*(k-lo)/(hi-lo)
     def y(v): return 45+166*(high-v)/(high-low or 1)
     zero = y(0)
     payload = dict(lo=lo,hi=hi,spot=spot,realised=data['realised'],
                    legs=[[r['option_type'],r['strike'],r['quantity'],r['average_price'],
                           r['tradingsymbol'],r.get('product') or 'NRML',float(r.get('realised',0))] for r in rows])
-    out = [f'<output class="pf-total">Hover or touch the chart for settlement, expiry P&amp;L and distance from CMP.</output><div class="pf-scroll"><svg viewBox="0 0 820 295" data-payoff="{escape(json.dumps(payload),quote=True)}" aria-label="Combined expiry payoff in rupees" role="img">']
+    height = 277 if wide else 295
+    style = f' style="min-width:{width}px"' if wide else ''
+    if wide:
+        payload['axisWidth'] = width-140
+    out = [f'<output class="pf-total">Hover or touch the chart for settlement, expiry P&amp;L and distance from CMP.</output><div class="pf-scroll"><svg viewBox="0 0 {width} {height}"{style} data-payoff="{escape(json.dumps(payload),quote=True)}" aria-label="Combined expiry payoff in rupees" role="img">']
     for a,b in data['zones']:
         if data['peak']>0:
             out.append(f'<rect x="{x(max(a,lo))}" y="40" width="{max(2,x(min(b,hi))-x(max(a,lo)))}" height="176" fill="#ddf7e7"/>')
@@ -21,7 +26,9 @@ def chart(data, rows, spot):
         color = '#087950' if v+w>=0 else '#be273d'
         out.append(f'<polygon points="{x(a)},{zero} {x(a)},{y(v)} {x(b)},{y(w)} {x(b)},{zero}" fill="{color}" opacity=".14"/>'
                    f'<line x1="{x(a)}" y1="{y(v)}" x2="{x(b)}" y2="{y(w)}" stroke="{color}" stroke-width="3"/>')
-    out.append(f'<path d="M90 40V216 M90 {zero}H770" stroke="#687b89" fill="none"/>')
+    if profit_level is not None and low <= profit_level <= high:
+        out.append(f'<path class="profit-guide" d="M90 {y(profit_level)}H{width-50}" stroke="#087950" stroke-width="1.6" stroke-dasharray="7 4" fill="none"/>')
+    out.append(f'<path d="M90 40V216 M90 {zero}H{width-50}" stroke="#687b89" fill="none"/>')
     for v in {high,low,0}:
         if v==0 or abs(y(v)-zero)>14:
             out.append(f'<text x="84" y="{y(v)+4}" text-anchor="end">{v:,.0f}</text>')
@@ -31,7 +38,9 @@ def chart(data, rows, spot):
     for k in data['roots']:
         out.append(f'<circle cx="{x(k)}" cy="{zero}" r="5" fill="white" stroke="#354658" stroke-width="2"/>')
     # A separate numeric axis keeps strike labels clear of the payoff curve.
-    out.append('<path d="M90 218H770" stroke="#8297a8"/>')
+    out.append(f'<path d="M90 218H{width-50}" stroke="#8297a8"/>')
+    if wide:
+        return _wide_chart(out,rows,x,width)
     ticks=[]
     for k in sorted({r['strike'] for r in rows}):
         lane=next((i for i,last in enumerate(ticks) if x(k)-last>55),len(ticks))
@@ -55,7 +64,50 @@ def chart(data, rows, spot):
     return ''.join(out)
 
 
+
+def _wide_chart(out, rows, x, width):
+    # Shift only captions. Guides retain numeric settlement spacing.
+    legs = sorted(rows, key=lambda r: r['strike'])
+    centers = []
+    for leg in legs:
+        anchor = x(leg['strike'])
+        centers.append(max(anchor, centers[-1]+48) if centers else anchor)
+    limit = width-50
+    for i in reversed(range(len(centers))):
+        centers[i] = min(centers[i], limit)
+        limit = centers[i]-48
+    for leg, cx in zip(legs, centers):
+        strike = leg['strike']
+        anchor = x(strike)
+        side, color = ('S', '#ae233b') if leg['quantity'] < 0 else ('B', '#00695c')
+        kind = escape(leg['option_type'])
+        out.append(f'<path d="M{anchor} 39V218" stroke="{color}" opacity=".4" stroke-dasharray="2 3"/>'
+                   f'<path d="M{anchor} 218L{cx} 228" stroke="{color}" opacity=".7"/>'
+                   f'<text class="pf-strike" x="{cx}" y="239" text-anchor="middle" font-size="10" font-weight="700">{strike:,.0f}</text>'
+                   f'<text x="{cx}" y="252" text-anchor="middle" style="fill:{color}" font-size="10" font-weight="700">{side} {kind}</text>')
+    out.append(f'<text x="{width/2}" y="271" text-anchor="middle" font-size="10">NIFTY expiry settlement · B = Buy · S = Sell · ○ Breakeven</text>'
+               '</svg></div><div class="pf-legs"></div></div>'
+               '<aside class="pf-focus" aria-label="Trading reminders"><strong>Trading reminders</strong>'
+               '<p>Markets can move in any direction.</p><p>Follow the market without bias.</p></aside></div>')
+    return '<div class="pf-wide"><div class="pf-plot">' + ''.join(out)
+
+
 STYLE = """<style>
+.pf .pf-wide svg{max-height:none}
+.pf .pf-wide{display:grid;grid-template-columns:minmax(0,1fr) clamp(185px,16vw,238px);gap:12px;align-items:center}
+.pf .pf-plot{min-width:0}
+.pf .pf-focus{padding:18px;border-radius:12px;background:#10354a;color:white}
+.pf .pf-focus strong{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:#98eee0}
+.pf .pf-focus strong:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px;background:#69ead2}
+.pf .pf-focus p{font:650 clamp(16px,1.32vw,21px)/1.35 system-ui;margin:14px 0 0;color:white}
+.pf .pf-focus p+p{border-top:1px solid #477082;padding-top:14px;color:#ffdf9b}
+@media(prefers-reduced-motion:no-preference){.pf .pf-focus strong:before{animation:pfPulse 2.6s ease-in-out infinite}}
+@keyframes pfPulse{50%{box-shadow:0 0 0 5px #69ead232;opacity:.65}}
+@media(max-width:1100px){
+ .pf .pf-wide{grid-template-columns:minmax(0,1fr)}
+ .pf .pf-focus{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;padding:12px}
+ .pf .pf-focus p,.pf .pf-focus p+p{margin:0;padding:0;border:0;font-size:15px}
+}
 .pf{border:1px solid #c8dedd;padding:10px 12px;border-radius:10px;margin:8px 0;font-size:13px;background:white}
 .pf summary{cursor:pointer;color:#164954;line-height:1.8}.pf summary span{display:inline-block;margin-right:14px}
 .pf .warn{display:block;color:#a22b27;font-weight:600}
@@ -188,7 +240,7 @@ for(const panel of document.querySelectorAll('#active-positions details.pf')){
      return item;
    }
    const x=new DOMPoint(ev.clientX,ev.clientY).matrixTransform(svg.getScreenCTM().inverse()).x;
-   const s=d.lo+(d.hi-d.lo)*Math.min(1,Math.max(0,(x-90)/680));
+   const s=d.lo+(d.hi-d.lo)*Math.min(1,Math.max(0,(x-90)/(d.axisWidth||680)));
    let total=d.realised;
    const parts=d.legs.map(([kind,k,q,p,symbol,product,realised])=>{
      const value=q*(Math.max(0,(s-k)*(kind==='CE'?1:-1))-p);

@@ -1,0 +1,16 @@
+#bankMarket .mrColumns{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+#bankMarket .mrColumns>*{min-width:0}
+#bankMarket .mrColumns section{border-top:3px solid #009587}
+#bankMarket .metrics{grid-template-columns:repeat(auto-fit,minmax(min(100%,150px),1fr))}
+#bankMarket .metrics div{overflow-wrap:anywhere;background:#f4faf9;border:1px solid #d5e7e5}
+#bankMarket .metrics b{font-size:14px}
+#bankMarket small{display:block;line-height:1.6}
+#bankMarket summary{cursor:pointer;margin:8px 0}
+#bankMarket .mrHeadline{padding:14px;background:#10354a;color:white;border-radius:10px;margin:8px 0}
+#bankMarket .mrHeadline strong{color:#8df4da;font-size:21px;margin-right:14px}
+#bankMarket .mrHeadline p{color:#ffdf9b;margin:8px 0 0}
+#bankMarket .mrMeter{height:8px;border-radius:4px;background:linear-gradient(90deg,#d68b68,#f0d8a6,#60bb9c);margin:12px 0}
+#bankMarket .mrMeter i{display:block;width:3px;height:14px;transform:translateY(-3px);background:#12354b}
+#mrHistory{width:100%;height:420px;border:0}
+#bankMarket .mrAlert{color:#a13323;font-weight:650}
+@media(max-width:1000px){#bankMarket .mrColumns{grid-template-columns:minmax(0,1fr)}}

@@ -20649,6 +20649,9 @@ def banknifty_alert_loop(stop_event: threading.Event) -> None:
                     and load_kite_profiles()[account].get("BANKNIFTY_ALERT") == alert
                     and schedule(APP_DB_PATH, account, desk, alert) == options)
 
+        # Warm the calendar before the session gate, including on a cold January start.
+        from banknifty import nse_reference
+        nse_reference.refresh(clock(), calendar_only=True)
         run_due(APP_DB_PATH, account, dict(alert, enabled=True), clock,
                 lambda: evaluate(account, desk), still_enabled, desk=desk, email=options["email"])
 
@@ -52049,9 +52052,8 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             self.send_json({"error": f"Enable {desk.title} in Kite Setup for this profile."})
             return
         if action is None:
-            if plus:
-                from banknifty import nse_reference
-                nse_reference.refresh(datetime.now(INDIA_TIME_ZONE))
+            from banknifty import nse_reference
+            nse_reference.refresh(datetime.now(INDIA_TIME_ZONE), calendar_only=not plus)
             content = render(profile_navigation(account, visible), account,desk)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
@@ -52114,7 +52116,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 master = cached_kite_instruments(client,"NFO") if action not in ("monitor","close","history","mtm","chart-history","long-frames") else []
             except Exception:
                 from nifty_options_engine.market_session import get_nse_market_session
-                if action not in ("scan","preview","movement") or get_nse_market_session(datetime.now(INDIA_TIME_ZONE))["status"] != "MARKET_CLOSED":
+                if action not in ("scan","preview","movement","market-risk") or get_nse_market_session(datetime.now(INDIA_TIME_ZONE))["status"] != "MARKET_CLOSED":
                     raise
                 client, saved, master = None, {}, []
             from banknifty.live import authorization
@@ -52125,6 +52127,9 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 return call_openai_responses_api(env_value("OPENAI_API_KEY"),env_value("OPENAI_MODEL") or DEFAULT_OPENAI_MODEL,
                                                  prompt, facts, schema=schema,timeout=25)[0]
             index_config = nifty_income_config()["nifty_income_v2"]
+            if not plus and action in ("scan", "preview", "market-risk"):
+                from banknifty import nse_reference
+                nse_reference.refresh(datetime.now(INDIA_TIME_ZONE), calendar_only=True)
             if plus:
                 from banknifty import nse_reference
                 now = datetime.now(INDIA_TIME_ZONE)

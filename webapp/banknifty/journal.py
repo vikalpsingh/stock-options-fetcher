@@ -14,6 +14,7 @@ from .engine import liquidation,require,expiry_payoff
 from .market import quotes
 
 from .index_spec import BANK, PLUS
+from .sequence import serial, check_plan, send_next
 PREFIX='BANKNIFTY/PAPER/'
 LOG=logging.getLogger(__name__)
 
@@ -129,7 +130,7 @@ def mark(row,book,now):
                  h['option_type']==s['option_type'] and h['expiry']==s['expiry'] and
                  (h['strike']-s['strike'])*(1 if s['option_type']=='CE' else -1)>0)>=s['quantity']
                  for s in remaining if s['transaction_type']=='SELL')
-    return dict(profile=profile,wings=wings,entry_credit=entry if any(l['filled'] for l in row['legs']) else None,
+    return dict(profile=profile,wings=wings,holding=c['policy'].get('holding'),entry_credit=entry if any(l['filled'] for l in row['legs']) else None,
                 spot=spot,closing_wing=row.get('closing_wing'),covered=covered,dte=(datetime.fromisoformat(c['expiry']).date()-now.date()).days,
                 strikes=[dict(side=l['transaction_type'],strike=l['strike'],kind=l['option_type'],symbol=l['tradingsymbol'],qty=l['quantity']*(1 if l['transaction_type']=='BUY' else -1)) for l in remaining],slippage=c['slippage'],id=row['id'],state=row['state'],strategy=c['strategy_type'],expiry=c['expiry'],
                 target=c['target'],stop=c['stop'],orders=orders(row),realized=realized,unrealized=unrealized,
@@ -140,7 +141,7 @@ def mark(row,book,now):
                 mae=row.get('mae'),mfe=row.get('mfe'),regime=c.get('regime'))
 
 
-def start(repo,key,fresh,now):
+def start(repo,key,fresh,now,serial_ack=False):
     row=repo.get(repo.owner,key)
     original=row['preview']
     require(row['mode']=='PAPER' and row['state']=='REVIEW','Already submitted. Refresh orders.')
@@ -159,6 +160,17 @@ def start(repo,key,fresh,now):
     broker=KiteBrokerAdapter(paper_trading=True)
     def validate(record,stage):
         require((record.get('authorized') or stage=='ENTRY' and record['id']==key) and record['mode']=='PAPER' and fresh['eligible'],'PAPER approval missing.')
+    if serial(original):
+        require(serial_ack is True and repo.desk==BANK and check_plan(original)==check_plan(row['preview'])
+                and fresh['stage_loss']<=original['stage_loss'],'Confirm the current optimized sequence.')
+        row['serial_consent']=True
+        row=repo.claim_basket(row)
+        for _ in range(4):
+            send_next(repo,row,broker,validate)
+            row=reconcile_basket(repo,repo.owner,key,broker)
+            if row['state'] in ('RECONCILIATION_REQUIRED','RECOVERY_READY','CLOSED','OPEN'):
+                break
+        return row
     submit_basket_hedges(repo,repo.owner,key,broker,validate,True,now)
     return advance_entry(repo,key,broker,validate)
 

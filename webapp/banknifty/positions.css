@@ -1,0 +1,31 @@
+#bankInventory .bnCurve{border:1px solid #c5dfe2;border-radius:10px;padding:10px;margin:10px 0}
+#bankInventory .pf-scroll{overflow:auto}
+#bankInventory svg[data-payoff]{width:100%;min-width:820px;display:block;font:11px system-ui;fill:#133153;touch-action:pan-y}
+#bankInventory .bnChartRow{display:grid;grid-template-columns:minmax(0,1fr) clamp(185px,16vw,238px);gap:12px;align-items:center}
+#bankInventory .bnPlot{min-width:0}
+#bankInventory .bnFocus{padding:18px;border-radius:12px;background:#10354a;color:white}
+#bankInventory .bnFocus strong{font-size:11px;letter-spacing:.09em;text-transform:uppercase;color:#98eee0}
+#bankInventory .bnFocus strong:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;margin-right:7px;background:#69ead2}
+#bankInventory .bnFocus p{font:650 clamp(16px,1.32vw,21px)/1.35 system-ui;margin:14px 0 0;color:white}
+#bankInventory .bnFocus p+p{border-top:1px solid #477082;padding-top:14px;color:#ffdf9b}
+@media(prefers-reduced-motion:no-preference){#bankInventory .bnFocus strong:before{animation:bnPulse 2.6s ease-in-out infinite}}
+@keyframes bnPulse{50%{box-shadow:0 0 0 5px #69ead232;opacity:.65}}
+@media(max-width:1100px){
+ #bankInventory .bnChartRow{grid-template-columns:minmax(0,1fr)}
+ #bankInventory .bnFocus{display:flex;flex-wrap:wrap;gap:10px 18px;align-items:center;padding:12px}
+ #bankInventory .bnFocus p,#bankInventory .bnFocus p+p{margin:0;padding:0;border:0;font-size:15px}
+}
+#bankInventory .pf-total{display:block;background:#eff6ff;color:#124693;padding:7px;border-radius:6px;font-weight:600}
+#bankInventory .bnWarn{color:#ab2130;background:#fff3ed;border-left:4px solid #cd5225;padding:7px;margin:6px 0}
+#bankInventory .bnGain{color:#00684c;font-weight:650}
+#bankInventory .bnLoss{color:#b41831;font-weight:650}
+#bankInventory .bnMaybe{color:#985100;font-weight:600}
+#bankInventory .bnGrid :is(th,td){font-size:12px;padding:8px 6px}
+#bankInventory .bnGrid th{background:#e9f3f6}
+#bankInventory .bnGrid .projection{background:#f0f5fc}
+#bankInventory .bnGrid td:first-child{position:sticky;left:0;background:white;z-index:1}
+#bankInventory .bnGrid .day-change{display:inline-block;font-weight:600}
+#bankInventory .bnGrid :is(th,td):last-child{min-width:60px}
+#bankInventory .bnGrid button{padding:5px 8px}
+#bankInventory .bnCurve .metrics{grid-template-columns:repeat(auto-fit,minmax(112px,1fr))}
+#bankInventory .bnCurve .metrics b{font-size:14px}

@@ -13,6 +13,24 @@ from test_banknifty import NOW, m, income_v2_config
 from test_banknifty_live import SDK, MonthlyRiskRepository
 
 
+def test_bank_entry_controls(tmp_path):
+    path=tmp_path/'controls.db'
+    controls=alerts.entry_controls
+    assert controls(path,'a')==dict(auto_entry=False,auto_limit=1,manual_paused=False)
+    controls(path,'a','limit-0')
+    controls(path,'a','pause-manual')
+    assert controls(path,'a')['auto_limit']==0
+    assert not controls(path,'b')['manual_paused']
+    for action in ('review','enter'):
+        for mode in ('PAPER','LIVE'):
+            with pytest.raises(ValueError,match='entries are paused'):
+                alerts.dispatch(path,'a',action,dict(mode=mode,id='old',ack=True),None,None,None,None,None)
+    for invalid in ('limit-2','enable-auto'):
+        with pytest.raises(ValueError):
+            controls(path,'a',invalid)
+    assert not controls(path,'a','resume-manual')['manual_paused']
+
+
 @pytest.fixture(autouse=True)
 def isolated_mail(monkeypatch):
     for name in ('SES_REGION','EMAIL_FROM','EMAIL_FROM_NAME','SES_CONFIGURATION_SET','SMTP_HOST'):
@@ -58,11 +76,15 @@ def test_worker_dispatch_only_enabled_profiles(tmp_path, monkeypatch, master):
     monkeypatch.setattr(alerts,'run_due',run)
     profiles={'one':{'BANKNIFTY_ALERT':alerts.settings(True,'one@example.com')},
               'two':{'BANKNIFTY_ALERT':alerts.settings(False,'two@example.com')}}
-    ns=dict(threading=threading, APP_DB_PATH=tmp_path/'job.db',
+    refresh=Mock()
+    monkeypatch.setattr('banknifty.nse_reference.refresh',refresh)
+    ns=dict(threading=threading,datetime=alerts.datetime,INDIA_TIME_ZONE=alerts.IST, APP_DB_PATH=tmp_path/'job.db',
             scheduler_master_state=lambda:{'enabled':master}, load_kite_profiles=lambda:profiles)
     exec(worker,ns)
     ns['banknifty_alert_loop'](stop)
-    assert run.call_count==int(master)
+    assert refresh.call_count==run.call_count==int(master)
+    if master:
+        assert refresh.call_args.kwargs==dict(calendar_only=True)
     if master:
         assert run.call_args.args[1:3]==('one',profiles['one']['BANKNIFTY_ALERT'])
 
@@ -141,6 +163,9 @@ def test_scan_and_email(tmp_path,monkeypatch,m):
     with pytest.raises(ValueError,match='selection changed'):
         alerts.verify_match(fresh,alerts.BANK,'different')
     alerts.verify_match(fresh,alerts.BANK,saved['id'])
+    for sessions in (None,20):
+        blocked=dict(fresh,market=dict(fresh['market'],condor_sessions=sessions))
+        assert alerts.qualify(blocked,alerts.BANK)[0] is None
     request['symbols']=basket['symbols']
     review=dispatch('review')
     assert review['review'] and review['selected']['id']==saved['id']

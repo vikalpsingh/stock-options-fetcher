@@ -1,0 +1,50 @@
+<section id="bankStatus">
+ <div class="row"><h2>Current BANKNIFTY direction</h2><small id="bankTime">Waiting for market data</small></div>
+ <div class="choices">
+  <article><strong>Market Mood Index</strong><div id="bankMood">Checking sentiment…</div>
+   <p id="niftyContext"></p><small>Broad market sentiment · independent of BANKNIFTY entry approval</small></article>
+  <article><strong>BANKNIFTY Trend Strength &amp; Directional Risk</strong>
+   <div id="bankTrend">Waiting for completed candles</div></article>
+ </div>
+ <div id="bankRisk"></div>
+</section>
+<section id="bankManagement">
+ <div class="row"><h2>BANKNIFTY P&amp;L · Active positions</h2>
+ <button id="monitor">Refresh MTM</button><button class="light" id="refreshHoldings">Refresh Kite positions</button></div>
+ <div class="row"><label>Kite expiry <select id="bankExpiry"><option value="">All expiries</option></select></label>
+ <button id="reviewExpiry" class="exit" disabled>Review expiry basket close</button>
+ <button id="resumePair" hidden>Resume confirmed close</button></div>
+ <p id="expiryNote" role="status"></p>
+ <div id="bankInventory"></div>
+ <div id="pairEvidence"></div>
+ <div id="brokerPair" hidden>
+  <div class="row"><label>Pair <select id="pairKind"><option value="">CE or PE</option><option>CE</option><option>PE</option></select></label>
+  <label>Short contract <select id="brokerShort"></select></label>
+  <label>Protective contract <select id="brokerHedge"></select></label>
+  <button class="light" id="matchPair">Find managed pair</button>
+  <button id="reviewExternal" disabled>Review external pair close</button></div>
+  <p id="matchResult" role="status"></p>
+ </div>
+ <small>Kite positions are real even in PAPER mode. External pair exits require equal NRML quantities. An expiry exit includes every open BANKNIFTY option for that date. Use the managed controls below for journal positions.</small>
+ <dialog id="externalClose">
+ <h2 id="exitHeading">BANKNIFTY · LIVE exit</h2>
+ <div id="exitLegs"></div><p id="exitState" role="status"></p>
+ <p>Real LIMIT orders at refreshed CMP. All shorts must fill before any hedge sale. Keep this window open. Hiding it stops checks and continuation, leaving submitted orders active.</p>
+ <label><input type="checkbox" id="exitConsent" autocomplete="off"> I confirm every displayed quantity and authorize this LIVE exit, including hedge sales after short buybacks fill.</label>
+ <div class="row"><button id="hideExit" class="light">Hide</button><button id="submitExit" class="exit" disabled>Submit LIVE close</button></div>
+ </dialog>
+ <h3 id="modeHeading">PAPER baskets</h3>
+ <div class="row" id="bankWhole"></div>
+ <div class="row"><label>Basket or pair <select id="bankPair"></select></label>
+ <button id="bankClose" class="exit" disabled>Review close</button></div>
+ <div id="pairSummary"></div><p id="bankFeedback" role="status"></p>
+ <div id="active"></div>
+ <details><summary>Option liquidation estimates · last market scan</summary><div id="broker"></div></details>
+</section>
+<section id="bankIntraday">
+ <div class="row"><h2>BANKNIFTY Intraday Basket Manager</h2>
+ <button id="bankScan">Find intraday baskets</button><button class="light" id="bankCheck">Check now</button>
+ <button class="light" id="bankWatch">Start dry-run monitor</button></div>
+ <p id="watchStamp"></p><div id="dayBaskets"></div>
+ <small>Read-only checks every 30 seconds while this page is visible. Target and stop signals here are advisory. Existing authorized exits run independently.</small>
+</section>

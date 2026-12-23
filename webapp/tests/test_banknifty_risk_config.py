@@ -238,6 +238,37 @@ def test_balanced_auto_margin_fallback(tmp_path,m,monkeypatch,deny_top,expected_
     assert request('scan',find=True,side='BOTH')['best'] is None
 
 
+def test_comparison_checks_next_condor_when_first_margin_exceeds_balance(tmp_path,m,monkeypatch):
+    from test_banknifty import Feed, dispatch, income_v2_config, NOW
+    monkeypatch.setattr('banknifty.market.classify',lambda *_:'SIDEWAYS')
+    monkeypatch.setattr('banknifty.condor.sessions',lambda *_:24)
+    template=next(iter(m['chain'].values()))
+    m['chain']={}
+    for kind,short,sign in [('PE',48000,-1),('CE',52000,1)]:
+        for i,bid in enumerate([150,124,99,79]):
+            strike=short+sign*100*i
+            symbol=f'BANKNIFTY27JAN{strike}{kind}'
+            m['chain'][symbol]=dict(template,tradingsymbol=symbol,strike=strike,
+                instrument_type=kind,bid=bid,instrument_token=1000+len(m['chain']))
+    class MarginFeed(Feed):
+        denied=None
+        def basket_order_margins(self,payload):
+            names=frozenset(l['tradingsymbol'] for l in payload)
+            if len(names)==4 and self.denied is None:
+                self.denied=names
+            if self.denied==names:
+                return dict(initial=dict(total=900000),final=dict(total=900000))
+            return super().basket_order_margins(payload)
+    kite=MarginFeed(m)
+    policy=dict(holding='POSITIONAL',basis='INR_NET_PROFIT',value=500,risk=dict(gap=200,otm=4))
+    result=dispatch(tmp_path/'compare.db','demo','scan',dict(find=True,side='BOTH',policy=policy),
+                    kite,kite.master,income_v2_config({}),lambda k,f,t:f(),lambda:NOW)
+    best,denied=result['ranked']['BOTH']
+    assert best['eligible'] and result['best']==best['id'] and best['margin']==80000
+    assert not denied['eligible'] and set(denied['symbols'])==kite.denied
+    assert best['entry_sessions']==24 and best['expiry']==denied['expiry']
+
+
 def test_auto_width_extremes_and_locked_wing(m):
     data=contracts(m,lot=10,gap=900)
     data['condor_sessions']=24
@@ -261,3 +292,54 @@ def test_condor_session_count():
     from banknifty.condor import sessions
     assert sessions(date(2026,12,18),'2026-12-28')==5
     assert sessions(date(2026,12,18),'2026-12-26') is None
+
+
+def test_premium_comparison_does_not_authorize_basket_d(m):
+    from banknifty.condor import premium_comparisons
+    data=contracts(m,otm=3,gap=500,lot=30)
+    data.update(condor_sessions=None,spot=62284.95,chain={})
+    for i,(kind,strike,bid) in enumerate([('PE',59900,296.60),('PE',60400,375.20),
+                                          ('CE',64700,440.25),('CE',64200,593.70)]):
+        symbol=f'fixture{strike}{kind}'
+        data['chain'][symbol]=dict(tradingsymbol=symbol,instrument_type=kind,strike=strike,
+            expiry=m['expiry'],instrument_token=i+1,tick_size=.05,lot_size=30,bid=bid,ask=bid+1,
+            age=0,iv=15,ask_qty=90,bid_qty=90)
+    policy=dict(positional=True,configured=True,holding='POSITIONAL',basis='INR_NET_PROFIT',
+                value=5000,risk=validate(dict(optimizer='BALANCED',otm=5)))
+    row,=premium_comparisons(data,policy)
+    assert row['profit']==pytest.approx(6389.5)
+    assert row['loss']==pytest.approx(8610.5)
+    assert row['stage_loss']==pytest.approx(26421.5)
+    assert not {'eligible','order_payloads','review'} & row.keys()
+    assert policy['risk']['otm']==5
+    for reason in ('OTM below','Intermediate','calendar','RISK LIMIT'):
+        assert any(reason in block for block in row['blocks'])
+    assert not premium_comparisons(data,dict(policy,value=6400))
+    assert not premium_comparisons(data,dict(policy,risk=dict(policy['risk'],per_lot=8500)))
+    data['chain'][row['symbols'][0]]['age']=20
+    assert not premium_comparisons(data,policy)
+
+
+@pytest.mark.parametrize('quotes',[(301.95,364.80,362.25,501.05),(205,335,115,245),(110.90,177.40,140.35,258)])
+def test_sequence_matches_independent_expiry_payoffs(quotes):
+    from itertools import permutations
+    from banknifty.sequence import optimize
+    strikes=[60000,60400,65000,64500]
+    legs=[dict(strike=k,price=quotes[i],quantity=30,tradingsymbol=str(k),
+               transaction_type='BUY' if i%2==0 else 'SELL',
+               option_type='PE' if i<2 else 'CE',expiry='2027-01-25')
+          for i,k in enumerate(strikes)]
+    def loss(order):
+        def payoff(spot):
+            return sum(30*(1 if i%2==0 else -1)*(max(0,(spot-strikes[i])*(1 if i>=2 else -1))-quotes[i])
+                       for i in order)-512
+        return -min(payoff(spot) for spot in [0,*strikes,100000])
+    peaks=[]
+    for order in permutations(range(4)):
+        if order.index(0)<order.index(1) and order.index(2)<order.index(3):
+            peaks.append(max(loss(order[:n]) for n in range(1,5)))
+    result=optimize(legs,512)
+    assert len(peaks)==6 and result['peak']==pytest.approx(min(peaks))
+    chosen=[strikes.index(int(s)) for s in result['symbols']]
+    assert chosen.index(0)<chosen.index(1) and chosen.index(2)<chosen.index(3)
+    assert result['losses']==pytest.approx([loss(chosen[:n]) for n in range(1,5)])

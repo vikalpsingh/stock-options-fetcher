@@ -163,6 +163,11 @@ def qualify(result, desk):
         return None, 'No fresh entry opportunity'
     if market['monthly'] not in ('GREEN', 'AMBER'):
         return None, 'Check monthly risk approval'
+    if desk == BANK:
+        if market.get('condor_sessions') is None:
+            return None, 'Trading calendar unverified through expiry · refresh BANKNIFTY'
+        if market['condor_sessions'] <= 20:
+            return None, 'Select an expiry more than 20 trading sessions away'
     match = result['highlight']['id'] if desk == PLUS else result['best']
     if desk == PLUS and not match:
         return None, result['highlight']['reason']
@@ -172,6 +177,9 @@ def qualify(result, desk):
                 and c['loss'] <= c['budget']['basket_limit']
                 and max(c['loss'], c['stage_loss']) <= min(10000*c['lots'], c['stage_cap'])
                 and all(w['loss'] <= w['limit'] for w in c['budget']['sides'].values())):
+            if desk == BANK and (c.get('side') != 'BOTH' or len(c.get('legs', [])) != 4
+                                 or not c.get('policy', {}).get('positional')):
+                return None, 'A four-leg positional basket is required'
             return c, 'Qualified'
     return None, 'No eligible basket'
 
@@ -268,8 +276,36 @@ def schedule(path, account, desk, alert, command=None):
         return dict(running=running, email=running and mail, can_mail=bool(alert.get('recipient')), bank_mail=legacy)
 
 
+def entry_controls(path, account, command=None):
+    """BANKNIFTY only. A saved ceiling never authorizes automatic submission."""
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("""CREATE TABLE IF NOT EXISTS bank_entry_controls(
+            account TEXT PRIMARY KEY, paused INTEGER NOT NULL DEFAULT 0,
+            daily_limit INTEGER NOT NULL DEFAULT 1 CHECK(daily_limit IN (0,1)))""")
+        if command is not None:
+            db.execute('INSERT OR IGNORE INTO bank_entry_controls(account) VALUES(?)',(account,))
+            if command in ('pause-manual','resume-manual'):
+                db.execute('UPDATE bank_entry_controls SET paused=? WHERE account=?',
+                           (command=='pause-manual',account))
+            elif command in ('limit-0','limit-1'):
+                db.execute('UPDATE bank_entry_controls SET daily_limit=? WHERE account=?',
+                           (int(command[-1]),account))
+            else:
+                raise ValueError('Invalid entry setting')
+        row=db.execute('SELECT paused,daily_limit FROM bank_entry_controls WHERE account=?',
+                       (account,)).fetchone() or (0,1)
+        return dict(manual_paused=bool(row[0]),auto_limit=row[1],auto_entry=False)
+
+
 def dashboard(path, account, desk, alert, command, master, now):
+    controls={}
+    if desk==BANK:
+        setting=command if command in ('pause-manual','resume-manual','limit-0','limit-1') else None
+        controls=entry_controls(path,account,setting)
+        if setting:
+            command=None
     result = schedule(path,account,desk,alert,command)
+    result.update(controls)
     now = now.astimezone(IST)
     window = get_nse_market_session(now)['new_entries_allowed']
     result.update(master=bool(master),window=window,rows=[])

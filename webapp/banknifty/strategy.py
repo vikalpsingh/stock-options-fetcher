@@ -220,7 +220,9 @@ def configured(m,policy,side,search=False,spreads_only=False,*,stream_premium=Fa
         collect(key,choices)
     if side=='BOTH' and search and not spreads_only:
         collect('BOTH',(p['symbols']+c['symbols'] for p,c in product(result['PE'],result['CE'])))
-        result['BOTH']=result['BOTH'][:1]
+        # BANKNIFTY needs alternatives until the broker margin check has run.
+        if spec(m)==PLUS or m.get('research'):
+            result['BOTH']=result['BOTH'][:1]
     return result,notes
 
 

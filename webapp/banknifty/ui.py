@@ -25,7 +25,46 @@ def render(navigation,account,desk=BANK):
           <details><summary>Independent wings and delta balance</summary><div class="grid">"""+advanced+"""
           <label>Preferred |Δ| difference<input id="imbalance" type="number" min="0" max="1" step="0.01" value="0.05"></label></div></details>""")
     if desk==BANK:
+        from execution_presentation import render_discipline_cards
+        page=page.replace('BANKNIFTY Trading','BANKNIFTY')
+        start=page.index('<section><div class="row"><h2>BANKNIFTY Open Positions')
+        end=page.index('</section>',start)+len('</section>')
+        page=page[:start]+page[end:]
+        dashboard=Path(__file__).with_name('status.html').read_text(encoding='utf8')
+        def risk_asset(ext):
+            return Path(__file__).with_name('market_risk.'+ext).read_text(encoding='utf-8-sig')
+        page=page.replace('</style>',risk_asset('css')+'</style>',1)
+        page=page.replace('</style>',Path(__file__).with_name('positions.css').read_text(encoding='utf8')+'</style>',1)
+        tabs='''<div class="row" id="bankTabs" role="group" aria-label="BANKNIFTY views">
+          <button id="bankTradeTab" aria-controls="bankTrading" aria-pressed="true">Strategy &amp; orders</button>
+          <button id="bankMarketTab" aria-controls="bankMarket" aria-pressed="false">MARKET RISK</button>
+          <button id="bankPnlTab" aria-controls="bankPnl" aria-pressed="false">P&amp;L</button></div>'''+risk_asset('html')
+        page=page.replace('<section aria-label="Scheduled basket checks">',
+            tabs+'<div id="bankPnl" hidden>'+dashboard+'</div><div id="bankTrading"><section aria-label="Scheduled basket checks">')
+        page=page.replace('<dialog id="ticket">','</div><dialog id="ticket">')
+        page=page.replace('</aside>','<details><summary>My codes · trading discipline</summary>'+render_discipline_cards()+'</details></aside>',1)
+        page=page.replace('@APP@','@APP@\n'+Path(__file__).with_name('status.js').read_text(encoding='utf8')+'\n'+risk_asset('js'))
+        page=page.replace('<section aria-label="Scheduled basket checks">','''<section aria-label="BANKNIFTY entry controls">
+          <div class="row"><strong>Four-leg entry</strong>
+          <label><input id="pauseManual" type="checkbox" disabled autocomplete="off"> Pause new manual entries</label>
+          <label><input id="autoEntry" type="checkbox" disabled autocomplete="off"> Automatic entry · disabled</label>
+          <label>Auto baskets per trading day <select id="dailyAutoLimit" disabled autocomplete="off">
+          <option value="0">0</option><option value="1" selected>1</option></select></label></div>
+          <small id="entryStatus" role="status">Checking entry settings…</small>
+          <small>One basket includes all four legs. Saving a limit never starts trading. Exits and existing orders are unaffected.</small>
+          </section><section aria-label="Scheduled basket checks">''')
+        page=page.replace('<div id="bestBasket"', '''<label><input type="checkbox" id="serialEntry" autocomplete="off">
+          Optimize four-leg order sequence</label>
+          <p class="note">One LIMIT at a time. The first protected spread may fill before the second hedge.
+          Keep the page open. A partial entry may need manual closure. Optimized orders use fixed prices.</p><div id="bestBasket"''')
+        page=page.replace('<div id="bestBasket"', '<div id="premiumChoices" hidden></div><div id="bestBasket"')
         page=page.replace('</style>', """
+          #bankTabs{margin:10px 0}
+          #bankTabs button[aria-pressed=false]{background:white;color:#145668;border:1px solid #b3d4d9}
+          #bankPnl:not([hidden]){display:flex;flex-direction:column}
+          #bankManagement{order:-1}
+          #bankManagement :is(label,select){min-width:0;max-width:100%}
+          #bankManagement{overflow-wrap:anywhere}
           #bnLoading:not([hidden]){position:fixed;bottom:calc(18px + env(safe-area-inset-bottom,0px));left:50%;
             transform:translateX(-50%);z-index:1000;display:flex;align-items:center;gap:10px;
             width:max-content;max-width:90vw;box-sizing:border-box;border-radius:24px;padding:10px 17px;
@@ -62,7 +101,7 @@ def render(navigation,account,desk=BANK):
           <label>Preferred |Δ| difference""")
         page=page.replace('</style>' ,Path(__file__).with_name('plus.css').read_text(encoding='utf8')+'</style>')
         page=page.replace('<div class="grid" id="steps">','<div id="plusTabs" role="tablist" aria-label="NIFTY+ workspace"></div><div class="grid" id="steps">')
-        page=page.replace('<div class="metrics" id="overview">','<div id="sources" aria-live="polite"></div><div class="metrics" id="overview">')
+        page=page.replace('<div class="metrics" id="overview">','<div id="premiumChoices" aria-live="polite" hidden></div><div id="sources" aria-live="polite"></div><div class="metrics" id="overview">')
         for marker in ('<div id="movement">','<p class="note">NO TRADE','<div id="matchNote"', '<div class="grid" id="controls"'):
             page=page.replace(marker,'</section><section>'+marker)
         page=page.replace('@APP@','@APP@\n'+Path(__file__).with_name('plus.js').read_text(encoding='utf8'))

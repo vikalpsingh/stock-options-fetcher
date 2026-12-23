@@ -19,6 +19,16 @@ def sessions(today, expiry):
     return count
 
 
+def entry_window(c, count, *, plus=False):
+    """One calendar and stage gate for generated and manually selected condors."""
+    if count is None:
+        c["blocks"].append("Trading calendar unverified through expiry")
+    elif not plus and count <= 20:
+        c["blocks"].append("Select an expiry more than 20 trading sessions away")
+    if c["stage_loss"] > c["stage_cap"]:
+        c["blocks"].append("Intermediate exposure exceeds the basket risk limit")
+
+
 def annotate(c, m, historical=None):
     legs = c["legs"]
     deltas = [leg.get("delta") for leg in legs[1::2]]
@@ -60,12 +70,7 @@ def annotate(c, m, historical=None):
         info['capture']=cfg['capture']
         info['band']=delta_band(cfg,cfg['optimizer'])
         info['gap_preference']=sum(abs(wings[k]['width']-(cfg.get(k.lower()+'_gap') or cfg['gap'])) for k in ('PE','CE'))
-    if info["sessions"] is None:
-        c["blocks"].append("Trading calendar unverified through expiry")
-    elif not plus and info["sessions"] <= 20:
-        c["blocks"].append("Select an expiry more than 20 trading sessions away")
-    if c["stage_loss"] > c["stage_cap"]:
-        c["blocks"].append("Intermediate exposure exceeds the basket risk limit")
+    entry_window(c,info["sessions"],plus=plus)
     from .engine import target_amount
     target=target_amount(c["policy"],c["credit"],None,c["costs"])
     if target is not None and (target<=0 or c["profit"]<target):
@@ -235,3 +240,119 @@ def shortlist(m, wings, policy, notes):
         for c in sorted(pool,key=lambda x:(ranking_key(m,x),x['condor'].get('gap_preference',0)))[:3 if m.get("underlying")=="NIFTY" else 2]:
             finalists[c["id"]] = c
     return list(finalists.values())
+
+
+def premium_comparisons(m, policy):
+    """Read-only BANKNIFTY illustrations. Never return tickets or execution payloads.
+
+    Look as close as 3% OTM to explain higher premiums. Reapply the actual
+    configured distances and all risk checks on preview, review and submission.
+    """
+    from heapq import merge
+    from .engine import evaluate, limit_price, target_amount
+    from .index_spec import BANK
+    from .strategy import bank_auto_width
+
+    cfg = policy['risk']
+    lots = policy.get('lots', 1)
+    cap = min(10000*lots, cfg['per_lot']*lots, cfg['basket'], 25000)
+    research = m.get('research')
+    if not research and m['quality'] != 'LIVE':
+        return []
+
+    def quote(row, buy):
+        if research:
+            if not row.get('mark'):
+                return None
+            if row.get('source') != 'Last depth':
+                return row['mark']
+        elif (row.get('age') is None or not -1 <= row['age'] <= 15
+              or (row.get('ask_qty' if buy else 'bid_qty') or 0) < row['lot_size']*lots):
+            return None
+        if not row.get('bid') or not row.get('ask') or row['ask'] < row['bid']:
+            return None
+        if not research and (row['ask']/row['bid']-1)*100 > m['spread_limit']:
+            return None
+        return limit_price(row, buy)
+
+    def wings(kind, sign):
+        index = {r['strike']:r for r in m['chain'].values()
+                 if r['instrument_type']==kind and r['expiry']==m['expiry']}
+        fixed = cfg.get(kind.lower()+'_gap')
+        widths = BANK.gaps if bank_auto_width(BANK,cfg) and not fixed else (fixed or cfg['gap'],)
+        result = []
+        for strike, short in index.items():
+            if sign*(strike-m['spot']) < m['spot']*.03:
+                continue
+            bid = quote(short, False)
+            if not bid:
+                continue
+            qty = short['lot_size']*lots
+            for width in widths:
+                hedge = index.get(strike+sign*width)
+                if not hedge or short['lot_size'] != hedge['lot_size']:
+                    continue
+                ask = quote(hedge, True)
+                if not ask:
+                    continue
+                net = (bid-ask-2*(short['tick_size']+hedge['tick_size']))*qty-m['fees']*lots/2
+                if 0 < net < width*qty:
+                    result.append((-net, width*qty, qty, [hedge['tradingsymbol'],short['tradingsymbol']]))
+        return sorted(result)
+
+    if policy.get('basis') == 'PCT_MARGIN_RETURN':
+        return []  # A margin quote is required to determine the target.
+    floor = (target_amount(policy,0,None) if policy.get('basis') in
+             ('INR_NET_PROFIT','INR_PER_LOT','MAX_NET_EXPIRY_PROFIT_TARGET',
+              'EARLY_EXIT_REALIZED_NET_PROFIT','PCT_ALLOCATED_CAPITAL') else 0)
+    calls = wings('CE', 1)
+    def combinations(put):
+        for call in calls:
+            cost = put[0]+call[0]
+            if -cost+1e-7 < floor:
+                break
+            if put[2]==call[2] and 0 < max(put[1],call[1])+cost <= cap+1e-7:
+                yield cost, put[3]+call[3]
+
+    rows = []
+    pairs = merge(*(combinations(p) for p in wings('PE', -1)))
+    if policy.get('serial') is True and floor:
+        # Rank the whole comparison set, not just the richest three. For a
+        # fixed INR floor, net credit and expiry loss are already checked.
+        from heapq import nsmallest
+        from .sequence import optimize
+        prepared = {}
+        def priority(pair):
+            cost, symbols = pair
+            legs = []
+            for i,symbol in enumerate(symbols):
+                buy = i%2==0
+                if (symbol,buy) not in prepared:
+                    leg = m['chain'][symbol]
+                    prepared[symbol,buy] = dict(leg, option_type=leg['instrument_type'],
+                        transaction_type='BUY' if buy else 'SELL',
+                        quantity=leg['lot_size']*lots,price=quote(leg,buy))
+                legs.append(prepared[symbol,buy])
+            fee = m['fees']*lots + 2*sum(l['quantity']*l['tick_size'] for l in legs)
+            return optimize(legs,fee)['peak'],cost
+        pairs = nsmallest(3,pairs,key=priority)
+    for _, symbols in pairs:
+        try:
+            c = evaluate(m, symbols, policy)
+        except ValueError:
+            continue
+        target = target_amount(policy,c['credit'],None,c['costs'])
+        if target is None or target <= 0 or c['profit'] < target or c['loss'] > cap:
+            continue
+        annotate(c,m)
+        for kind, wing in c['budget']['sides'].items():
+            minimum = cfg.get(kind.lower()+'_otm') or cfg['otm']
+            if wing['otm']+1e-8 < minimum:
+                c['blocks'].append(f"{kind} {wing['otm']:.2f}% OTM below configured {minimum}%")
+        row = {key:c[key] for key in ('id','symbols','expiry','profit','loss','stage_loss','stage_cap','blocks','sequence')}
+        row['legs'] = [{key:leg[key] for key in ('transaction_type','tradingsymbol','quantity','price')}
+                       for leg in c['legs']]
+        rows.append(row)
+        if len(rows)==3:
+            break
+    return rows

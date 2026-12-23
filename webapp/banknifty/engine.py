@@ -75,7 +75,16 @@ def portfolio(master,positions,orders,book,now,account,allocations,config,reserv
         risk=calculate_nifty_portfolio_risk(legs,config=config,
             strategy_allocations=allocations if name=='NIFTY' else [])
         if risk['risk_status']!='PASS':
-            blockers.append(name+' hedge ownership or quantity unresolved')
+            reasons=risk['hard_block_reasons']
+            if 'CURRENT_RISK_UNKNOWN_OR_UNHEDGED' in reasons:
+                blockers.append(name+' hedge ownership or quantity unresolved')
+            for short in risk['reconciliation']['shorts']:
+                if short['status']!='OPEN_SPREAD':
+                    blockers.append(f"{short['short_symbol']} · verified hedge {short['hedge_quantity']} / {short['short_quantity']} units")
+            blockers.extend(name+' · '+reason.replace('_',' ') for reason in reasons
+                            if reason!='CURRENT_RISK_UNKNOWN_OR_UNHEDGED')
+            if not reasons:
+                blockers.append(name+' risk unverified')
         else:
             total+=risk['current_defined_max_loss']
     cap=min(60000,config['max_total_nifty_defined_loss_inr'])
@@ -193,6 +202,13 @@ def evaluate(m, symbols, policy):
     # The second wing's potential credit cannot fund the first wing's risk.
     debit=sum(l['price']*qty for l in legs[::2])+costs
     staged=max([loss,debit]+[debit+(width-short['price'])*qty for width,short in zip(widths,legs[1::2])])
+    plan=None
+    if desk.symbol=='BANKNIFTY' and len(legs)==4 and policy.get('positional') is True:
+        from .sequence import optimize
+        plan=optimize(legs,costs)
+        plan['standard_peak']=staged
+        if policy.get('serial') is True:
+            staged=max(loss,plan['peak'])
     # Keep the per-lot bound at every stage and cap the entire basket.
     budget=budgets(m,legs,lots,cfg,loss,profit)
     blocks.extend(budget['blocks'])
@@ -241,7 +257,7 @@ def evaluate(m, symbols, policy):
         payloads=[]
     return dict(spot_key=desk.spot,underlying=desk.symbol,budget=budget,id='|'.join(symbols)+'@'+str(qty),lots=lots,stage_cap=min(stage_cap,m['remaining'] or 0,m.get('funds') or 0) if m.get('live_entry') else stage_cap,symbols=symbols,strategy_type=STRATEGIES[key],side=key,legs=legs,
                 order_payloads=payloads,profit=profit,loss=loss,credit=payoff['credit'],costs=costs,
-                entry_outlay=debit,stage_loss=staged,slippage=slippage,ratio=profit/loss,width_ratio=payoff['credit']/(max(widths)*qty),
+                sequence=plan,entry_outlay=debit,stage_loss=staged,slippage=slippage,ratio=profit/loss,width_ratio=payoff['credit']/(max(widths)*qty),
                 roots=payoff['roots'],points=payoff['points'],score=round(score,2),rank=score-15*distance,
                 expiry=m['expiry'],dte=m['dte'],spot=m['spot'],blocks=list(dict.fromkeys(blocks)),policy=policy,warnings=warnings,
                 stop=stop,margin=None,target=None,aligned=aligned,liquid=liquid)
@@ -252,6 +268,8 @@ def margin_check(kite,m,c):
         # Kite includes current broker positions. Only project outstanding orders.
         filled=m.get('confirmed_prices',{})
         pending=[p for p in c['order_payloads'] if p['tradingsymbol'] not in filled]
+        if c.get('sequence') and c['policy'].get('serial') is True:
+            pending.sort(key=lambda p:c['sequence']['symbols'].index(p['tradingsymbol']))
         raw=kite.basket_order_margins(pending)
         vals=[finite(raw[k]['total']) for k in ('initial','final')]
         if all(v and v>0 for v in vals):

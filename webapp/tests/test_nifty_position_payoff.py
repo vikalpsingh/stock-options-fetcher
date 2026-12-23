@@ -69,6 +69,25 @@ def test_selection_payoffs_and_settlement_ticks():
         assert all(v in view for v in values)
         assert view.count('class="pf-strike"')==len(prices)
         assert all('>'+k+'</text>' in view for k in prices)
+        assert 'Markets can move in any direction.' in view
+        assert 'Follow the market without bias.' in view
+        assert '>B ' in view and '>S ' in view
+
+
+def test_dense_payoff_keeps_one_row_and_scales_hover_axis():
+    from xml.etree import ElementTree
+    import json
+    from nifty_options_engine.payoff_chart import chart
+    rows = [dict(legs()[0], strike=24000+i*50) for i in range(20)]
+    html = chart(analyze(rows, 26000), rows, 26000, wide=True)
+    svg = ElementTree.fromstring(html[html.index('<svg'):html.index('</svg>')+6])
+    ticks = svg.findall('text[@class="pf-strike"]')
+    assert len(ticks) == len(rows)
+    assert len({tick.get('y') for tick in ticks}) == 1
+    centers = [float(tick.get('x')) for tick in ticks]
+    assert all(b-a >= 47.99 for a,b in zip(centers, centers[1:]))
+    width = int(svg.get('viewBox').split()[2])
+    assert width > 820 and json.loads(svg.get('data-payoff'))['axisWidth'] == width-140
 
 def test_all_manual_subsets():
     from itertools import combinations

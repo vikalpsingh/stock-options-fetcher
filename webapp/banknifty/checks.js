@@ -1,4 +1,8 @@
 let checksBusy=false;
+if(!plusDesk){
+ el('pauseManual').onchange=e=>refreshChecks(e.target.checked?'pause-manual':'resume-manual');
+ el('dailyAutoLimit').onchange=e=>refreshChecks('limit-'+e.target.value);
+}
 el('startChecks').onclick=()=>refreshChecks(plusDesk&&el('checkMail').checked?'start-mail':'start');
 el('stopChecks').onclick=()=>refreshChecks('stop');
 
@@ -7,9 +11,18 @@ async function refreshChecks(command){
  checksBusy=true;
  const start=el('startChecks'),stop=el('stopChecks'),status=el('checkStatus');
  start.disabled=stop.disabled=true;
+ if(!plusDesk){el('pauseManual').disabled=el('dailyAutoLimit').disabled=true;updateReview();}
  try{
   const s=await api('schedule',{command});
   if(!Array.isArray(s.rows))throw Error('Schedule unavailable');
+  if(!plusDesk){
+   if(typeof s.manual_paused!=='boolean'||![0,1].includes(s.auto_limit))throw Error('Entry settings unavailable');
+   el('pauseManual').checked=s.manual_paused;
+   el('dailyAutoLimit').value=String(s.auto_limit);
+   el('entryStatus').textContent=s.manual_paused?'New manual entries paused. ':'Manual review required. ';
+   el('pauseManual').disabled=el('dailyAutoLimit').disabled=false;
+   updateReview();
+  }
   start.disabled=s.running;
   stop.disabled=!s.running;
   if(s.running)el('checkMail').checked=s.email;
@@ -32,6 +45,7 @@ async function refreshChecks(command){
   el('checkHistory').innerHTML=s.rows.length?table(['Checked','Result','Basket at scan','Net','Max loss'],
    s.rows.map(({time,state,basket:b})=>[stamp(time),esc(state),b?esc(b.legs.map(l=>l.transaction_type+' '+l.quantity+' '+l.tradingsymbol).join(' · ')):'—',cash(b?.profit),cash(b?.loss)])):'No checks yet';
  }catch(e){
+  if(!plusDesk)el('entryStatus').textContent='Settings unconfirmed. Refresh before trading. ';
   status.textContent=e.message;
   el('opportunity').replaceChildren();
   stop.disabled=false;
@@ -47,6 +61,7 @@ async function recheckBasket(b){
  invalidate();
  lastScan=null;
  el('auto').checked=false;
+ if(el('serialEntry'))el('serialEntry').checked=false;
  for(const k of riskKeys)el(k).value=p.risk[k]??'';
  for(const [key,value] of Object.entries({lots:b.lots,holding:p.holding,basis:p.basis,target:p.value,
     capital:p.capital||0,stop:b.stop,strategy:b.side,...movementDefaults}))el(key).value=value;

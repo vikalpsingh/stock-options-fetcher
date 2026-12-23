@@ -112,7 +112,15 @@ def _update(key,now):
     try:
         if key=='holidays':
             url=HOLIDAY_URL
-            report=_read(url).json()
+            # A transport failure on the default endpoint must not prevent a
+            # validated year-specific response. Never ignore conflicting dates.
+            import requests
+            try:
+                response=_read(url)
+            except (requests.RequestException, TimeoutError, ValueError):
+                report={}
+            else:
+                report=response.json()
             if not any(str(r.get('tradingDate','')).endswith('-2027') for r in report.get('FO',[])):
                 url=YEAR_URL
                 report=_read(url).json()

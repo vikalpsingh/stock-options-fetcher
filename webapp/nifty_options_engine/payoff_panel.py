@@ -93,7 +93,7 @@ def _view(account,expiry,legs,context,config,spot,quotes):
         metrics=[('Max profit',cash(max(0,d['peak']))),('Max loss',cash(d['loss'])),('Net credit',cash(d['credit'])),
                  ('Profit captured',capture),('PE distance',' · '.join(distances['PE']) or '—'),
                  ('CE distance',' · '.join(distances['CE']) or '—'),('Hedge coverage',coverage)]
-        plot=chart(d,legs,spot)
+        plot=chart(d,legs,spot,wide=True)
         risk='<div class="pf-grid">'+''.join(f'<span>{k}<b>{v}</b></span>' for k,v in metrics)+'</div>'
         risk+='<b>Breakevens</b> · '+(' · '.join(fmt(k)+(f' ({k-spot:+,.1f} pts)' if spot else '') for k in d['roots']) or 'None')
         risk+='<details><summary>Payoff assumptions and flat regions</summary><p>Flat regions: '+(' · '.join(interval(a,b)+' at '+cash(v) for a,b,v in d['flats']) or 'None')+'</p>'

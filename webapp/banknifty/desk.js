@@ -34,7 +34,7 @@ el('mode').value='PAPER';
 function updateReview(){
  showMatch();
  updateSpreadButtons();
- el('review').disabled=!current?.eligible||(mode()==='LIVE'&&!activationReady);
+ el('review').disabled=!!manualBlock()||!current?.eligible||(mode()==='LIVE'&&!activationReady);
  if(el('placeBasket'))el('placeBasket').disabled=el('review').disabled;
 }
 async function api(action,data={}){
@@ -55,7 +55,7 @@ async function requestData(action,data){
  return result;
 }
 function policy(){
- return {...(positional?{positional:true}:{}),revision:settingsRevision,risk:riskInputs(),configured:configuredSelection,manual_trend:el('manualTrend').checked,holding:val('holding'),basis:val('basis'),value:+val('target'),stop:+val('stop'),capital:+val('capital'),lots:+val('lots'),auto:el('auto').checked};
+ return {...(positional?{positional:true}:{}),...(!plusDesk&&positional&&el('serialEntry')?.checked?{serial:true}:{}),revision:settingsRevision,risk:riskInputs(),configured:configuredSelection,manual_trend:el('manualTrend').checked,holding:val('holding'),basis:val('basis'),value:+val('target'),stop:+val('stop'),capital:+val('capital'),lots:+val('lots'),auto:el('auto').checked};
 }
 function symbols(){
  return ['p','c'].filter(x=>chosenSide()==='BOTH'||val('strategy')===x.toUpperCase()+'E').flatMap(x=>[val(x+'h'),val(x+'s')]);
@@ -124,6 +124,7 @@ function showMarket(m){
   else el(id).removeAttribute('aria-current');
  }
  publishChart(m);
+ if(!plusDesk)bankDirection(m);
  market=m;refreshWeekendPositions();stage(0,m.quality==='LIVE'?'COMPLETE':'NEEDS REVIEW');
  el('researchNote').hidden=!m.research;
  el('activationDetails').open=!m.research;
@@ -160,6 +161,34 @@ function showMarket(m){
 function legs(c){
  return table(['Action','Contract','Qty','Bid / ask','Depth B / A',market.research?'Indicative price':'LIMIT','Distance','IV','Delta','OI','Volume','As of','Age at scan'],c.legs.map(l=>[esc(l.transaction_type),esc(l.tradingsymbol),l.quantity,n(l.bid)+' / '+n(l.ask),n(l.bid_qty)+' / '+n(l.ask_qty),cash(l.price)+(market.research?' · '+esc(l.source):''),n(l.strike-c.spot)+' · '+pct((l.strike/c.spot-1)*100),pct(l.iv),n(l.delta,3),n(l.oi),n(l.volume),esc(l.asof),l.age==null?'Unknown':n(l.age,1)+' s']));
 }
+function sequenceSummary(c,selected){
+ const plan=c.sequence;
+ if(!plan)return '';
+ const legs=plan.symbols.map(symbol=>c.legs.find(l=>l.tradingsymbol===symbol));
+ const steps=legs.map((l,i)=>'<li>'+esc(l.transaction_type+' '+l.quantity+' '+l.tradingsymbol)+' · '+cash(plan.losses[i])+'</li>').join('');
+ return '<div class="sequence"><strong>'+(selected?'Optimized fill order':'Optimized comparison only')+
+  '</strong> · Peak '+cash(plan.peak)+' · Standard worst '+cash(plan.standard_peak)+
+  '<ol>'+steps+'</ol><small>Maximum modeled expiry loss after each fill, including the full cost reserve.</small></div>';
+}
+if(el('serialEntry'))el('serialEntry').onchange=()=>generateCondor();
+function bankEntryChecks(c){
+ if(plusDesk||c.side!=='BOTH')return '';
+ const sessions=c.condor?.sessions??c.entry_sessions;
+ const fields={
+  'Net after costs / target':cash(c.profit)+' / '+cash(c.target),
+  'Max loss / basket cap':cash(c.loss)+' / '+cash(c.budget.basket_limit),
+  'Worst stage / cap':cash(c.stage_loss)+' / '+cash(c.stage_cap),
+  'Trading sessions / min':(sessions??'Unverified')+' / 21',
+  'Calendar DTE / range':c.dte+' / 20–45',
+  'Margin / available funds':cash(c.margin)+' / '+cash(market.funds),
+  'Shared capacity':cash(market.remaining)
+ };
+ return '<div class="bankEntryChecks"><strong>Four-leg entry checks</strong>'+metrics(fields)+
+  sequenceSummary(c,c.policy.serial)+
+  '<small>Target uses maximum net expiry profit. Actual profit can be lower. '+
+  (c.policy.serial?'Each order waits for the previous fill. Each short requires its own filled hedge.':'Both BUY hedges must fill before short orders.')+'</small>'+
+  (c.blocks.length?'<p class="bad">'+esc(c.blocks.join(' · '))+'</p>':'')+'</div>';
+}
 function show(c,title='Selected basket'){
  const detail=c.legs.map(l=>[esc(l.transaction_type),n(l.strike)+' '+esc(l.option_type),n(l.quantity),cash(l.price),cash(l.quantity*l.price),esc(l.source||'Quoted LIMIT')]);
  el('basketHeading').textContent=title+' · '+c.strategy_type.replaceAll('_',' ');
@@ -169,7 +198,7 @@ function show(c,title='Selected basket'){
   '<small>'+esc(market.research?'Research only · '+market.session.last_trading_date+' prices. ':c.eligible?'Review required. ':'Blocked for entry. ')+
   esc(c.pop_source?'Expiry model after costs · '+c.pop_source+'. ':'POP unavailable without volatility evidence. ')+
   esc(c.margin?(c.saved_margin?'Saved Kite estimate · '+stamp(c.saved_margin):'Kite margin estimate · higher of initial and final.'):'Margin unavailable. Reconnect Kite and refresh.')+'</small>';
- el('bestBasket').innerHTML+=weekendPanel(market.weekend,c.legs.map(l=>({symbol:l.tradingsymbol,qty:l.quantity*(l.transaction_type==='BUY'?1:-1)})),'Selected basket');
+ el('bestBasket').innerHTML+=bankEntryChecks(c)+weekendPanel(market.weekend,c.legs.map(l=>({symbol:l.tradingsymbol,qty:l.quantity*(l.transaction_type==='BUY'?1:-1)})),'Selected basket');
  current=c;showBudgets(c);
  stage(2,c.aligned?'COMPLETE':'NEEDS REVIEW');stage(3,'COMPLETE');stage(4,c.eligible?'COMPLETE':'BLOCKED');
  el('comparison').textContent=compareWatch(c);
@@ -207,7 +236,44 @@ function show(c,title='Selected basket'){
  updateReview();
  chart();payoff();
 }
+function showPremiumChoices(m,best){
+ const panel=el('premiumChoices'),rows=plusDesk&&positional?
+  ranked.filter(c=>c.condor&&c.side==='BOTH'&&c.legs.length===4).slice(0,3):m.premium_comparisons;
+ if(!panel||!Array.isArray(rows))return;
+ panel.hidden=false;
+ const intro=plusDesk?'<h3>Iron condors · '+esc(val('optimizer').replaceAll('_',' '))+' · '+esc(m.expiry)+'</h3><p>'+
+  (m.research?'Research only · historical prices':best?'Best eligible basket first':'No eligible basket · comparison only')+
+  ' · '+esc(mode())+' · '+esc(stamp(m.asof))+' · Selection refreshes all four prices, margin and risk. Confirmation required.</p>':
+  '<h3>Higher premium alternatives · '+esc(m.expiry)+'</h3><p>'+
+  (m.research?'Historical prices · comparison only. ':'')+
+  (el('serialEntry')?.checked?'Fixed rupee targets rank by lowest peak loss first. ':'')+
+  'Compares shorts from 3% OTM against your target and expiry loss cap. Your configured distances and risk limits still apply. Select to refresh all four legs and check margin.</p>';
+ panel.innerHTML=intro+(rows.length?'<div class="choices">'+rows.map((b,i)=>
+  '<article>'+(plusDesk?'<b class="'+(b.eligible?'good':'')+'">'+(m.research?'Research':b.eligible?(b===best?'Best eligible':'Eligible'):'Blocked')+
+   ' · Score '+n(b.score)+' · Margin '+cash(b.margin)+'</b><br>':'')+'<strong>'+cash(b.profit)+' maximum net profit</strong>'+
+  (plusDesk?'<br>Target '+cash(b.target)+' · '+n(b.lots)+' lot(s) · '+n(b.condor.sessions)+' sessions':'')+
+  '<p>Expiry loss '+cash(b.loss)+' · Worst stage '+cash(b.stage_loss)+' / '+cash(b.stage_cap)+'</p>'+
+  b.legs.map(l=>esc(l.transaction_type+' '+l.quantity+' '+l.tradingsymbol)+' @ '+cash(l.price)).join('<br>')+
+  sequenceSummary(b,el('serialEntry')?.checked)+
+  '<p class="'+(b.blocks.length?'bad':'')+'">'+esc(b.blocks.join(' · ')||(m.research?'Research only':'Fresh review required'))+'</p>'+
+  (plusDesk&&b.warnings?.length?'<small>'+esc(b.warnings.join(' · '))+'</small><br>':'')+
+  '<button class="light" data-premium="'+i+'">'+(m.research||b.blocks.length||(plusDesk&&!b.eligible)?'Recheck four legs':'Review four-leg '+mode()+' order')+'</button></article>').join('')+'</div>':
+  '<p>'+(plusDesk?esc(m.selection_notes?.join(' · ')||'No four-leg match for these settings.'):val('basis')==='PCT_MARGIN_RETURN'?'Margin-based targets require an individual preview.':'No priced alternative meets the target and expiry loss cap.')+'</p>');
+ panel.onclick=async event=>{
+  const button=event.target.closest('[data-premium]');
+  if(!button)return;
+  const b=rows[Number(button.dataset.premium)];
+  configuredSelection=true;
+  positional=true;
+  el('strategy').value=plusDesk?balancedChoice:'BOTH';
+  el('manualTrend').checked=false;
+  if(plusDesk)openPlus('bestBasket');
+  const review=!m.research&&!b.blocks.length&&(!plusDesk||b.eligible)&&!manualBlock()&&(mode()!=='LIVE'||activationReady);
+  await load(review?'review':'preview',{symbols:b.symbols,expiry:b.expiry},b);
+ };
+}
 function invalidate(){
+ if(el('premiumChoices'))el('premiumChoices').hidden=true;
  el('bestBasket').textContent='Refresh the basket to review updated prices.';stage(4,'NOT STARTED');stage(5,'NOT STARTED');el('comparison').textContent='';
  el('budgets').replaceChildren();revision++;current=null;ticket=null;clearInterval(timer);el('review').disabled=true;el('ticket').close();
  el('risk').replaceChildren();el('payoff').replaceChildren();el('hover').textContent='Awaiting current preview';
@@ -219,6 +285,7 @@ async function load(action='scan',extra={},expected=null){
  clearRanking();
  if(action==='scan'){
   positional=!!extra.condor;
+  if(!plusDesk&&positional&&!expected)extra.premium_comparisons=true;
   if(!plusDesk&&positional&&mode()==='LIVE'&&!activationReady)activation();
   configuredSelection=!!extra.find;
   if(positional)extra.history_settings={years:+val('years'),sessions:+val('sessions'),percentile:+val('percentile')};
@@ -231,7 +298,7 @@ async function load(action='scan',extra={},expected=null){
  say('Loading BANKNIFTY · verifying contracts, depth and margin…');
  try{
   const started=performance.now();
-  const r=await api(action,{policy:policy(),symbols:symbols(),expiry:val('expiry'),side:chosenSide(),check_lots:action==='preview'||action==='scan',...extra,scheduled_id:expected?.id});
+  const r=await api(action,{policy:policy(),symbols:symbols(),expiry:val('expiry'),side:chosenSide(),check_lots:action==='preview'||action==='scan',...extra,scheduled_id:action==='scan'?expected?.id:undefined});
   if(seq!==revision)return;
   if(r.expired){
    el('expiry').replaceChildren(new Option('Choose a new expiry',''),...Object.keys(r.dates).map(k=>new Option(k,k)));
@@ -257,6 +324,7 @@ async function load(action='scan',extra={},expected=null){
     ranked.splice(ranked.indexOf(best),1);
     ranked.unshift(best);
    }
+   showPremiumChoices(market,best);
    renderSpreads();
    el('list').innerHTML=comparison(ranked);
    if(extra.find)note(r.market.selection_notes.join(' · ')||'Exact gap · outward OTM search');
@@ -264,15 +332,32 @@ async function load(action='scan',extra={},expected=null){
    if(pick){strikes();choose(pick);show(pick,best?(market.research?'Best research basket':plusDesk?'Selected scan basket':'Best eligible basket'):plusDesk?'Comparison only · no weighted match':'Comparison only · no qualifying basket');}
    else{for(const key of ['ph','ps','ch','cs'])el(key).replaceChildren();el('bestBasket').textContent='NO TRADE · '+(r.market.selection_notes?.join(' · ')||'No priced basket available for this expiry.');chart();}
   }else{
+   if(expected&&(r.selected.id!==expected.id||r.selected.expiry!==expected.expiry))throw Error('Contracts changed. Scan again.');
    el('decision').textContent=market.research?'RESEARCH · '+r.selected.side:r.selected.eligible?mode()+' · '+r.selected.side:'NO TRADE';
    strikes();choose(r.selected);
    if(extra.derive)note('Configured strikes · verify actual OTM and loss limits below.');
-   show(r.selected);
+   if(expected&&JSON.stringify(symbols())!==JSON.stringify(expected.symbols))throw Error('Strikes unavailable. Scan again.');
+   show(r.selected,expected?(plusDesk?'Selected iron condor':'Selected premium alternative'):undefined);
+   if(expected){
+    const again=document.createElement('button');
+    again.className='light';
+    again.id='comparePremiumAgain';
+    again.textContent='Refresh alternatives';
+    again.onclick=()=>{if(plusDesk)openPlus('overview');generateCondor();};
+    el('placeBasket').after(again);
+    el('bestBasket').scrollIntoView({block:'center'});
+   }
    if(r.review)openTicket(r.review,r.selected);
   }
   displayStudy();
   say(market.research?(current?'Research · '+current.strategy_type.replaceAll('_',' ')+' · Estimated net credit '+cash(current.profit)+' · Max loss '+cash(current.loss):'No qualifying research pick · check available quotes and risk limits'):mode()+' · '+stamp(market.asof)+' · '+(current?.blocks[0]||market.blocks[0]||(current?'Check the expiry risk before entry':'NO TRADE')));
- }catch(e){if(seq===revision){note(e.message);stage(4,'BLOCKED');el('bestBasket').textContent=e.message;el('decision').textContent='UNVERIFIED';say(e.message);el('blocks').textContent=e.message;}}
+ }catch(e){if(seq===revision){
+  if(plusDesk&&positional&&action==='scan'){
+   el('premiumChoices').hidden=false;
+   el('premiumChoices').textContent='Iron condor scan unavailable · '+e.message;
+  }
+  note(e.message);stage(4,'BLOCKED');el('bestBasket').textContent=e.message;el('decision').textContent='UNVERIFIED';say(e.message);el('blocks').textContent=e.message;
+ }}
 }
 function edit(){
  if(!market)return;
@@ -308,7 +393,7 @@ function revealDesk(id){
  else el(id).scrollIntoView({block:'center'});
 }
 function openTicket(id,c){
- ticket=id;tracking=null;lockTicket(false);clearProposal();
+ ticket=id;serialTicket=c.policy.serial===true;tracking=null;lockTicket(false);clearProposal();
  el('amendControls').hidden=true;el('orderFeedback').textContent='';
  el('orderStatus').replaceChildren();
  el('cancel').textContent='Cancel';
@@ -317,9 +402,15 @@ function openTicket(id,c){
  stage(5,'NEEDS REVIEW');
  el('title').textContent=mode()+' · '+c.lots+' lot'+(c.lots===1?'':'s')+' · BUY hedges before SELL';
  el('ackLabel').textContent=mode()==='LIVE'?c.policy.auto?'I authorize LIVE hedge-first entry and automatic whole-basket LIMIT exits at the reviewed target, stop or time rule. Short buybacks must fill before hedge sales.':'I authorize real Kite LIMIT orders for these quantities, including automatic short submission after confirmed hedge fills. I accept the displayed risk and will manage exits manually.':'I approve this simulated action and the displayed risk.';
- el('terms').innerHTML='<p>'+esc(compareWatch(c))+'</p>'+esc((c.warnings||[]).join(' · '))+table(['Action','Contract','Qty','CMP','LIMIT'],[...c.legs].sort((a,b)=>a.transaction_type.localeCompare(b.transaction_type)).map(l=>[esc(l.transaction_type),esc(l.tradingsymbol),l.quantity,cash(l.last_price),cash(l.price)]))+
+ const ticketLegs=serialTicket?c.sequence.symbols.map(s=>c.legs.find(l=>l.tradingsymbol===s)):[...c.legs].sort((a,b)=>a.transaction_type.localeCompare(b.transaction_type));
+ if(serialTicket){
+  el('title').textContent=mode()+' · Optimized four-leg sequence';
+  el('ackLabel').textContent='I approve the displayed '+mode()+' sequence, one confirmed fill at a time, including a possible short before the second hedge. I accept the stage risks and will manage incomplete fills and exits.';
+ }
+ el('terms').innerHTML='<p>'+esc(compareWatch(c))+'</p>'+esc((c.warnings||[]).join(' · '))+table(['Action','Contract','Qty','CMP','LIMIT'],ticketLegs.map(l=>[esc(l.transaction_type),esc(l.tradingsymbol),l.quantity,cash(l.last_price),cash(l.price)]))+
  metrics({'Max profit':cash(c.profit),'Max loss':cash(c.loss),'Expiry POP':c.pop==null?'POP unavailable — incomplete IV evidence':pct(c.pop),'Required margin':cash(c.margin)})+
  '<p>'+esc(Object.entries(c.budget.sides).map(([key,w])=>key+' risk '+cash(w.loss)+' / '+cash(w.limit)).join(' · '))+' · Basket cap '+cash(c.budget.basket_limit)+'</p><small>CMP is the last trade. LIMIT prices use refreshed executable quotes.</small><p>Maximum loss '+cash(c.loss)+' · Worst entry stage '+cash(c.stage_loss)+' · Target '+cash(c.target)+' · Stop '+cash(c.stop)+'</p><p>'+(mode()==='LIVE'?'Real money at risk. Stay on this page and verify pending orders in Kite. ':'Simulated fills at executable limits. ')+(c.policy.auto?'Server target, stop and time exits authorized · '+(c.policy.holding==='INTRADAY'?(c.condor&&plusDesk?c.budget.requested.exit_minutes:20)+' minutes before close':(c.condor&&plusDesk?c.budget.requested.exit_days:7)+' DTE'):'You manage exits manually.')+'</p>';
+ if(!plusDesk&&c.side==='BOTH')el('terms').insertAdjacentHTML('beforeend',bankEntryChecks(c));
  const until=performance.now()+10000;
  el('ack').checked=false;
  function update(){
@@ -345,7 +436,7 @@ el('confirm').onclick=async()=>{
  current=null;updateReview();
  el('orderStatus').textContent='Rechecking risk and submitting BUY hedges…';
  try{
-  const r=await api('enter',{id,ack:true,auto_ack:plusDesk&&el('auto').checked});
+  const r=await api('enter',{id,ack:true,serial_ack:serialTicket,auto_ack:plusDesk&&el('auto').checked});
   say(mode()+' · '+r.state+' · '+r.id);
   if(tracking===id){
    tracking=r.id;
@@ -358,7 +449,7 @@ el('confirm').onclick=async()=>{
   if(tracking===id)el('orderStatus').textContent=e.message+' Verify the order book before retrying.';
  }finally{el('mode').disabled=false;await monitor();}
 };
-let tracking=null;
+let tracking=null,serialTicket=false;
 function orderTable(r){
  return table(['Side','Symbol','Filled','Average','LIMIT','Status',mode()==='LIVE'?'Kite ID':'Simulated ID'],r.orders.map(o=>[esc(o.side),esc(o.symbol),o.filled+'/'+o.quantity,cash(o.average),cash(o.price),esc(o.status),esc(o.order)]));
 }
@@ -396,8 +487,9 @@ function renderStatus(r){
  stage(5,r.state==='OPEN'?'COMPLETE':r.state==='RECONCILIATION_REQUIRED'?'BLOCKED':'NEEDS REVIEW');
  const working=mode()==='LIVE'&&['HEDGE_PENDING','HEDGE_PARTIAL','SHORT_PENDING','SHORT_PARTIAL'].includes(r.state);
  const pending=working&&r.orders.some(o=>o.status==='OPEN'&&o.filled<o.quantity);
- lockTicket(working);
- el('amendControls').hidden=!pending||r.amending;
+ lockTicket(working&&!r.serial);
+ el('amendControls').hidden=!pending||r.amending||r.serial;
+ if(r.serial&&working)el('orderFeedback').textContent='Fixed LIMIT sequence. Closing this ticket stops future polling. Orders already in progress can still fill. Manage any incomplete entry.';
  if(!pending||r.amending||proposal?.changes.some(c=>!r.orders.some(o=>o.order===c.id&&o.status==='OPEN'&&o.quantity-o.filled===c.remaining)))clearProposal();
  if(r.state==='OPEN')el('orderFeedback').textContent='All basket legs filled. You can close this window.';
 
@@ -418,31 +510,33 @@ async function monitor(readOnly=false){
  if(monitoring||modifying||el("mode").disabled)return;
  monitoring=true;
  try{
-  const {active}=await api(readOnly?'mtm':'monitor');
+  const {active}=await api(readOnly?'mtm':'monitor',serialTicket&&tracking&&el('ticket').open?{serial_id:tracking}:{});
   stage(6,active.length?'COMPLETE':'NOT STARTED');
   const match=active.find(r=>r.id===tracking);
   if(match)renderStatus(match);
   weekendPositions=active.map(r=>r.state==='RECONCILIATION_REQUIRED'?null:r.strikes);
-  el('active').innerHTML=active.map((r,index)=>'<h3>'+esc(r.strategy)+' · '+esc(r.state)+' · '+esc(r.id)+'</h3>'+
+  el('active').innerHTML=active.map((r,index)=>'<div data-managed-expiry="'+esc(r.expiry)+'"><h3>'+esc(r.strategy)+' · '+esc(r.state)+' · '+esc(r.id)+'</h3>'+
    metrics({'Realised gross':cash(r.realized),'Open gross':cash(r.unrealized),'Estimated costs incl. slippage':cash(r.fees),'Filled entry credit':cash(r.entry_credit),'Entry margin':cash(r.margin),'Expiry / DTE':r.expiry+' / '+r.dte,'Remaining max loss':cash(r.profile?.loss),'Hedges':r.state==='RECONCILIATION_REQUIRED'?'Unverified':!r.strikes.some(l=>l.side==='SELL')?'No filled shorts':r.covered?'Covered':'UNPROTECTED','Portfolio capacity · last scan':cash(market?.remaining),'Spot':n(r.spot),'Current basket margin':'Unverified','Short distances':r.spot?r.strikes.filter(l=>l.side==='SELL').map(l=>l.kind+' '+n((l.strike-r.spot)*(l.kind==='CE'?1:-1))+' pts').join(' · ')||'—':'—','Net MTM':cash(r.net),'Risk return':pct(r.risk_return_pct),'Margin return':pct(r.margin_return_pct),'Target':cash(r.target),'Stop':cash(r.stop)})+
    '<div data-weekend="'+index+'"></div>'+
    orderTable(r)+
    positionCurve(r.profile,r)+
    ((!r.automatic&&r.wings.length===2&&r.state==='OPEN'||r.closing_wing)?(r.closing_wing?[r.closing_wing]:r.wings).map(w=>'<button class="light" data-wing="'+w+'" data-close="'+esc(r.id)+'">Close '+w+' spread</button>').join(' '):'')+
-   '<p>'+esc(r.reason||(r.automatic?'Automatic whole-basket exit authorized · monitor pending fills':''))+'</p>'+(r.state==='CLOSED'?'':'<button class="exit" data-close="'+esc(r.id)+'">Close entire '+mode()+' basket</button>')).join('')||'No active '+mode()+' baskets.';
+   '<p>'+esc(r.reason||(r.automatic?'Automatic whole-basket exit authorized · monitor pending fills':''))+'</p>'+(r.state==='CLOSED'?'':'<button class="exit" data-close="'+esc(r.id)+'">Close entire '+mode()+' basket</button>')+'</div>').join('')||'No active '+mode()+' baskets.';
+  if(!plusDesk)bankBaskets(active);
   refreshWeekendPositions();
   const h=await api('history'),v=h.performance;
   el('journal').innerHTML=metrics({'Closed':v.total_trades,'Estimated net':cash(v.net_pnl),'Expectancy':cash(v.net_expectancy),'Drawdown':cash(v.maximum_drawdown_inr),'Win rate':pct(v.win_rate_pct),'Profit factor':n(v.profit_factor)})+
     table(['Strategy','Expiry','Opened','Closed','Reason','Net','Risk return'],h.trades.map(r=>[esc(r.strategy),esc(r.expiry),esc(stamp(r.opened)),esc(stamp(r.closed)),esc(r.reason),cash(r.net),pct(r.risk_return_pct)]));
- }catch(e){say(e.message);if(tracking){lockTicket(false);el('orderFeedback').textContent='Status unavailable. Verify Kite orders. '+e.message;}}finally{monitoring=false;}
+ }catch(e){if(!plusDesk)bankUnavailable(e.message);say(e.message);if(tracking){lockTicket(false);el('orderFeedback').textContent='Status unavailable. Verify Kite orders. '+e.message;}}finally{monitoring=false;}
 }
 el('monitor').onclick=()=>monitor(true);
 el('active').onclick=async e=>{
  const {close:id,wing}=e.target.dataset;
- if(!id||!confirm('Close '+(wing?wing+' spread only':'entire '+mode()+' basket')+'? Shorts close before hedges. '+(mode()==='LIVE'?'I authorize server recovery of this exit while the scheduler is enabled. Entire-basket closure cancels its pending entry orders. Verify completion in Kite.':'')))return;
+ if(!id||!confirm((plusDesk?'':bankExitText(id,wing))+'Close '+(wing?wing+' spread only':'entire '+mode()+' basket')+'? Shorts close before hedges. '+(mode()==='LIVE'?'I authorize server recovery of this exit while the scheduler is enabled. Entire-basket closure cancels its pending entry orders. Verify completion in Kite.':'')))return;
  e.target.disabled=true;
  try{const r=await api('close',{id,wing,ack:true,background_exit:mode()==='LIVE'});const row=r.active.find(x=>x.id===id);say([row?.state,row?.reason].filter(Boolean).join(' · ')||'Reconcile position');}
  catch(err){say(err.message);}
+ if(!plusDesk){el('bankFeedback').textContent=el('message').textContent;bankInventory();}
  await monitor();
 };
 el('gpt').onclick=async()=>{
@@ -571,6 +665,7 @@ el('mode').onchange=()=>{
  el('liveNotice').textContent=mode()==='LIVE'?'MANUAL EXIT REQUIRED · LIVE · Real Kite orders. Verify your profile.':'PAPER · Simulated orders only.';
  const rescan=ranked.length&&lastScan;
  generation++;invalidate();market=null;weekendPositions=[];clearRanking();activation();
+ if(!plusDesk){bankUnavailable('Refreshing selected mode…');bankInventory();}
  const live=mode()==='LIVE';
  el('auto').checked=false;el('auto').disabled=live&&!plusDesk;
  el('modeHeading').textContent=mode()+' baskets';

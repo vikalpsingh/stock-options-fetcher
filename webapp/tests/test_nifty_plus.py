@@ -131,6 +131,18 @@ def test_reference_refresh_independent_failure_and_retry(monkeypatch):
     yearly.update(CM=rows,FO=rows)
     ref._update('holidays',ref.datetime.now(ref.calendar.IST))
     assert ref.status(NOW)['holidays']['url']==ref.YEAR_URL
+    def primary_timeout(url):
+        if url==ref.HOLIDAY_URL:
+            raise TimeoutError()
+        return read(url)
+    monkeypatch.setattr(ref,'_read',primary_timeout)
+    monkeypatch.setattr(ref.calendar,'_calendar_2027',None)
+    ref._update('holidays',ref.datetime.now(ref.calendar.IST))
+    assert ref.status(NOW)['holidays']['valid']
+    monkeypatch.setattr(ref.calendar,'_calendar_2027',None)
+    yearly['FO']=rows[:-1]
+    ref._update('holidays',ref.datetime.now(ref.calendar.IST))
+    assert not ref.status(NOW)['holidays']['valid']
     def timeout(url):
         raise TimeoutError()
     monkeypatch.setattr(ref,'_read',timeout)
@@ -215,3 +227,31 @@ def test_weekly_monthly_frames_ignore_partial_periods():
         assert item['values']['adx14']>0
     assert result['Weekly']['asof'].startswith('2026-12-11')
     assert result['Monthly']['asof'].startswith('2026-11-30')
+
+
+def test_shared_january_expiry_counter(monkeypatch):
+    from banknifty import condor, nse_reference as ref
+    from banknifty.nifty_plus import evidence
+    cal=ref.calendar
+    now=NOW.replace(year=2026,month=12,day=22)
+    expiry='2027-01-25'
+    monkeypatch.setattr(cal,'_calendar_2027',None)
+    def check(expected):
+        market=dict(spot=25000,quality='LIVE',breadth={},expiry=expiry,
+                    session=cal.get_nse_market_session(now))
+        evidence(market,{},now,None)
+        assert market['sessions']==condor.sessions(now.date(),expiry)==expected
+    assert condor.sessions(now.date(),'2026-12-31')==6
+    check(None)
+    # Synthetic annual fixtures only. No January weekday assumptions in production.
+    today=cal.datetime.now(cal.IST).date()
+    rows=[dict(tradingDate=now.replace(year=2027,month=i,day=26).strftime('%d-%b-%Y'),
+               description='Fixture') for i in range(1,13)]
+    for day,expected in ((None,23),(4,22),(25,None)):
+        if day:
+            rows.append(dict(tradingDate=f'{day:02d}-Jan-2027',description='Fixture'))
+        dates=ref.holidays(dict(CM=rows,FO=rows))
+        cal.install_2027(dates,today,'fixture')
+        check(expected)
+    cal.install_2027(dates,today-timedelta(days=1),'fixture')
+    check(None)

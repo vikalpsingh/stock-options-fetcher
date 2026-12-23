@@ -29,7 +29,11 @@ def test_scheduled_paper(tmp_path,monkeypatch,m,route):
     run_browser(tmp_path,monkeypatch,m,route)
 
 
-def run_browser(tmp_path,monkeypatch,m,route=None):
+def test_plus_condor_on_load(tmp_path,monkeypatch,m):
+    run_browser(tmp_path,monkeypatch,m,'nifty-plus',condor=True)
+
+
+def run_browser(tmp_path,monkeypatch,m,route=None,condor=False):
     node = shutil.which("node")
     if not node:
         pytest.skip("Node required for browser test")
@@ -60,6 +64,7 @@ def run_browser(tmp_path,monkeypatch,m,route=None):
 
     monkeypatch.setattr("trade_protected_execution.datetime", Clock)
     monkeypatch.setattr("banknifty.nse_reference.refresh",lambda *a,**kw:None)
+    monkeypatch.setattr('banknifty.condor.sessions',lambda *_:24)
     monkeypatch.setattr('banknifty.nse_reference.current',lambda now:dict(
         source='fixture',asof=NOW.date().isoformat(),observed=NOW.isoformat(),
         constituents={f'STOCK{i}':dict(sector='fixture',weight=2) for i in range(50)}))
@@ -128,6 +133,7 @@ def run_browser(tmp_path,monkeypatch,m,route=None):
         load_app_settings=lambda:settings,save_app_settings=settings.update,SETTINGS_LOCK=threading.RLock(),
         logger=logging.getLogger("mock"),income_cash_client=lambda a:(selected[0],profiles[a]),kite_profile_nifty_grow_enabled=lambda a:True,
         kite_profile_visible_tabs=lambda a:profiles[a]["VISIBLE_TABS"],
+        profile_navigation=lambda account,visible:[(key,key) for key in visible],
         PROFILE_TAB_OPTIONS=[("banknifty","BANKNIFTY","Strategy")],
         nifty_income_config=lambda:dict(nifty_income_v2=income_v2_config(dict(live_enabled=True))),
         cached_kite_instruments=lambda k,e:k.instruments(e),cached_value=cached,
@@ -149,10 +155,21 @@ def run_browser(tmp_path,monkeypatch,m,route=None):
         desk = alerts.PLUS if route=='nifty-plus' else alerts.BANK
         client = plus if desk==alerts.PLUS else kite
         selected[0]=client
-        trend[0]='STRONG_BULL' if desk==alerts.PLUS else 'SIDEWAYS'
+        trend[0]='STRONG_BULL' if desk==alerts.PLUS and not condor else 'SIDEWAYS'
         for leg in client.master[:4]:
             leg['strike']+=1500 if leg['instrument_type']=='CE' else -1500
+            if condor and leg['strike']==52300:
+                leg['strike']=52200
             leg['tradingsymbol']=f"{desk.symbol}27JAN{leg['strike']}{leg['instrument_type']}"
+        if condor:
+            for i,leg in enumerate(client.master[:4]):
+                strike=leg['strike']+(50 if leg['instrument_type']=='CE' else -50)
+                client.master.append(dict(leg,strike=strike,instrument_token=920+i,
+                    tradingsymbol=f"NIFTY27JAN{strike}{leg['instrument_type']}"))
+        if desk==alerts.BANK:
+            # This richer short passes the expiry payoff limits but violates the saved OTM.
+            client.master.append(dict(client.master[1],strike=48400,bid=170,instrument_token=910,
+                                      tradingsymbol='BANKNIFTY27JAN48400PE'))
         monkeypatch.setattr('banknifty.condor.sessions',lambda *_:24)
         monkeypatch.setattr(SDK,'place_order',lambda *a,**kw:pytest.fail('Broker submission'))
         alert=alerts.settings(desk==alerts.BANK,'paper@example.test')
@@ -187,6 +204,8 @@ def run_browser(tmp_path,monkeypatch,m,route=None):
             self.end_headers()
             self.wfile.write(json.dumps(data).encode())
         def do_GET(self):
+            if self.path=="/market-mmi":
+                return self.send_json(dict(ok=True,value=48,zone='Neutral'))
             if route and self.path=="/inbox":
                 msg=messages[0]
                 body=f"""<!doctype html><meta charset=utf-8><style>
@@ -283,18 +302,27 @@ def run_browser(tmp_path,monkeypatch,m,route=None):
                 target=Path(os.environ.get('PAPER_SCREENSHOTS',tmp_path))
                 target.mkdir(exist_ok=True)
                 subprocess.run([node,str(ROOT/'tests/scheduled_paper.cjs'),
-                                f"http://127.0.0.1:{server.server_port}",route,str(target)],check=True,timeout=95)
+                                f"http://127.0.0.1:{server.server_port}",route,str(target),
+                                'condor' if condor else 'scheduled'],check=True,timeout=95)
                 assert not kite.sent and not plus.sent
                 row,=repo.active()
                 assert row['mode']=='PAPER' and row['state']=='OPEN'
+                if route=='banknifty':
+                    assert [l['payload']['transaction_type'] for l in row['exit_legs']]==['BUY','SELL']
+                    assert all(l['payload']['tradingsymbol'].endswith('PE') for l in row['exit_legs'])
+                if condor:
+                    assert len(row['legs'])==4 and all(l['status']=='COMPLETE' and
+                        l['payload']['tradingsymbol'].startswith('NIFTY') for l in row['legs'])
+                    return
                 assert all(l['status']=='COMPLETE' and l['filled']==l['payload']['quantity']
                            and l['payload']['tradingsymbol'] in messages[0].get_content() for l in row['legs'])
                 return
             subprocess.run([node,str(Path(__file__).with_suffix(".cjs")),
-                            f"http://127.0.0.1:{server.server_port}"],check=True,timeout=100)
+                            f"http://127.0.0.1:{server.server_port}"],check=True,timeout=135)
         finally:
             server.shutdown()
     assert not plus.sent
-    assert len(kite.sent)==4
+    assert len(kite.sent)==8
+    assert not any(p['quantity'] for p in kite.positions()['net'])
     assert all(o["status"]=="COMPLETE" for o in kite.sent)
 

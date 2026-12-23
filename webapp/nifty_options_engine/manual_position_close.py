@@ -59,14 +59,14 @@ def price(kite,leg,now):
     return value
 
 
-def coverage(positions,legs,master):
+def coverage(positions,legs,master,underlying='NIFTY'):
     selected={l['symbol'] for l in legs}
     # Never sell a selected long while any other same-expiry short could own it.
     for leg in legs:
         if leg['side']!='SELL':continue
         for p in positions:
             m=master.get(p['tradingsymbol'],{})
-            if int(p['quantity'])<0 and m.get('name')=='NIFTY' and str(m.get('expiry'))[:10]==leg['expiry'] and m.get('instrument_type')==leg['kind'] and p['tradingsymbol'] not in selected:
+            if int(p['quantity'])<0 and m.get('name')==underlying and str(m.get('expiry'))[:10]==leg['expiry'] and m.get('instrument_type')==leg['kind'] and p['tradingsymbol'] not in selected:
                 raise PermissionError('Unselected short may use this hedge; include it or verify allocation first')
 
 
@@ -78,11 +78,12 @@ def public(row):
 
 
 @serialized_position_close
-def dispatch(path,account,action,body,kite,instruments,now,live_allowed):
+def dispatch(path,account,action,body,kite,instruments,now,live_allowed,*,bank_guard=None):
+    underlying='BANKNIFTY' if bank_guard else 'NIFTY'
     if not live_allowed:raise PermissionError('LIVE permission required; TEST mode cannot submit broker exits')
     broker_user=str(kite.profile().get('user_id') or '')
     if not broker_user:raise PermissionError('Broker account identity unavailable')
-    master={r['tradingsymbol']:r for r in instruments if r.get('name')=='NIFTY' and r.get('instrument_type') in {'CE','PE'}}
+    master={r['tradingsymbol']:r for r in instruments if r.get('name')==underlying and r.get('instrument_type') in {'CE','PE'}}
     if action=='review':
         symbols=body.get('symbols')
         if not isinstance(symbols,list) or not symbols or len(symbols)!=len(set(symbols)):raise ValueError('Select distinct NIFTY contracts')
@@ -102,16 +103,26 @@ def dispatch(path,account,action,body,kite,instruments,now,live_allowed):
             except PermissionError:
                 leg.update(price=None,status='QUOTE_BLOCKED',blocker='Fresh CMP unavailable or instrument tick invalid. Refresh quotes during trading hours.')
             legs.append(leg)
-        coverage(positions,legs,master)
+        coverage(positions,legs,master,underlying)
+        if bank_guard:bank_guard(legs,master,positions,broker_user,body.get('scope','pair'))
         row=dict(broker_user=broker_user,id=secrets.token_urlsafe(24),account=account,at=now.isoformat(),state='QUOTE_BLOCKED' if any(l['price'] is None for l in legs) else 'REVIEW',legs=legs,note='Verify every quantity. Excess long quantity is included. No orders sent.')
+        row['underlying']=underlying
+        if bank_guard:row['scope']=body.get('scope','pair')
         save(path,row);return public(row)
     row=get(path,account,body.get('id'))
+    if row.get('underlying','NIFTY')!=underlying:raise PermissionError('Close review belongs to another index')
     if row.get('broker_user')!=broker_user:raise PermissionError('Broker account changed; review again')
+    if bank_guard and datetime.fromisoformat(row['at']).date()!=now.date():
+        raise PermissionError('Prior trading day. Reconcile Kite orders and create a fresh review.')
     if any(l['status'] in {'SUBMITTING','UNKNOWN'} for l in row['legs']):
         row['state']='REVIEW_REQUIRED';row['note']='Uncertain submission; reconcile broker orders before recovery';save(path,row);return public(row)
     if action=='submit' and row['state']=='REVIEW':
         if body.get('confirmed') is not True:raise PermissionError('Confirm manual quantities and LIVE close orders')
         if not 10 <= (now-datetime.fromisoformat(row['at'])).total_seconds() <=120:raise PermissionError('Review must be 10–120 seconds old; refresh')
+        if bank_guard:
+            current=snapshot(kite)
+            coverage(current,row['legs'],master,underlying)
+            bank_guard(row['legs'],master,current,broker_user,row.get('scope','pair'))
         row['state']='ACTIVE';row['note']='Manual quantities confirmed; shorts close first.';save(path,row)
     if row['state'] not in {'ACTIVE','CLOSED'}:return public(row)
     if row['state']=='CLOSED':return public(row)
@@ -130,7 +141,10 @@ def dispatch(path,account,action,body,kite,instruments,now,live_allowed):
         if leg['status'] in {'REJECTED','CANCELLED'}:row['state']='REVIEW_REQUIRED';row['note']='Exit rejected/cancelled. Hedges retained; no automatic replacement.'
     save(path,row)
     if row['state']!='ACTIVE':return public(row)
-    positions=snapshot(kite);coverage(positions,row['legs'],master)
+    if bank_guard and row.get('scope')=='expiry' and any(l['order_id'] and
+            (l['status']!='COMPLETE' or l['filled']!=l['quantity']) for l in row['legs']):
+        return public(row)
+    positions=snapshot(kite);coverage(positions,row['legs'],master,underlying)
     shorts=[l for l in row['legs'] if l['side']=='BUY']
     done=lambda l:l['status']=='COMPLETE' and l['filled']==l['quantity']
     # Full short fills AND zero current broker shorts before any hedge disposal.
@@ -143,10 +157,11 @@ def dispatch(path,account,action,body,kite,instruments,now,live_allowed):
         if len(matches)!=1 or int(matches[0]['quantity'])!=leg['original']:raise PermissionError('Broker quantity changed; manual review required')
         payload=dict(exchange='NFO',tradingsymbol=leg['symbol'],product=leg['product'],transaction_type=leg['side'],quantity=leg['quantity'],order_type='LIMIT',validity='DAY',price=price(kite,leg,now))
         book=kite.orders()
-        coverage(positions,row['legs'],master)
+        coverage(positions,row['legs'],master,underlying)
         if leg['side']=='SELL':
             pending=[dict(o,quantity=-int(o.get('quantity') or 0)) for o in book if o.get('transaction_type')=='SELL' and o.get('status') not in {'COMPLETE','CANCELLED','REJECTED'}]
-            coverage(pending,row['legs'],master)
+            coverage(pending,row['legs'],master,underlying)
+        if bank_guard:bank_guard(row['legs'],master,positions,broker_user,row.get('scope','pair'))
         validate_close_submission(payload,positions,book)
         if (payload['price']>leg['price']*1.01 if leg['side']=='BUY' else payload['price']<leg['price']*.99):raise PermissionError('CMP moved adversely more than 1%; refresh manual review')
         leg['price']=payload['price']
@@ -156,12 +171,12 @@ def dispatch(path,account,action,body,kite,instruments,now,live_allowed):
                 if any(order.get(k)!=payload.get(k) for k in ('tradingsymbol','product','transaction_type','quantity','price')):
                     raise PermissionError('Position changed at submission boundary; review again')
                 return order
-            _,oid,_=execute_close(kite,payload,path,account,now.date().isoformat(),reviewed_order)
+            _,oid,_=execute_close(kite,payload,path,account,now.date().isoformat(),reviewed_order,place_only=bool(bank_guard))
             leg.update(order_id=oid,status='PENDING');row['note']='Kite accepted order; awaiting confirmed fills.'
         except Exception as exc:
             leg['status']='UNKNOWN';row['state']='REVIEW_REQUIRED';row['note']='Broker outcome uncertain ('+type(exc).__name__+'); reconcile before retrying.'
         save(path,row)
-        if row['state']!='ACTIVE':break
+        if row['state']!='ACTIVE' or (bank_guard and row.get('scope')=='expiry'):break
     if all(done(l) for l in row['legs']) and not any(identity(p) in {(l['symbol'],l['product']) for l in row['legs']} for p in snapshot(kite)):
         row['state']='CLOSED';row['note']='All selected positions verified closed.';save(path,row)
     return public(row)
