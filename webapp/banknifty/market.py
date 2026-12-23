@@ -103,6 +103,30 @@ def quotes(kite,keys):
     return result
 
 
+def test_basket_marks(kite, master, symbols, desk, clock):
+    """Read only the listed options for the two most recent rehearsals."""
+    require(isinstance(symbols,list) and 1<=len(symbols)<=8 and
+            all(isinstance(s,str) and s for s in symbols), 'Select up to eight listed option contracts.')
+    listed={r['tradingsymbol']:r for r in master if r.get('name')==desk.symbol and
+            r.get('exchange')=='NFO' and r.get('instrument_type') in ('PE','CE')}
+    matched=set(symbols)&listed.keys()
+    book=quotes(kite,['NFO:'+s for s in matched])
+    now=clock()
+    regular=get_nse_market_session(now)['regular_session_open']
+    marks={}
+    for symbol in matched:
+        q=book.get('NFO:'+symbol) or {}
+        if q.get('instrument_token') is not None and q['instrument_token']!=listed[symbol].get('instrument_token'):
+            continue
+        ltp=finite(q.get('last_price'))
+        age=get_quote_age_seconds(q,now)
+        if ltp and ltp>0:
+            marks[symbol]=dict(ltp=ltp,expiry=str(listed[symbol]['expiry'])[:10],
+                               asof=str(q.get('timestamp') or ''),
+                               fresh=regular and age is not None and -1<=age<=15)
+    return dict(marks=marks,checked=now.isoformat(),regular=regular)
+
+
 def market(kite,master,expiry,cache,clock,desk=BANK,weight_source=None,*,include_long=False):
     now=clock()
     dates,expiry,options,futures=universe(master,now.date(),expiry,desk)

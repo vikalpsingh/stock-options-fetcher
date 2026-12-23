@@ -6,12 +6,23 @@ from nifty_options_engine.market_session import IST, get_nse_market_session
 BANDS = {"CONSERVATIVE": (.08, .14), "BALANCED": (.12, .18), "HIGHER_CREDIT": (.18, .25)}
 
 
-def sessions(today, expiry):
+def sessions(today, expiry, bank=False):
     """Exclude today, include the listed expiry. Unknown calendars fail closed."""
     count = 0
     end = date.fromisoformat(expiry)
+    published=None
+    if bank and date(2027,1,1)<=end<date(2027,2,1):
+        from .nse_reference import WEEKDAY_CLOSURES_2027, january_reference
+        if january_reference():
+            published=WEEKDAY_CLOSURES_2027
     while today < end:
         today += timedelta(days=1)
+        if published and today.year==2027:
+            opened=today.weekday()<5 and today.isoformat() not in published
+            if today==end and not opened:
+                return None
+            count+=opened
+            continue
         day = get_nse_market_session(datetime.combine(today, time(12), IST))
         if day["status"] == "SESSION_UNKNOWN" or (today == end and not day["open_time"]):
             return None
@@ -134,7 +145,7 @@ def score(c, profile):
 def premium_finalists(m, wings, policy, notes):
     """Merge descending wing credits without materialising the full cross product."""
     from heapq import merge
-    from .engine import evaluate, limit_price, require, target_amount
+    from .engine import directional_side, evaluate, limit_price, require, target_amount
     from .strategy import validate
 
     lots = policy.get('lots', 1)
@@ -143,6 +154,9 @@ def premium_finalists(m, wings, policy, notes):
     cap = min(cfg['per_lot']*lots, 10000*lots, cfg['basket'], 25000)
     if m.get('remaining') is not None:
         cap = min(cap, m['remaining'])
+    standard_live = m.get('live_entry') and not policy.get('serial') and not m.get('research')
+    if standard_live and m.get('funds') is not None:
+        cap = min(cap, m['funds'])
 
     def price(leg, buy):
         if m.get('research') and leg['source'] != 'Last depth':
@@ -159,30 +173,38 @@ def premium_finalists(m, wings, policy, notes):
             elif not all(l.get('bid') and l.get('ask') for l in (hedge, short)):
                 continue
             # The shared budget calculation allocates half the basket fees per wing.
-            points = price(short, False) - price(hedge, True)
+            buy = price(hedge, True)
+            points = price(short, False) - buy
             qty = short['lot_size']*lots
-            net = (points - 2*(short['tick_size']+hedge['tick_size']))*qty - m['fees']*lots/2
+            costs = 2*(short['tick_size']+hedge['tick_size'])*qty + m['fees']*lots/2
+            net = points*qty - costs
             width = abs(short['strike']-hedge['strike'])
             limit = min(cap, cfg[short['instrument_type'].lower()])
             if net > 0:
                 # Prune impossible wings before computing full payoff and history.
                 group = rows if width*qty-net <= limit+1e-7 else excluded
-                group.append((-net, pair))
+                group.append((-net, pair, buy*qty+costs, width*qty-net))
         # Keep a diagnostic when every width breaches a side cap.
         return sorted(rows) if rows else sorted(excluded)[:1]
 
     puts, calls = ordered(wings['PE']), ordered(wings['CE'])
     def combinations(put):
-        for cost, call in calls:
-            yield put[0]+cost, put[1]+call
+        for cost, call, call_debit, call_loss in calls:
+            # Both hedges fill first. With only one short filled its wing's
+            # loss still carries the other hedge's debit. Each includes half
+            # the costs. This is a search filter, never an execution approval.
+            peak=max(put[2]+call_debit,put[3]+call_debit,call_loss+put[2])
+            yield put[0]+cost, put[1]+call, peak
 
     found = False
     rejected = None
     error = None
-    for negative_net, symbols in merge(*(combinations(p) for p in puts)):
+    for negative_net, symbols, peak in merge(*(combinations(p) for p in puts)):
         if rejected and policy.get('basis') in ('INR_NET_PROFIT','INR_PER_LOT'):
             if -negative_net + 1e-7 < target_amount(policy, 0, None):
                 break
+        if standard_live and rejected and peak>cap+1e-7:
+            continue
         try:
             c = evaluate(m, symbols, policy)
         except ValueError as exc:
@@ -192,9 +214,16 @@ def premium_finalists(m, wings, policy, notes):
         if (c['budget']['blocks'] or c['stage_loss'] > c['stage_cap']
                 or (c['blocks'] and not m.get('research'))
                 or any('TARGET NOT FEASIBLE' in b for b in c['blocks'])):
-            if rejected is None:
+            fits_stage=not c['budget']['blocks'] and c['stage_loss']<=cap+1e-7
+            if rejected is None or (standard_live and fits_stage and
+                    (rejected['budget']['blocks'] or rejected['stage_loss']>cap+1e-7)):
                 rejected = c
-            if (not m.get('research') and m['blocks']) or (m.get('condor_sessions') or 0) <= 20:
+            # A global block must not freeze the comparison on a basket
+            # that also fails the independent hedge and wing limits.
+            common_block=(not m.get('research') and m['blocks']) or (m.get('condor_sessions') or 0)<=20
+            if standard_live and directional_side(m['regime'])!='BOTH' and not policy.get('manual_trend'):
+                common_block=True
+            if common_block and (not standard_live or fits_stage or cap<=0):
                 break
             continue
         found = True

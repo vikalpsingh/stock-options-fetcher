@@ -36,7 +36,47 @@ def liquidation(quote,quantity,now):
     return None
 
 
-def portfolio(master,positions,orders,book,now,account,allocations,config,reserved,underlying='BANKNIFTY'):
+def _separate_reserve(legs, today):
+    """LIVE TEST only. Check aggregate protection without inferring ownership.
+
+    The existing book can change independently. Never lend its longs to the
+    test, net its gains against the test or persist a strategy allocation.
+    """
+    from nifty_options_engine.reconciliation import normalize_leg
+    from nifty_options_engine.risk_validator import _expiry_payoff_loss
+    normalized=[normalize_leg(p) for p in legs]
+    seen=set()
+    groups={}
+    issues=[]
+    for leg in normalized:
+        symbol=leg['tradingsymbol']
+        if (not leg['valid'] or not symbol or symbol in seen or leg['expiry']<today.isoformat()
+                or leg.get('exchange')!='NFO' or leg.get('product')!='NRML'
+                or not leg.get('instrument_token') or not leg['quantity']
+                or not leg['average_price'] or leg['average_price']<0):
+            issues.append(f"{symbol or 'Unknown contract'} · verify NRML option, expiry, quantity and average fill")
+            continue
+        seen.add(symbol)
+        groups.setdefault((leg['expiry'],leg['option_type']),[]).append(leg)
+    if issues:
+        return None,issues
+    for (expiry,kind),wing in sorted(groups.items()):
+        # A long at a more favourable strike also protects a short (debit
+        # vertical). Count each unit once within its expiry and type. This
+        # checks the existing book only, never the new condor's strike rules.
+        longs=sum(max(0,leg['quantity']) for leg in wing)
+        shorts=sum(max(0,-leg['quantity']) for leg in wing)
+        if shorts>longs:
+            issues.append(f'{expiry} {kind} · {shorts:g} short / {longs:g} long · {shorts-longs:g} uncovered units')
+    if issues:
+        return None,issues
+    loss=_expiry_payoff_loss(normalized)
+    if loss is None or not isfinite(loss):
+        return None,['Existing expiry loss unavailable']
+    return loss,[]
+
+
+def portfolio(master,positions,orders,book,now,account,allocations,config,reserved,underlying='BANKNIFTY',*,separate=False):
     lookup={r['tradingsymbol']:r for r in master}
     blockers=[]
     by_index={k:[] for k in INDEXES}
@@ -67,8 +107,15 @@ def portfolio(master,positions,orders,book,now,account,allocations,config,reserv
     for o in orders:
         if o.get('status') not in ('COMPLETE','REJECTED','CANCELLED') and o.get('exchange')=='NFO':
             if lookup.get(o['tradingsymbol'],{}).get('name') in INDEXES|{None}:
-                blockers.append('Outstanding index order needs reconciliation')
+                symbol=o['tradingsymbol']
+                status=o.get('status')
+                if status not in ('OPEN','TRIGGER PENDING','VALIDATION PENDING','CANCEL PENDING','MODIFY PENDING'):
+                    status='unconfirmed'
+                contract=symbol if symbol in lookup and symbol.isalnum() else 'unknown contract'
+                blockers.append(f'Outstanding index order needs reconciliation · {contract} · {status}')
     total=reserved
+    separate_reserve=0
+    reserve_by_index={}
     for name,legs in by_index.items():
         if not legs and not (name=='NIFTY' and allocations):
             continue
@@ -76,6 +123,21 @@ def portfolio(master,positions,orders,book,now,account,allocations,config,reserv
             strategy_allocations=allocations if name=='NIFTY' else [])
         if risk['risk_status']!='PASS':
             reasons=risk['hard_block_reasons']
+            # Only relax the missing strategy attribution check. Never override
+            # a conflicting ledger, a pending order or another risk failure.
+            if (separate and underlying=='BANKNIFTY' and name in ('BANKNIFTY','NIFTY')
+                    and not (name=='NIFTY' and allocations)
+                    and set(reasons)=={'CURRENT_RISK_UNKNOWN_OR_UNHEDGED'}):
+                reserve,issues=_separate_reserve(legs,now.date())
+                if reserve is not None:
+                    total+=reserve
+                    separate_reserve+=reserve
+                    reserve_by_index[name]=reserve
+                    continue
+                blockers.extend(name+' · '+issue for issue in issues)
+                # Allocation records are absent by definition here. Reporting
+                # zero ledger allocation as zero physical coverage misleads.
+                continue
             if 'CURRENT_RISK_UNKNOWN_OR_UNHEDGED' in reasons:
                 blockers.append(name+' hedge ownership or quantity unresolved')
             for short in risk['reconciliation']['shorts']:
@@ -88,7 +150,8 @@ def portfolio(master,positions,orders,book,now,account,allocations,config,reserv
         else:
             total+=risk['current_defined_max_loss']
     cap=min(60000,config['max_total_nifty_defined_loss_inr'])
-    return dict(positions=rows,cap=cap,risk=None if blockers else total,
+    return dict(positions=rows,cap=cap,risk=None if blockers else total,separate_reserve=separate_reserve,
+                reserve_by_index=reserve_by_index,
                 remaining=None if blockers else max(0,cap-total),blocks=list(dict.fromkeys(blockers)))
 
 
@@ -144,6 +207,8 @@ def evaluate(m, symbols, policy):
     require(all(s in m['chain'] for s in symbols),'Selected contract unavailable.')
     legs=[]
     blocks=list(m['blocks'])
+    if m.get('separate_positions') and any(p['symbol'] in symbols for p in m['positions']):
+        blocks.append('LIVE TEST contract already held. Select four unused contracts.')
     lots=policy.get('lots',1)
     desk=spec(m)
     require(type(lots) is int and 1<=lots<=4,'Invalid lot count')
@@ -257,7 +322,8 @@ def evaluate(m, symbols, policy):
         payloads=[]
     return dict(spot_key=desk.spot,underlying=desk.symbol,budget=budget,id='|'.join(symbols)+'@'+str(qty),lots=lots,stage_cap=min(stage_cap,m['remaining'] or 0,m.get('funds') or 0) if m.get('live_entry') else stage_cap,symbols=symbols,strategy_type=STRATEGIES[key],side=key,legs=legs,
                 order_payloads=payloads,profit=profit,loss=loss,credit=payoff['credit'],costs=costs,
-                sequence=plan,entry_outlay=debit,stage_loss=staged,slippage=slippage,ratio=profit/loss,width_ratio=payoff['credit']/(max(widths)*qty),
+                sequence=plan,entry_outlay=debit,stage_loss=staged,configured_stage_cap=stage_cap,
+                slippage=slippage,ratio=profit/loss,width_ratio=payoff['credit']/(max(widths)*qty),
                 roots=payoff['roots'],points=payoff['points'],score=round(score,2),rank=score-15*distance,
                 expiry=m['expiry'],dte=m['dte'],spot=m['spot'],blocks=list(dict.fromkeys(blocks)),policy=policy,warnings=warnings,
                 stop=stop,margin=None,target=None,aligned=aligned,liquid=liquid)

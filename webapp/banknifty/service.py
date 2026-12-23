@@ -10,6 +10,7 @@ from .engine import evaluate, margin_check, portfolio, rank, require, stresses, 
 from .market import market
 from .strategy import bank_auto_width, configured, preferences, validate
 from .index_spec import BANK, PLUS
+from .kite_logs import traced
 from .summary import add_pop, distribution, indicative_margin
 from .journal import Journal, history, monitor, start
 
@@ -59,7 +60,11 @@ def check_fresh(candidate,now):
     return candidate
 
 
+@traced
 def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=None,*,permit=None,owned=None,desk=BANK):
+    if action=='test-mtm':
+        from .market import test_basket_marks
+        return test_basket_marks(kite,master,body.get('symbols'),desk,clock)
     if action=='market-risk' and desk==BANK:
         from .market_risk import snapshot
         return snapshot(path,account,body,kite,master,config,cache,clock)
@@ -104,7 +109,7 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
             from .reprice import modify
             return modify(coord,body['id'],body)
         if action=='enter':
-            row=coord.submit(body['id'],body.get('ack'),body.get('auto_ack'),body.get('serial_ack'))
+            row=coord.submit(body['id'],body.get('ack'),body.get('auto_ack'),body.get('serial_ack'),body.get('test_ack'))
             from .journal import orders as order_status
             return dict(id=row['id'],state=row['state'],
                         status=dict(state=row['state'],orders=order_status(row),serial=bool(row.get('serial_consent'))))
@@ -197,7 +202,7 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         if desk==BANK and not expiry and master:
             today=clock().date()
             dates,default,*_=universe(master,today,desk=desk)
-            expiry=next((e for e in sorted(dates) if (sessions(today,e) or 0)>20),default)
+            expiry=next((e for e in sorted(dates) if (sessions(today,e,True) or 0)>20),default)
         try:
             history_data=calculate(repo,dict(body.get('history_settings',{}),expiry=expiry),kite,master,clock)
         except Exception:
@@ -250,8 +255,13 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         active=[r for r in coord.repo.active() if not owned or r['id']!=owned['id']]
     ledger=RiskLedger(path)
     ledger.ensure_schema()
+    test_day=permit.test_day(desk) if live else None
+    separate=bool(desk==BANK and test_day and permit.separate_positions()
+                  and (not owned or owned['preview'].get('separate_positions') is True))
+    m['separate_positions']=separate
     m.update(portfolio(master,positions,orders,book,now,account,ledger.position_allocations(account,'LIVE'),
-                       config,0 if live and desk==PLUS else sum(r['preview']['loss'] for r in active),desk.symbol))
+                       config,0 if live and desk==PLUS else sum(r['preview']['loss'] for r in active),desk.symbol,
+                       separate=separate))
     if action in ('scan','preview','review') and not owned:
         from .weekend import snapshot as weekend_snapshot
         try:
@@ -297,14 +307,25 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
     m['watch_suggestion']=directional_side(m['regime']) if research or m['quality']=='LIVE' else None
     model=distribution(m)
     if positional:
-        m['condor_sessions']=sessions(clock().date(),m['expiry'])
+        m['condor_sessions']=sessions(clock().date(),m['expiry'],desk==BANK)
         if history_data and history_data['end']==m['session']['last_trading_date'] and history_data['expiry']==m['expiry']:
             m['condor_history']=history_data
+    if owned:
+        test_day=None
+    if test_day and coord.repo.test_used(test_day):
+        m['blocks'].append(desk.title+' LIVE TEST already attempted today. Reconcile in '+('P&L' if desk==BANK else 'Positions')+'.')
     def price(c):
+        if separate:
+            c.update(separate_positions=True,separate_reserve=m['separate_reserve'])
+        if test_day:
+            from .live import test_shape, TEST_LIMIT
+            c['live_test_day']=test_day
+            if not test_shape(c):
+                c['blocks'].append(TEST_LIMIT)
         if desk==BANK and not positional and c['side']=='BOTH':
             from .condor import entry_window, sessions
             if 'condor_sessions' not in m:
-                m['condor_sessions']=sessions(now.date(),m['expiry'])
+                m['condor_sessions']=sessions(now.date(),m['expiry'],True)
             c['entry_sessions']=m['condor_sessions']
             entry_window(c,c['entry_sessions'])
             if research:

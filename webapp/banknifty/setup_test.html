@@ -1,0 +1,31 @@
+<dialog id="testBasket" aria-labelledby="testBasketTitle">
+  <h2 id="testBasketTitle">BANKNIFTY · SETUP TEST</h2>
+  <p class="note">Simulation only · No Kite orders or PAPER journal entries. Simulations clear on reload and at midnight IST.</p>
+  <fieldset id="testEditor">
+    <legend>Build a simulated iron condor</legend>
+    <div class="grid">
+      <label>BUY PE hedge<select id="testPh"></select></label>
+      <label>SELL PE<select id="testPs"></select></label>
+      <label>SELL CE<select id="testCs"></select></label>
+      <label>BUY CE hedge<select id="testCh"></select></label>
+      <label>Lots per leg<select id="testLots"></select></label>
+    </div>
+    <small id="testSelection"></small>
+    <label><input type="checkbox" id="testUseEntry" autocomplete="off"> Recreate a previous test using original entry prices</label>
+    <div class="grid" id="testEntries" hidden>
+      <label>BUY PE ₹<input id="entryPh" type="number" min="0.01" step="0.01"></label>
+      <label>SELL PE ₹<input id="entryPs" type="number" min="0.01" step="0.01"></label>
+      <label>SELL CE ₹<input id="entryCs" type="number" min="0.01" step="0.01"></label>
+      <label>BUY CE ₹<input id="entryCh" type="number" min="0.01" step="0.01"></label>
+    </div>
+  </fieldset>
+  <div id="testReview"></div>
+  <p id="testState" role="status"></p>
+  <label><input id="testAck" type="checkbox" autocomplete="off"> I confirm this simulated action only.</label>
+  <div class="row"><button id="testBack" class="light">Back</button>
+    <button id="testPreview" type="button" class="light" hidden>Preview on desk · No order</button>
+    <button id="testReject" class="light">Simulate hedge rejection</button>
+    <button id="testConfirm" disabled>Place test basket</button></div>
+</dialog>
+<button id="testSelected" class="light">SETUP TEST · Select legs &amp; quantity</button>
+<small id="testNotice" role="status">For blocked or after-hours baskets · Simulation only</small>

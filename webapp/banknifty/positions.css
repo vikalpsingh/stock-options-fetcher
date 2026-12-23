@@ -29,3 +29,7 @@
 #bankInventory .bnGrid button{padding:5px 8px}
 #bankInventory .bnCurve .metrics{grid-template-columns:repeat(auto-fit,minmax(112px,1fr))}
 #bankInventory .bnCurve .metrics b{font-size:14px}
+
+#testPortfolio{order:-2}
+#testPortfolio,#testBasket{border:2px solid #b97812;background:#fffaf0}
+#testPortfolio[hidden],#testBasket [hidden]{display:none}

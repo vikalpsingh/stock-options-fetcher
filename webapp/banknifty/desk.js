@@ -171,6 +171,30 @@ function sequenceSummary(c,selected){
   '<ol>'+steps+'</ol><small>Maximum modeled expiry loss after each fill, including the full cost reserve.</small></div>';
 }
 if(el('serialEntry'))el('serialEntry').onchange=()=>generateCondor();
+function bankBlockGuide(c){
+ const reasons=(c.blocks||[]).join(' ');
+ const steps=[];
+ const pending=c.blocks.filter(b=>b.startsWith('Outstanding index order'));
+ const coverage=c.blocks.filter(b=>/uncovered units|verify NRML|hedge ownership|verified hedge/.test(b));
+ if(pending.length)steps.push(esc(pending.join(' · '))+'<br>Check the final status in Kite. Refresh after the order settles.');
+ if(coverage.length)steps.push(esc(coverage.join(' · '))+'<br>Verify these positions in P&amp;L.');
+ if(market.remaining==null&&/Combined portfolio risk/.test(reasons))steps.push('Shared risk capacity is unknown. The ₹0 allowance blocks submission until the account checks pass.');
+ else if(Number.isFinite(market.remaining)&&market.remaining<c.stage_loss)steps.push('Remaining shared capacity '+cash(market.remaining)+' is below peak risk by '+cash(c.stage_loss-market.remaining)+'.');
+ if(/calendar unverified/i.test(reasons))steps.push('Check the NSE calendar status in Kite-logs. Refresh market after the exchange feed verifies the expiry.');
+ if(c.stage_loss>c.configured_stage_cap||c.budget.blocks.length)steps.push('Search allowed widths for a lower-risk combination. Explicit PE and CE width locks stay in effect.');
+ if(/Trend conflict/.test(reasons))steps.push('Current direction · '+esc(market.regime||'Unverified')+'. The iron condor requires SIDEWAYS confirmation.');
+ const reserves=Object.entries(market.reserve_by_index||{}).map(([name,value])=>esc(name)+' '+cash(value));
+ const notice=c.separate_positions?'<p><strong>LIVE TEST · Existing positions assessed separately</strong> · Risk reserved without allocation records · '+(reserves.join(' + ')||cash(c.separate_reserve))+
+  ' · Shared cap '+cash(market.cap)+' · '+(market.remaining==null?'Capacity unverified. LIVE allowance ₹0.':'Remaining '+cash(market.remaining))+
+  ' Only unused contracts can enter this basket.</p>':'';
+ if(!c.policy?.serial&&c.entry_outlay>c.configured_stage_cap){
+  steps.unshift('Both hedge purchases including costs total '+cash(c.entry_outlay)+', exceeding the configured stage limit by '+cash(c.entry_outlay-c.configured_stage_cap)+' before any short fills.');
+ }
+ const links=(pending.length?'<button type="button" class="light" data-check-tab="bankLogsTab">Kite-logs</button>':'')+
+  (coverage.length?'<button type="button" class="light" data-check-tab="bankPnlTab">Check positions</button>':'')+
+  (/Trend conflict/.test(reasons)?'<button type="button" class="light" data-check-tab="bankMarketTab">MARKET RISK</button>':'');
+ return notice+(steps.length?'<details open><summary>How to resolve entry blocks</summary><ol>'+steps.map(s=>'<li>'+s+'</li>').join('')+'</ol><div class="row">'+links+'</div></details>':'');
+}
 function bankEntryChecks(c){
  if(plusDesk||c.side!=='BOTH')return '';
  const sessions=c.condor?.sessions??c.entry_sessions;
@@ -178,13 +202,14 @@ function bankEntryChecks(c){
   'Net after costs / target':cash(c.profit)+' / '+cash(c.target),
   'Max loss / basket cap':cash(c.loss)+' / '+cash(c.budget.basket_limit),
   'Worst stage / cap':cash(c.stage_loss)+' / '+cash(c.stage_cap),
+  'Configured stage limit':cash(c.configured_stage_cap),
   'Trading sessions / min':(sessions??'Unverified')+' / 21',
   'Calendar DTE / range':c.dte+' / 20–45',
   'Margin / available funds':cash(c.margin)+' / '+cash(market.funds),
-  'Shared capacity':cash(market.remaining)
+  'Shared capacity':market.remaining==null?'Unverified · LIVE allowance ₹0':cash(market.remaining)
  };
  return '<div class="bankEntryChecks"><strong>Four-leg entry checks</strong>'+metrics(fields)+
-  sequenceSummary(c,c.policy.serial)+
+  bankBlockGuide(c)+(!c.eligible&&mode()==='LIVE'?'<button type="button" class="light" data-search-ic>Refresh Kite &amp; search allowed widths</button>':'')+sequenceSummary(c,c.policy.serial)+
   '<small>Target uses maximum net expiry profit. Actual profit can be lower. '+
   (c.policy.serial?'Each order waits for the previous fill. Each short requires its own filled hedge.':'Both BUY hedges must fill before short orders.')+'</small>'+
   (c.blocks.length?'<p class="bad">'+esc(c.blocks.join(' · '))+'</p>':'')+'</div>';
@@ -332,13 +357,15 @@ async function load(action='scan',extra={},expected=null){
    if(pick){strikes();choose(pick);show(pick,best?(market.research?'Best research basket':plusDesk?'Selected scan basket':'Best eligible basket'):plusDesk?'Comparison only · no weighted match':'Comparison only · no qualifying basket');}
    else{for(const key of ['ph','ps','ch','cs'])el(key).replaceChildren();el('bestBasket').textContent='NO TRADE · '+(r.market.selection_notes?.join(' · ')||'No priced basket available for this expiry.');chart();}
   }else{
-   if(expected&&(r.selected.id!==expected.id||r.selected.expiry!==expected.expiry))throw Error('Contracts changed. Scan again.');
+   if(expected&&(r.selected.expiry!==expected.expiry||
+      (expected.manualTest?r.selected.lots!==expected.lots||JSON.stringify(r.selected.symbols)!==JSON.stringify(expected.symbols):
+       r.selected.id!==expected.id)))throw Error('Contracts or quantity changed. Scan again.');
    el('decision').textContent=market.research?'RESEARCH · '+r.selected.side:r.selected.eligible?mode()+' · '+r.selected.side:'NO TRADE';
    strikes();choose(r.selected);
    if(extra.derive)note('Configured strikes · verify actual OTM and loss limits below.');
    if(expected&&JSON.stringify(symbols())!==JSON.stringify(expected.symbols))throw Error('Strikes unavailable. Scan again.');
-   show(r.selected,expected?(plusDesk?'Selected iron condor':'Selected premium alternative'):undefined);
-   if(expected){
+   show(r.selected,expected?.manualTest?'Selected test legs · '+mode()+' preview only':expected?(plusDesk?'Selected iron condor':'Selected premium alternative'):undefined);
+   if(expected&&!expected.manualTest){
     const again=document.createElement('button');
     again.className='light';
     again.id='comparePremiumAgain';
@@ -374,6 +401,10 @@ el('refresh').onclick=()=>{
 };
 el('scan').onclick=()=>load();
 el('lots').onchange=()=>{
+ if(!plusDesk&&chosenSide()==='BOTH'&&market&&symbols().every(Boolean)&&!ranked.length){
+  configuredSelection=true;
+  recalcRisk();return;
+ }
  if(positional){generateCondor();return;}
  ranked=[];el('ranking').replaceChildren();el('list').replaceChildren();
  if(perLot())findSpreads();else recalcRisk();
@@ -411,12 +442,17 @@ function openTicket(id,c){
  metrics({'Max profit':cash(c.profit),'Max loss':cash(c.loss),'Expiry POP':c.pop==null?'POP unavailable — incomplete IV evidence':pct(c.pop),'Required margin':cash(c.margin)})+
  '<p>'+esc(Object.entries(c.budget.sides).map(([key,w])=>key+' risk '+cash(w.loss)+' / '+cash(w.limit)).join(' · '))+' · Basket cap '+cash(c.budget.basket_limit)+'</p><small>CMP is the last trade. LIMIT prices use refreshed executable quotes.</small><p>Maximum loss '+cash(c.loss)+' · Worst entry stage '+cash(c.stage_loss)+' · Target '+cash(c.target)+' · Stop '+cash(c.stop)+'</p><p>'+(mode()==='LIVE'?'Real money at risk. Stay on this page and verify pending orders in Kite. ':'Simulated fills at executable limits. ')+(c.policy.auto?'Server target, stop and time exits authorized · '+(c.policy.holding==='INTRADAY'?(c.condor&&plusDesk?c.budget.requested.exit_minutes:20)+' minutes before close':(c.condor&&plusDesk?c.budget.requested.exit_days:7)+' DTE'):'You manage exits manually.')+'</p>';
  if(!plusDesk&&c.side==='BOTH')el('terms').insertAdjacentHTML('beforeend',bankEntryChecks(c));
+ if(mode()==='LIVE'&&c.live_test_day){
+  el('title').textContent='LIVE TEST · Real Kite orders · 1 lot';
+  if(c.separate_positions)el('terms').insertAdjacentHTML('beforeend','<p class="bad">Existing positions assessed separately. Risk reserved without ownership records '+cash(c.separate_reserve)+'. Keep existing hedges in place. Closing this basket leaves those positions open.</p>');
+  el('terms').insertAdjacentHTML('beforeend','<label class="bad"><input id="realTestAck" type="checkbox" autocomplete="off"> This is real money. I authorize this one BANKNIFTY basket and will manage its exit in '+(plusDesk?'Positions':'P&amp;L')+'. A rejected attempt counts.</label>');
+ }
  const until=performance.now()+10000;
  el('ack').checked=false;
  function update(){
   const left=Math.ceil((until-performance.now())/1000);
-  el('confirm').disabled=left>0||!el('ack').checked;
-  el('confirm').textContent=left>0?'Review '+left+'s':'Submit '+mode()+' order';
+  el('confirm').disabled=left>0||!el('ack').checked||!!(c.live_test_day&&!el('realTestAck')?.checked);
+  el('confirm').textContent=left>0?'Review '+left+'s':c.live_test_day?'Submit real LIVE TEST basket':'Submit '+mode()+' order';
  }
  update();timer=setInterval(update,200);el('ticket').showModal();
 }
@@ -436,7 +472,8 @@ el('confirm').onclick=async()=>{
  current=null;updateReview();
  el('orderStatus').textContent='Rechecking risk and submitting BUY hedges…';
  try{
-  const r=await api('enter',{id,ack:true,serial_ack:serialTicket,auto_ack:plusDesk&&el('auto').checked});
+  const r=await api('enter',{id,ack:true,serial_ack:serialTicket,auto_ack:plusDesk&&el('auto').checked,
+    test_ack:el('realTestAck')?.checked===true});
   say(mode()+' · '+r.state+' · '+r.id);
   if(tracking===id){
    tracking=r.id;
@@ -667,7 +704,7 @@ el('mode').onchange=()=>{
  generation++;invalidate();market=null;weekendPositions=[];clearRanking();activation();
  if(!plusDesk){bankUnavailable('Refreshing selected mode…');bankInventory();}
  const live=mode()==='LIVE';
- el('auto').checked=false;el('auto').disabled=live&&!plusDesk;
+ el('auto').checked=false;el('auto').disabled=live&&(!plusDesk||!!el('testBasket'));
  el('modeHeading').textContent=mode()+' baskets';
  el('recordsMode').textContent=mode();
  el('review').textContent='Review '+mode()+' order';
@@ -685,13 +722,15 @@ async function activation(){
  updateReview();
  for(const id of ['pending','passed','checkedAt'])el(id).replaceChildren();
  try{
-  const {checks,asof}=await api('activation');
+  const {checks,asof,bank_test}=await api('activation');
   if(seq!==checkSequence)return;
   const pending=checks.filter(c=>!c.ok),count=pending.filter(c=>c.scope!=='optional').length;
   const status=el('activationStatus');
   activationReady=count===0;
   status.className=count?'bad':'good';
   status.textContent=count?count+' pending · LIVE entries blocked':'Activation checks passed · basket review required';
+  if(!plusDesk&&bank_test)status.textContent+=' · LIVE TEST restriction · One real 1-lot iron condor today · Both hedges first';
+  if(plusDesk&&el('testBasket'))status.textContent+=' · LIVE TEST restriction · One manual 1-lot iron condor attempt per IST day. Leave automatic exits off.';
   el('pending').innerHTML=pending.map(c=>'<p class="note"><b>'+esc(c.label)+'</b> · '+esc(c.fix)+'</p>').join('');
   el('passed').textContent=checks.filter(c=>c.ok).map(c=>c.label).join(' · ')||'None verified';
   el('checkedAt').textContent='Checked '+stamp(asof)+'.';

@@ -15,7 +15,7 @@ from .journal import Journal, mark
 from .market import require, quotes
 
 LOG=logging.getLogger(__name__)
-from .index_spec import BANK
+from .index_spec import BANK, PLUS
 from .sequence import serial, check_plan, send_next
 ORIGIN='BANKNIFTY'
 TERMINAL={'COMPLETE','REJECTED','CANCELLED'}
@@ -60,6 +60,12 @@ def checks(account,kite,settings,config,now,environment,*,diagnostic=False):
 
 
 def authorization(account,kite,settings,config,clock,environment):
+    def test_day(desk=BANK):
+        current=settings() if callable(settings) else settings
+        if desk==PLUS:
+            return clock().astimezone(IST).date().isoformat() if current.get('NIFTY_CONDOR_TEST') is True else None
+        day=policy(account,current).get('live_test_day')
+        return day if day==clock().astimezone(IST).date().isoformat() else None
     def permit(entry):
         current=settings() if callable(settings) else settings
         rows,expected=checks(account,kite,current,config,clock(),environment)
@@ -71,7 +77,22 @@ def authorization(account,kite,settings,config,clock,environment):
         current=settings() if callable(settings) else settings
         require(policy(account,current).get('worker') is True,'Enable background recovery in Kite Setup.')
     permit.background=background
+    permit.test_day=test_day
+    def separate_positions():
+        current=settings() if callable(settings) else settings
+        saved=policy(account,current)
+        today=clock().astimezone(IST).date().isoformat()
+        return saved.get('live_test_day')==today and saved.get('approval')==today and saved.get('separate_positions') is True
+    permit.separate_positions=separate_positions
     return permit
+
+
+def test_shape(c):
+    return (c['side']=='BOTH' and len(c['legs'])==4 and c['lots']==1
+            and not any(c['policy'].get(k) for k in ('serial','auto','manual_trend')))
+
+
+TEST_LIMIT='LIVE TEST requires one lot, four hedged legs, standard sequence and no trend override.'
 
 
 def risk_path():
@@ -101,7 +122,8 @@ def activation_report(path,account,kite,settings,config,now,environment,schedule
     add('Exchange session',session['new_entries_allowed'],'Wait for an eligible NSE session. Current status is '+session['reason']+'.')
     add('Background recovery',scheduler and policy(account,settings).get('worker') is True,
         'Optional. Keep the LIVE page open unless both the scheduler and recovery worker are enabled.','optional')
-    return dict(checks=rows,asof=now.isoformat())
+    return dict(checks=rows,asof=now.isoformat(),
+                bank_test=policy(account,settings).get('live_test_day')==now.astimezone(IST).date().isoformat())
 
 
 class LiveJournal(Journal):
@@ -112,6 +134,13 @@ class LiveJournal(Journal):
     def records(self):
         return [r for r in self.recent_baskets(self.owner)
                 if r.get('origin')==self.desk.origin and r['mode']=='LIVE']
+
+    def test_used(self,day):
+        with self.connect() as db:
+            return bool(db.execute("""SELECT 1 FROM trade_protected_execution WHERE account_id=?
+                AND json_extract(data,'$.origin')=? AND json_extract(data,'$.mode')='LIVE'
+                AND json_extract(data,'$.state')<>'REVIEW'
+                AND json_extract(data,'$.preview.live_test_day')=? LIMIT 1""",(self.owner,self.desk.origin,day)).fetchone())
 
     def owned(self,key):
         row=self.get(self.owner,key)
@@ -183,11 +212,23 @@ class Coordinator:
                 require(not any(o['tradingsymbol'] in symbols for o in trigger['orders']),
                         'Reconcile conflicting GTT in Kite.')
         if entry:
+            if stage=='ENTRY' and self.repo.desk in (BANK,PLUS):
+                day=self.permit.test_day(self.repo.desk)
+                require(row['preview'].get('live_test_day')==day,'LIVE TEST setting changed. Review again.')
+                if day:
+                    require(test_shape(row['preview']),TEST_LIMIT)
+                    require(self.repo.desk!=BANK or bool(row['preview'].get('separate_positions'))==self.permit.separate_positions(),
+                            'LIVE TEST position setting changed. Refresh and review again.')
             require(not row.get('exit_reason'),'Exit already requested.')
             age=(self.clock()-datetime.fromisoformat(row['reviewed_at'])).total_seconds()
             require(10<=age<=90,'Approval expired. Manage any filled hedges.')
             c=row['preview']
             fresh=self.reprice(dict(row,amending=True) if stage=='MODIFY' else row)
+            if self.repo.desk==BANK and c.get('live_test_day'):
+                require(fresh.get('separate_positions')==c.get('separate_positions'),
+                        'LIVE TEST position setting changed. Refresh and review again.')
+                require(fresh.get('separate_reserve',0)<=c.get('separate_reserve',0),
+                        'Existing position risk increased. Refresh and review again.')
             if serial(c):
                 require(stage!='MODIFY','Optimized entry uses fixed reviewed LIMIT prices.')
                 require(fresh['sequence']['symbols']==c['sequence']['symbols']
@@ -218,6 +259,13 @@ class Coordinator:
     def review(self,c):
         self.permit(True)
         require(c['eligible'],'Eligible LIVE basket required.')
+        if self.repo.desk in (BANK,PLUS):
+            day=self.permit.test_day(self.repo.desk)
+            require(c.get('live_test_day')==day,'LIVE TEST setting changed. Refresh and review again.')
+            if day:
+                require(test_shape(c),TEST_LIMIT)
+                require(self.repo.desk!=BANK or bool(c.get('separate_positions'))==self.permit.separate_positions(),
+                        'LIVE TEST position setting changed. Refresh and review again.')
         if c['policy'].get('auto'):
             require(self.repo.desk.symbol=='NIFTY' and c['policy']['auto'] is True
                     and c['target']>0 and c['stop']>0,'Automatic exits require a NIFTY+ target and stop.')
@@ -226,9 +274,13 @@ class Coordinator:
         verify_positions(row,self.broker.get_positions()['net'],self.broker.get_orders())
         return self.repo.save(dict(row,origin=self.repo.desk.origin,binding=self.identity))['id']
 
-    def submit(self,key,ack,auto_ack=False,serial_ack=False):
+    def submit(self,key,ack,auto_ack=False,serial_ack=False,test_ack=False):
         row=self.repo.owned(key)
         require(ack is True and row['state']=='REVIEW','Explicit LIVE approval required. Do not resubmit.')
+        if row['preview'].get('live_test_day'):
+            require(test_ack is True,'Confirm the real-money LIVE TEST separately.')
+            LOG.info('%s_LIVE_TEST_RECHECK basket=%s separate_positions=%s',
+                     self.repo.desk.origin,row['id'],bool(row['preview'].get('separate_positions')))
         automatic=row['preview']['policy'].get('auto') is True
         if automatic:
             require(self.repo.desk.symbol=='NIFTY' and auto_ack is True,'Confirm automatic basket exits.')

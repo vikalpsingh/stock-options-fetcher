@@ -269,6 +269,38 @@ def test_comparison_checks_next_condor_when_first_margin_exceeds_balance(tmp_pat
     assert best['entry_sessions']==24 and best['expiry']==denied['expiry']
 
 
+@pytest.mark.parametrize('pending,regime',[(True,'SIDEWAYS'),(False,'STRONG_BULL'),(False,'SIDEWAYS')])
+def test_live_width_search_keeps_scanning_after_overpriced_hedges(m,pending,regime):
+    from banknifty.condor import premium_finalists
+    data=contracts(m,lot=30,gap=300)
+    data.update(condor_sessions=24,regime=regime)
+    if pending:
+        data.update(blocks=['Outstanding index order needs reconciliation'],remaining=None)
+    template=next(iter(data['chain'].values()))
+    wings={'PE':[],'CE':[]}
+    for kind,sign in [('PE',-1),('CE',1)]:
+        for distance,buy,sell in [(3500,180,250),(4000,45,100)]:
+            pair=[]
+            for strike,px in [(64000+sign*(distance+300),buy),(64000+sign*distance,sell)]:
+                symbol=f'BANKNIFTY27JAN{strike}{kind}'
+                pair.append(symbol)
+                data['chain'][symbol]=dict(template,tradingsymbol=symbol,strike=strike,
+                    instrument_type=kind,instrument_token=len(data['chain'])+1,
+                    bid=px if len(pair)==2 else px-1,ask=px if len(pair)==1 else px+1)
+            wings[kind].append(pair)
+    policy=dict(positional=True,configured=True,basis='INR_NET_PROFIT',value=2500,
+                risk=dict(optimizer='BALANCED'))
+    c=next(premium_finalists(data,wings,policy,[]))
+    assert c['stage_loss']<=10000 and c['profit']>=2500
+    assert c['symbols']==wings['PE'][1]+wings['CE'][1]
+    if pending:
+        assert c['stage_cap']==0 and data['blocks'][0] in c['blocks']
+    elif regime!='SIDEWAYS':
+        assert any('Trend conflict' in b for b in c['blocks'])
+    else:
+        assert not c['blocks']
+
+
 def test_auto_width_extremes_and_locked_wing(m):
     data=contracts(m,lot=10,gap=900)
     data['condor_sessions']=24
@@ -285,6 +317,11 @@ def test_auto_width_extremes_and_locked_wing(m):
     assert not c['blocks']
     assert {k:w['width'] for k,w in c['budget']['sides'].items()}=={'PE':100,'CE':900}
     assert c['profit']==pytest.approx((34+100)*10-504)
+    held=next(l['tradingsymbol'] for l in c['legs'] if l['instrument_type']=='CE' and l['transaction_type']=='BUY')
+    data.update(separate_positions=True,positions=[dict(symbol=held)])
+    alternative=configured(data,policy,'BOTH',search=True)[0]['BOTH'][0]
+    assert held not in alternative['symbols']
+    assert alternative['budget']['sides']['CE']['width']==100
 
 
 def test_condor_session_count():

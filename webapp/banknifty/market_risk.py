@@ -158,7 +158,7 @@ def snapshot(path, account, body, kite, master, config, cache, clock):
     except Exception:
         exposure['blocks'].append('Kite margin details unavailable')
     t = trends(m,now,config)
-    count = sessions(now.date(),m['expiry'])
+    count = sessions(now.date(),m['expiry'],True)
     c = candidate_view(candidate,m,clock())
     ic = bool(c and c['side']=='BOTH' and c['passed'] and c['history'] and c['history']['aligned']
               and count and count>20 and not exposure['blocks'] and remaining is not None

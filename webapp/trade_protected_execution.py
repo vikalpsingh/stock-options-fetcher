@@ -4,6 +4,7 @@ from __future__ import annotations
 from observability.usage_tracker import tracked
 
 import json
+import logging
 import math
 import sqlite3
 import uuid
@@ -122,9 +123,15 @@ class ProtectedExecutionRepository:
         with self.connect() as conn:
             conn.execute("BEGIN IMMEDIATE")
             symbols = {leg["payload"]["tradingsymbol"] for leg in record["legs"]}
+            test_day = record["preview"].get("live_test_day") if record.get("origin") in ("BANKNIFTY","NIFTY_PLUS") and record["mode"] == "LIVE" else None
             for row in conn.execute("SELECT data FROM trade_protected_execution WHERE account_id=? AND id<>?",
                                     (record["account_id"], record["id"])):
                 other = json.loads(row["data"])
+                # Reserve the attempt under the same write lock as the first BUY.
+                # Closing or rejection must not restore a real-money test allowance.
+                if (test_day and other.get("origin") == record["origin"] and other["mode"] == "LIVE"
+                        and other["state"] != "REVIEW" and other["preview"].get("live_test_day") == test_day):
+                    raise PermissionError("LIVE TEST already attempted today. Reconcile the existing basket.")
                 if other["mode"] != record["mode"] or other["state"] in {"REVIEW", "CLOSED"}:
                     continue
                 other_symbols = {leg["tradingsymbol"] for leg in other["preview"]["order_payloads"]}
@@ -144,6 +151,8 @@ class ProtectedExecutionRepository:
             ).rowcount
             if count != 1:
                 raise PermissionError("Execution changed; refresh before continuing.")
+        if test_day:
+            logging.getLogger(__name__).info("%s_LIVE_TEST_CLAIM basket=%s day=%s",record["origin"],record["id"],test_day)
         return updated
 
     def create(self, account, request_key, preview, mode):

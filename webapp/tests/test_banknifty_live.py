@@ -59,6 +59,12 @@ class SDK(Feed):
 @pytest.fixture
 def desk(tmp_path,m,monkeypatch,request):
     side=getattr(request,"param","PE")
+    plus_test=side=='PLUS_TEST'
+    if plus_test:
+        side='PLUSBOTH'
+    testing=side=='BANK_TEST'
+    if testing:
+        side='BOTH'
     if side=='BOTH':
         monkeypatch.setattr('banknifty.condor.sessions',lambda *_:24)
     serial=side=='BANK_SERIAL'
@@ -116,7 +122,15 @@ def desk(tmp_path,m,monkeypatch,request):
                     BANKNIFTY_APPROVAL_DATE=NOW.date().isoformat()).items():
         monkeypatch.setenv(k,v)
     cfg=income_v2_config(dict(live_enabled=True))
-    permit=authorization('demo',kite,dict(KITE_CONFIRM_LIVE_ORDER='YES',BANKNIFTY_LIVE_ENABLED=True),cfg,lambda:NOW,'NORMAL')
+    settings=dict(KITE_CONFIRM_LIVE_ORDER='YES',BANKNIFTY_LIVE_ENABLED=True)
+    if plus_test:
+        settings['NIFTY_CONDOR_TEST']=True
+        kite.test_settings=settings
+    if testing:
+        from banknifty.setup import KEY,policy
+        settings[KEY]=dict(policy('demo',settings),live_test_day=NOW.date().isoformat())
+        kite.test_settings=settings[KEY]
+    permit=authorization('demo',kite,settings,cfg,lambda:NOW,'NORMAL')
     cache={}
     def cached(k,f,t):
         if k not in cache:
@@ -199,10 +213,20 @@ def test_monthly_lock_after_hedge(desk):
     assert kite.sent[-1]['tradingsymbol']==kite.sent[0]['tradingsymbol']
 
 
-@pytest.mark.parametrize('desk',['BOTH','CE','PLUSBOTH','PLUSCE','PLUS_BALANCED','BANK_BALANCED'],indirect=True)
+@pytest.mark.parametrize('desk',['BOTH','CE','PLUSBOTH','PLUSCE','PLUS_BALANCED','BANK_BALANCED','PLUS_TEST'],indirect=True)
 def test_condor_and_call(desk):
     call,kite,key,repo=desk
-    call('enter',ack=True,id=key)
+    is_test=hasattr(kite,'test_settings')
+    if is_test:
+        assert repo.owned(key)['preview']['live_test_day']==NOW.date().isoformat()
+        with pytest.raises(ValueError,match='separately'):
+            call('enter',ack=True,id=key)
+        kite.test_settings['NIFTY_CONDOR_TEST']=False
+        with pytest.raises(ValueError,match='setting changed'):
+            call('enter',ack=True,test_ack=True,id=key)
+        assert not kite.sent
+        kite.test_settings['NIFTY_CONDOR_TEST']=True
+    call('enter',ack=True,id=key,test_ack=is_test)
     count=len(repo.owned(key)['legs'])//2
     assert count==len(kite.sent)
     assert all(o['transaction_type']=='BUY' for o in kite.sent)
@@ -227,6 +251,88 @@ def test_condor_and_call(desk):
         assert kite.sent[i]['transaction_type']=='SELL'
         kite.fill(i)
     assert call('monitor')['active'][0]['state']=='CLOSED'
+
+
+@pytest.mark.parametrize('desk',['BANK_TEST'],indirect=True)
+def test_separate_existing_positions_live_test(desk):
+    call,kite,key,repo=desk
+    c=repo.owned(key)['preview']
+    existing=[]
+    for i,(strike,qty,avg) in enumerate(((48000,30,20),(48100,-30,30))):
+        symbol=f'BANKNIFTY27JAN{strike}PE'
+        kite.master.append(dict(kite.master[0],tradingsymbol=symbol,strike=strike,
+                                instrument_type='PE',instrument_token=800+i))
+        existing.append(dict(tradingsymbol=symbol,quantity=qty,average_price=avg,product='NRML',
+                             exchange='NFO',pnl=0))
+    original=kite.positions
+    kite.positions=lambda:dict(net=original()['net']+existing)
+    def review():
+        return call('review',symbols=c['symbols'],expiry=c['expiry'],policy=c['policy'])
+    assert not review()['review']
+    kite.test_settings['separate_positions']=True
+    existing[0]['quantity']=15
+    assert not review()['review']
+    existing[0]['quantity']=30
+    kite.sent.append(dict(tradingsymbol=existing[0]['tradingsymbol'],exchange='NFO',status='OPEN'))
+    kite.positions=lambda:dict(net=existing)
+    assert not review()['review']
+    kite.sent.clear()
+    kite.positions=lambda:dict(net=original()['net']+existing)
+    result=review()
+    assert result['selected']['separate_reserve']==2700
+    assert result['review'],result['selected']['blocks']
+    key=result['review']
+    repo.save(dict(repo.owned(key),reviewed_at=(NOW-timedelta(seconds=11)).isoformat()))
+    kite.test_settings['separate_positions']=False
+    with pytest.raises(ValueError,match='position setting changed'):
+        call('enter',id=key,ack=True,test_ack=True)
+    assert not kite.sent
+    kite.test_settings['separate_positions']=True
+    call('enter',id=key,ack=True,test_ack=True)
+    for i in range(4):
+        kite.fill(i)
+        call('monitor')
+    assert repo.owned(key)['state']=='OPEN'
+    call('close',ack=True,id=key)
+    for i in range(4,8):
+        kite.fill(i)
+        call('monitor')
+    assert repo.owned(key)['state']=='CLOSED'
+    if is_test:
+        assert repo.test_used(NOW.date().isoformat())
+        c=repo.owned(key)['preview']
+        assert not call('review',symbols=c['symbols'],expiry=c['expiry'],policy=c['policy'])['review']
+    assert {o['tradingsymbol'] for o in kite.sent}==set(c['symbols'])
+    assert [p for p in kite.positions()['net'] if p['quantity']]==existing
+
+
+@pytest.mark.parametrize('desk',['BANK_TEST'],indirect=True)
+def test_real_test_needs_fresh_consent_and_only_one_claim(desk):
+    call,kite,key,repo=desk
+    c=repo.owned(key)['preview']
+    day=c['live_test_day']
+    for changes in (dict(lots=2),dict(manual_trend=True)):
+        result=call('review',symbols=c['symbols'],expiry=c['expiry'],policy=dict(c['policy'],**changes))
+        assert not result['review'] and any('LIVE TEST' in b for b in result['selected']['blocks'])
+    with pytest.raises(ValueError,match='separately'):
+        call('enter',id=key,ack=True)
+    kite.test_settings.pop('live_test_day')
+    with pytest.raises(ValueError,match='setting changed'):
+        call('enter',id=key,ack=True,test_ack=True)
+    kite.test_settings['live_test_day']=day
+    other=call('review',symbols=c['symbols'],expiry=c['expiry'],policy=c['policy'])['review']
+    repo.save(dict(repo.owned(other),reviewed_at=(NOW-timedelta(seconds=11)).isoformat()))
+    assert not kite.sent
+    call('enter',id=key,ack=True,test_ack=True)
+    assert len(kite.sent)==2
+    for o in kite.sent:
+        o.update(status='REJECTED')
+    call('monitor')
+    assert repo.owned(key)['state']=='CLOSED' and repo.test_used(day)
+    with pytest.raises(PermissionError,match='already attempted'):
+        call('enter',id=other,ack=True,test_ack=True)
+    assert len(kite.sent)==2
+    assert not call('review',symbols=c['symbols'],expiry=c['expiry'],policy=c['policy'])['review']
 
 
 @pytest.mark.parametrize('desk',['BOTH'],indirect=True)

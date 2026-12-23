@@ -144,6 +144,7 @@ function showMarketBasket(c,order){
  const box=el('marketBasket');
  const title={PE:'Bull put spread',CE:'Bear call spread',BOTH:'Iron Condor'}[c.side];
  box.innerHTML='<div class="row"><strong>'+title+'</strong><small>'+esc(c.expiry)+' · '+c.lots+' lot(s) · '+c.legs[0].quantity+' units per leg</small>'+
+  (c.side==='BOTH'?testButton(ranked.indexOf(c)):'')+
   '<button id="marketOrder">Place Order · '+mode()+'</button></div>'+spreadStrikes(c)+
   metrics({'Gross premium':cash(c.credit),'Expiry POP':c.pop==null?'Unavailable':pct(c.pop),
    'Max net profit':cash(c.profit),'Max loss':cash(c.loss),'Required margin':c.margin==null?'Unavailable':cash(c.margin)})+

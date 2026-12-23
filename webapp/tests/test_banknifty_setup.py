@@ -26,6 +26,44 @@ def panel(monkeypatch):
     return request,access,now,saved
 
 
+def test_plus_test_permission_alone_cannot_approve_live():
+    settings={}
+    profiles={'a':dict(NIFTY_CONDOR_TEST=True,KITE_CONFIRM_LIVE_ORDER='YES'),
+              'b':dict(KITE_CONFIRM_LIVE_ORDER='YES')}
+    clock=lambda:datetime(2026,12,19,8,tzinfo=timezone.utc)
+    client=lambda _: (SimpleNamespace(profile=lambda:dict(user_id='mock',exchanges=['NFO'],products=['NRML'])),{})
+    def request(account='a',action='read'):
+        body=dict(account=account,action=action,revision=0,ack=True,inherit=True,today='2026-12-19')
+        return handle(account,body,profiles,lambda:settings,settings.update,RLock(),clock,client)
+    assert request()['plus_test'] and not request('b')['plus_test']
+    with pytest.raises(ValueError):
+        request(action='approve')
+    profiles['a']['NIFTY_PLUS_LIVE_ENABLED']=True
+    result=request(action='approve')
+    assert result['approved'] and result['plus_enabled'] and not result['bank_enabled']
+    assert not request('b')['approved']
+
+
+def test_live_test_is_explicit_and_profile_scoped(panel):
+    request,access,now,saved=panel
+    day=request()['today']
+    body=dict(revision=0,today=day,inherit=True,ack=True,live_test=True)
+    with pytest.raises(ValueError,match='real-money'):
+        request('approve',**body)
+    approved=request('approve',test_ack=True,separate_positions=True,**body)
+    assert approved['live_test'] and approved['separate_positions']
+    assert not request(account='b')['live_test']
+    permit=access('a')
+    assert permit.test_day()==day
+    assert permit.separate_positions()
+    now[0]+=timedelta(minutes=1)
+    assert permit.test_day() is None and not request()['live_test']
+    assert not permit.separate_positions()
+    assert permit(False)
+    with pytest.raises(ValueError):
+        permit(True)
+
+
 def test_activation_without_restart(panel):
     request,access,now,saved=panel
     permit=access('a')

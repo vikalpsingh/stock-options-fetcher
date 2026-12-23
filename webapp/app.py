@@ -1700,6 +1700,7 @@ def load_kite_profiles() -> dict[str, dict[str, Any]]:
             if "TRADING_MAX_OTM_PERCENT" in saved_profile:
                 merged["TRADING_MAX_OTM_PERCENT"] = saved_profile["TRADING_MAX_OTM_PERCENT"]
             merged["NIFTY_PLUS_LIVE_ENABLED"] = saved_profile.get("NIFTY_PLUS_LIVE_ENABLED") is True
+            merged["NIFTY_CONDOR_TEST"] = saved_profile.get("NIFTY_CONDOR_TEST") is True
             merged["BANKNIFTY_LIVE_ENABLED"] = saved_profile.get("BANKNIFTY_LIVE_ENABLED") is True
             if isinstance(saved_profile.get("BANKNIFTY_ALERT"), dict):
                 merged["BANKNIFTY_ALERT"] = saved_profile["BANKNIFTY_ALERT"]
@@ -1800,6 +1801,8 @@ def save_kite_profile(profile_name: str, values: dict[str, Any]) -> dict[str, An
         current["TRADING_MAX_OTM_PERCENT"] = validate_trading_otm_cap(values["TRADING_MAX_OTM_PERCENT"])
     if "NIFTY_PLUS_LIVE_ENABLED" in values:
         current["NIFTY_PLUS_LIVE_ENABLED"] = values["NIFTY_PLUS_LIVE_ENABLED"] is True
+    if "NIFTY_CONDOR_TEST" in values:
+        current["NIFTY_CONDOR_TEST"] = values["NIFTY_CONDOR_TEST"] is True
     if "BANKNIFTY_LIVE_ENABLED" in values:
         current["BANKNIFTY_LIVE_ENABLED"] = values["BANKNIFTY_LIVE_ENABLED"] is True
     if "BANKNIFTY_ALERT" in values:
@@ -36382,6 +36385,7 @@ def render_page(state: PageState) -> bytes:
             "BANKNIFTY_ALERT": active_kite_values.get("BANKNIFTY_ALERT", {}),
             "TRADING_MAX_OTM_PERCENT": active_kite_values.get("TRADING_MAX_OTM_PERCENT", MAX_TRADING_ORDER_OTM_PERCENT),
             "NIFTY_PLUS_LIVE_ENABLED": active_kite_values.get("NIFTY_PLUS_LIVE_ENABLED") is True,
+            "NIFTY_CONDOR_TEST": active_kite_values.get("NIFTY_CONDOR_TEST") is True,
             "BANKNIFTY_LIVE_ENABLED": active_kite_values.get("BANKNIFTY_LIVE_ENABLED") is True,
             "KITE_API_KEY": state.api_key
             if state.api_key != ""
@@ -36583,6 +36587,11 @@ def render_page(state: PageState) -> bytes:
         </div>
         {render_agentic_setup_configuration(active_kite_profile)}
         <section class="panel kite-setup-card">
+          <h3>NIFTY+ · Iron Condor SETUP TEST</h3>
+          <input type="hidden" name="nifty_test_present" value="yes">
+          <label><input type="checkbox" id="nifty-condor-test" name="nifty_condor_test" value="yes" autocomplete="off"
+            {"checked" if active_kite_values.get("NIFTY_CONDOR_TEST") is True else ""}> Enable NIFTY+ SETUP TEST for this profile</label>
+          <p>Simulate entry and closure on the Iron Condor card. This grants no LIVE permission. While enabled, separately approved NIFTY+ LIVE entries are restricted to one manual one-lot iron condor attempt per IST day. A rejection counts. Existing exits remain available.</p>
           <h3>NIFTY+ · LIVE execution</h3>
           <input type="hidden" name="np_settings_present" value="yes">
           <label><input type="checkbox" id="np-live" name="np_live" value="yes" {"checked" if active_kite_values.get("NIFTY_PLUS_LIVE_ENABLED") else ""}> Enable NIFTY+ entries for this profile</label>
@@ -44230,6 +44239,8 @@ def render_page(state: PageState) -> bytes:
       if (bankAlert) bankAlert.checked = profile.BANKNIFTY_ALERT?.enabled === true;
       setInputValue('bn-alert-email', profile.BANKNIFTY_ALERT?.recipient);
       const plusLive = document.getElementById('np-live');
+      const niftyTest = document.getElementById('nifty-condor-test');
+      if (niftyTest) niftyTest.checked = profile.NIFTY_CONDOR_TEST === true;
       setInputValue('trading-max-otm-percent', profile.TRADING_MAX_OTM_PERCENT ?? {MAX_TRADING_ORDER_OTM_PERCENT});
       if (plusLive) plusLive.checked = profile.NIFTY_PLUS_LIVE_ENABLED === true;
       if (bankLive) bankLive.checked = profile.BANKNIFTY_LIVE_ENABLED === true;
@@ -48813,6 +48824,11 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 if first(form, "bn_settings_present") == "yes":
                     if first(form, "kite_profile") != profile_name:
                         raise ValueError("Select a valid Kite profile before changing LIVE settings.")
+                    if first(form, "nifty_test_present") == "yes":
+                        profile_values["NIFTY_CONDOR_TEST"] = first(form, "nifty_condor_test") == "yes"
+                        if profile_values["NIFTY_CONDOR_TEST"] and "nifty-grow" not in profile_values["VISIBLE_TABS"]:
+                            profile_values["VISIBLE_TABS"].append("nifty-grow")
+                            state.profile_visible_tabs = profile_values["VISIBLE_TABS"]
                     if first(form, "np_settings_present") == "yes":
                         profile_values["NIFTY_PLUS_LIVE_ENABLED"] = first(form, "np_live") == "yes"
                         if profile_values["NIFTY_PLUS_LIVE_ENABLED"] and "nifty-grow" not in profile_values["VISIBLE_TABS"]:
@@ -52054,7 +52070,8 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         if action is None:
             from banknifty import nse_reference
             nse_reference.refresh(datetime.now(INDIA_TIME_ZONE), calendar_only=not plus)
-            content = render(profile_navigation(account, visible), account,desk)
+            content = render(profile_navigation(account, visible), account,desk,
+                             setup_test=plus and settings(account).get("NIFTY_CONDOR_TEST") is True)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -52070,6 +52087,19 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             body = json.loads(first(form, "payload") or "{}")
             if body.get("account") != account:
                 raise PermissionError("Profile changed. Reload the selected index page.")
+            if plus and action == "test-mtm" and settings(account).get("NIFTY_CONDOR_TEST") is not True:
+                raise PermissionError("Enable NIFTY+ SETUP TEST in Kite Setup and reload.")
+            if not plus and action == "kite-logs":
+                from banknifty.kite_logs import recent
+                from banknifty.nse_reference import status, january_reference
+                feed = status(datetime.now(INDIA_TIME_ZONE))["holidays"]
+                self.send_json(dict(events=recent(account), calendar=(
+                    "Verified" if feed["valid"] else
+                    "January expiry counts · NSE/FAOP/78112 and CMTR/78111 · daily feed unavailable" if january_reference() else
+                    "Checking NSE" if feed["busy"] else
+                    "2027 absent from NSE F&O feed" if feed["error"] == "2027 absent from NSE F&O feed"
+                    else "Unverified · refresh market and check again")))
+                return
             if action == "schedule":
                 from banknifty.alerts import dashboard
                 alert = load_kite_profiles()[account].get("BANKNIFTY_ALERT") or {}

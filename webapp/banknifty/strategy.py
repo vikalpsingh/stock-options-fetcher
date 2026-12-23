@@ -145,6 +145,7 @@ def configured(m,policy,side,search=False,spreads_only=False,*,stream_premium=Fa
     wings={}
     notes=[]
     optimized=policy.get('positional') and side=='BOTH'
+    held={p['symbol'] for p in m['positions']} if search and m.get('separate_positions') else set()
     for kind,sign in [('PE',-1),('CE',1)]:
         otm=cfg.get(kind.lower()+'_otm') or cfg['otm']
         gap=cfg.get(kind.lower()+'_gap') or cfg['gap']
@@ -158,7 +159,7 @@ def configured(m,policy,side,search=False,spreads_only=False,*,stream_premium=Fa
                 notes.append('Percentile selection requires historical movement data')
                 continue
             ref=Decimal(str(m['spot']))*(100+sign*Decimal(str(history['down' if sign<0 else 'up'])))/100
-        index={r['strike']:s for s,r in chain.items() if r['instrument_type']==kind and
+        index={r['strike']:s for s,r in chain.items() if s not in held and r['instrument_type']==kind and
                r['expiry']==m['expiry'] and r.get('instrument_token') and r.get('tick_size',0)>0}
         strikes=sorted((k for k in index if sign*(Decimal(str(k))-ref)>=0),reverse=sign<0)
         if cfg.get('selection')=='DELTA':

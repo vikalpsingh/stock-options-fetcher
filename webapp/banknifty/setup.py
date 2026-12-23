@@ -27,6 +27,11 @@ def status(account,settings,now):
     p=policy(account,settings)
     today=now.astimezone(IST).date().isoformat()
     return dict(inherit=KEY not in settings and not p and settings.get('KITE_CONFIRM_LIVE_ORDER')=='YES',
+                live_test=p.get('live_test_day')==today and p.get('approval')==today,
+                separate_positions=p.get('live_test_day')==today and p.get('separate_positions') is True,
+                bank_enabled=settings.get('BANKNIFTY_LIVE_ENABLED') is True,
+                plus_enabled=settings.get('NIFTY_PLUS_LIVE_ENABLED') is True,
+                plus_test=settings.get('NIFTY_CONDOR_TEST') is True,
                 account=account,today=today,revision=p.get('revision',0),
                 bound=bool(p.get('binding')),enabled=p.get('enabled') is True,
                 worker=p.get('worker') is True,approved=p.get('approval')==today,
@@ -57,6 +62,8 @@ def change(account,settings,body,now,verify):
             record['binding']=identity
         record.update(enabled=enabled,worker=worker,approval='')
     elif action=='approve':
+        if state['live_test'] and 'live_test' not in body:
+            raise ValueError('Refresh Kite Setup to confirm the BANKNIFTY LIVE TEST setting.')
         if body.get('ack') is not True or body.get('today')!=state['today']:
             raise ValueError('Reload and confirm today’s IST approval.')
         if not state['profile_enabled'] or settings.get('KITE_CONFIRM_LIVE_ORDER')!='YES':
@@ -73,6 +80,11 @@ def change(account,settings,body,now,verify):
         elif digest(verify())!=record['binding']:
             raise ValueError('Kite identity changed. Reconnect the bound account.')
         record['approval']=state['today']
+        if body.get('live_test') is True:
+            if not state['bank_enabled'] or body.get('test_ack') is not True:
+                raise ValueError('Enable BANKNIFTY LIVE and acknowledge real-money testing first.')
+            record['live_test_day']=state['today']
+            record['separate_positions']=body.get('separate_positions') is True
     else:
         raise ValueError('Unknown BANKNIFTY setting.')
     return record
@@ -83,10 +95,13 @@ def handle(account,body,profiles,load,save,lock,clock,client):
         raise ValueError('Choose a valid profile.')
     settings=with_policy(account,profiles[account],load())
     # Shared server approval only. Entry switches are checked independently at dispatch.
+    bank_enabled=settings.get('BANKNIFTY_LIVE_ENABLED') is True
+    if body.get('live_test') is True and not bank_enabled:
+        raise ValueError('Save the BANKNIFTY LIVE switch first.')
     if settings.get('NIFTY_PLUS_LIVE_ENABLED') is True:
         settings=dict(settings,BANKNIFTY_LIVE_ENABLED=True)
     if body.get('action')=='read':
-        return status(account,settings,clock())
+        return dict(status(account,settings,clock()),bank_enabled=bank_enabled)
     def verify():
         try:
             profile=client(account)[0].profile()
@@ -105,7 +120,7 @@ def handle(account,body,profiles,load,save,lock,clock,client):
             raise ValueError('This Kite account already belongs to another profile.')
         policies[account]=record
         save({KEY:policies})
-    return status(account,dict(settings,**{KEY:record}),clock())
+    return dict(status(account,dict(settings,**{KEY:record}),clock()),bank_enabled=bank_enabled)
 
 
 def with_policy(account,settings,app_settings):

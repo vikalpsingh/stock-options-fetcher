@@ -14,6 +14,20 @@ _lock=threading.Lock()
 _next={}
 _source=None
 
+# NSE/FAOP/78112 and NSE/CMTR/78111, issued 22 Dec 2026.
+# October 29 is the last regular weekday closure. November and December
+# holidays fall on weekends, which the trading feed may omit.
+WEEKDAY_CLOSURES_2027=frozenset('2027-'+d for d in (
+    '01-26','03-10','03-22','03-26','04-14','04-15','04-19','05-17','06-16','10-29'))
+
+
+def january_reference():
+    """BANKNIFTY expiry counting only. Never authorize an exchange session."""
+    error=_feeds['holidays'][1]
+    unavailable=error in (None,'2027 absent from NSE F&O feed','Timeout','ReadTimeout',
+                          'ConnectTimeout','ConnectionError','HTTPError') or str(error).startswith('NSE HTTP ')
+    return not calendar.calendar_2027() and unavailable
+
 
 def holidays(payload):
     def read(segment):
@@ -30,7 +44,8 @@ def holidays(payload):
     fo,cm=read('FO'),read('CM')
     # Reject partial years, disagreement between cash and derivatives, or wrong reports.
     if (fo.keys()!=cm.keys() or not 10<=len(fo)<=35 or
-            '2027-01-26' not in fo or max(fo)<'2027-11-01'):
+            '2027-01-26' not in fo or (max(fo)<'2027-11-01' and
+                                       not WEEKDAY_CLOSURES_2027.issubset(fo))):
         raise ValueError('Incomplete 2027 exchange calendar')
     return fo
 
@@ -122,9 +137,13 @@ def _update(key,now):
             else:
                 report=response.json()
             if not any(str(r.get('tradingDate','')).endswith('-2027') for r in report.get('FO',[])):
+                if any(str(r.get('tradingDate','')).endswith('-2027') for r in report.get('CM',[])):
+                    raise ValueError('Incomplete 2027 exchange calendar')
                 url=YEAR_URL
                 report=_read(url).json()
-                if not report.get('FO'):
+                if not any(str(r.get('tradingDate','')).endswith('-2027') for r in report.get('FO',[])):
+                    if any(str(r.get('tradingDate','')).endswith('-2027') for r in report.get('CM',[])):
+                        raise ValueError('Incomplete 2027 exchange calendar')
                     raise ValueError('2027 absent from NSE F&O feed')
             dates=holidays(report)
             calendar.install_2027(dates,now.date(),url)

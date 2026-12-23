@@ -1,10 +1,8 @@
 let settingsRevision=0,configuredSelection=false,preferencesReady=false;
 const riskKeys=['per_lot','pe','ce','basket','exit_debit','gap','otm'];
 const plusDesk=!!el('selection');
-const movementDefaults=plusDesk?{years:2,sessions:20,percentile:80}:{years:1,sessions:10,percentile:70};
-if(!plusDesk){
- for(const [key,value] of Object.entries(movementDefaults))el(key).value=value;
-}
+const movementDefaults={years:1,sessions:10,percentile:70};
+for(const [key,value] of Object.entries(movementDefaults))el(key).value=value;
 // A running server can still have the previous Python template in memory
 // while serving the latest JS from disk. Keep the width choice visible.
 if(!plusDesk&&!el('width_mode')){
@@ -188,6 +186,7 @@ function renderCondors(){
    (!plusDesk?'<small>Worst entry stage '+cash(c.stage_loss)+' / '+cash(c.stage_cap)+
     (c.stage_loss>c.stage_cap?' · Review narrower listed hedges or fewer lots, then save and regenerate.':'')+
     '</small><div class="bad" data-activation-note></div>':'')+
+   testButton(idx)+
    '<button class="light" data-candidate="'+idx+'">View '+(plusDesk?key.replace('_',' '):'payoff')+'</button> <button data-spread="BOTH" data-index="'+idx+'" disabled>Place Order · '+mode()+'</button></article>';
  });
  const lead=ranked[0];
@@ -213,19 +212,31 @@ function manualBlock(){
  const pause=el('pauseManual');
  return !pause||pause.disabled?'Manual entry settings unverified':pause.checked?'Manual entries paused':'';
 }
+function testButton(index){
+ return el('testBasket')?'<button type="button" class="light" data-test-ic="'+index+'">SETUP TEST</button> ':
+  '<a href="/kite-setup">Enable NIFTY+ SETUP TEST in Kite Setup</a> ';
+}
 function bankCondorActions(c){
- if(plusDesk||c.side!=='BOTH')return '';
+ if(c.side!=='BOTH')return '';
+ if(plusDesk)return metrics({'Both hedges incl. costs':cash(c.entry_outlay),
+  'Worst stage / allowance':cash(c.stage_loss)+' / '+cash(c.stage_cap),
+  'Configured stage limit':cash(c.configured_stage_cap),
+  'Shared capacity':market.remaining==null?'Unverified':cash(market.remaining)})+
+  '<div class="row">'+testButton(ranked.indexOf(c))+'</div>';
  const gap=Number.isFinite(c.margin)&&Number.isFinite(market.funds)?market.funds-c.margin:null;
  return metrics({'Trading sessions · min 21':c.entry_sessions??'Unverified',
   'Available funds':cash(market.funds),'Funds less margin':cash(gap),
   '50% margin ceiling':cash(Number.isFinite(market.margin)?market.margin/2:null),
   'Minimum equity.net':cash(Number.isFinite(c.margin)?2*c.margin:null),
   'Worst stage / cap':cash(c.stage_loss)+' / '+cash(c.stage_cap),
+  'Configured stage limit':cash(c.configured_stage_cap),
+  'Both hedges incl. costs':cash(c.entry_outlay),
   'PE loss / limit':cash(c.budget.sides.PE.loss)+' / '+cash(c.budget.sides.PE.limit),
   'CE loss / limit':cash(c.budget.sides.CE.loss)+' / '+cash(c.budget.sides.CE.limit)})+
-  '<small>Four legs · exact hedge gaps. Margin is an estimate. Order review checks fresh depth, funds and risk.</small>'+
+  bankBlockGuide(c)+'<small>Four legs · exact hedge gaps. Margin is an estimate. Order review checks fresh depth, funds and risk.</small>'+
   '<div class="row"><button class="light" data-recheck-ic="'+ranked.indexOf(c)+'">Recheck 4 legs</button>'+
-  '<button class="light" data-search-ic>Search allowed widths</button></div>'+
+  '<button class="light" data-search-ic>Search allowed widths</button>'+
+  '<button class="light" data-test-ic="'+ranked.indexOf(c)+'">SETUP TEST</button></div>'+
   '<small data-activation-note class="bad"></small>';
 }
 function renderSpreads(){
@@ -236,7 +247,7 @@ function renderSpreads(){
   const heading='<strong>'+({PE:'PE · Bull put spread',CE:'CE · Bear call spread',BOTH:'Iron Condor · PE + CE'})[side]+'</strong>';
   if(!c)return '<article>'+heading+'<p>No priced spread for this selection.</p><button disabled>Place Order</button></article>';
   const strikes=spreadStrikes(c);
-  const status=market.research?'Research only':c.eligible?'Eligible':'No eligible spread';
+  const status=market.research?'Research only':c.eligible?'Eligible':side==='BOTH'&&!plusDesk?'Basket blocked':'No eligible spread';
   const detail=c.eligible?compareWatch(c):c.blocks.join(' · ');
   const metric=metrics({[side==='BOTH'?'Combined premium':'Gross premium']:cash(c.credit),'Expiry POP':c.pop==null?'Unavailable':pct(c.pop),
    'Expected profit · target':cash(c.target),'Max net profit':cash(c.profit),'Max loss':cash(c.loss),'Required margin':c.margin==null?'Unavailable':cash(c.margin)});
@@ -260,12 +271,20 @@ function updateSpreadButtons(){
     ?'LIVE activation · '+(el('activationStatus').textContent||'Checking…')+' · See LIVE activation above.':''].filter(Boolean).join(' · ');
  }
 }
-el('ranking').addEventListener('click',event=>{
- if(!plusDesk&&event.target.closest('[data-search-ic]')){
+if(!plusDesk)for(const root of ['ranking','bestBasket'])el(root).addEventListener('click',event=>{
+ const tab=event.target.closest('[data-check-tab]')?.dataset.checkTab;
+ if(['bankLogsTab','bankPnlTab','bankMarketTab'].includes(tab)){
+  el(tab).click();
+  el('bankTabs').scrollIntoView({block:'start'});
+  return;
+ }
+ if(event.target.closest('[data-search-ic]')){
   el('optimizer').value='BALANCED';
   el('width_mode').value='AUTO';
   generateCondor();return;
  }
+});
+el('ranking').addEventListener('click',event=>{
  const retry=event.target.closest('[data-recheck-ic]');
  if(retry&&!plusDesk){
   const c=ranked[+retry.dataset.recheckIc];

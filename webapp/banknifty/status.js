@@ -1,15 +1,33 @@
 // BANKNIFTY only. All submissions go through the existing journal controls.
 let bankRows=[],bankTimer=null,inventoryVersion=0,bankSession=null;
-function bankView(pnl,risk=false){
+function bankView(pnl,risk=false,logs=false){
+ el('bankLogs').hidden=!logs;
+ el('bankLogsTab').setAttribute('aria-pressed',String(logs));
  el('bankMarket').hidden=!risk;
  el('bankMarketTab').setAttribute('aria-pressed',String(risk));
- el('bankTrading').hidden=pnl||risk;
+ el('bankTrading').hidden=pnl||risk||logs;
  el('bankPnl').hidden=!pnl;
- el('bankTradeTab').setAttribute('aria-pressed',String(!pnl&&!risk));
+ el('bankTradeTab').setAttribute('aria-pressed',String(!pnl&&!risk&&!logs));
  el('bankPnlTab').setAttribute('aria-pressed',String(pnl));
  if(pnl){bankInventory();monitor(true);}
  window.dispatchEvent(new Event('resize'));
 }
+async function refreshBankLogs(){
+ el('refreshLogs').disabled=true;
+ el('logRows').replaceChildren();
+ el('logStatus').textContent='Reading local events…';
+ try{
+  const data=await api('kite-logs');
+  const events=data.events.filter(e=>!el('ordersOnly').checked||['App','orders','order_history','place_order','modify_order','cancel_order'].includes(e.method));
+  el('logStatus').textContent=(data.calendar?'2027 NSE calendar · '+data.calendar+' · ':'')+events.length+' events · newest first';
+  el('logRows').innerHTML=events.length?table(['IST','Mode','Action','Group','Request','Leg','Response / decision','ms'],
+   events.map(e=>[e.at,e.mode,e.action,e.group,e.method,e.detail,e.result,e.ms].map(x=>esc(String(x))))):
+   '<p>No matching events. Refresh market under Strategy &amp; orders, then refresh logs.</p>';
+ }catch{el('logStatus').textContent='Logs unavailable. Check the selected profile and reload the updated app.';}
+ finally{el('refreshLogs').disabled=false;}
+}
+el('bankLogsTab').onclick=()=>{bankView(false,false,true);refreshBankLogs();};
+el('refreshLogs').onclick=el('ordersOnly').onchange=refreshBankLogs;
 el('bankPnlTab').onclick=()=>bankView(true);
 el('bankTradeTab').onclick=()=>bankView(false);
 function bankDirection(m){

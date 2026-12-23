@@ -8,6 +8,22 @@ from banknifty.strategy import configured, validate
 from test_banknifty import NOW, m
 
 
+def test_nifty_condor_expiry_loss_is_not_stage_loss(m):
+    from banknifty.engine import evaluate
+    template=next(iter(m['chain'].values()))
+    m.update(underlying='NIFTY',spot=25400,chain={},remaining=None,live_entry=True)
+    for i,(k,kind,px) in enumerate([(25100,'PE',179.95),(25300,'PE',236.30),
+                                    (25800,'CE',320),(25500,'CE',478.25)]):
+        symbol=f'NIFTY27JAN{k}{kind}'
+        m['chain'][symbol]=dict(template,underlying='NIFTY',instrument_type=kind,
+            instrument_token=i+1,strike=k,lot_size=65,tradingsymbol=symbol,
+            ask=px if i%2==0 else px+.05,bid=px if i%2 else px-.05)
+    c=evaluate(m,list(m['chain']),dict(lots=1,basis='INR_NET_PROFIT',value=5000))
+    assert [c['credit'],c['profit'],c['loss'],c['stage_loss']]==pytest.approx([13949,13423,6077,33022.75])
+    assert c['stage_cap']==0 and c['configured_stage_cap']==10000
+    assert any('Intermediate' in b for b in c['blocks'])
+
+
 def test_weekly_master_and_holiday_shift(m):
     today=NOW.date()
     base=next(iter(m['chain'].values()))

@@ -5,7 +5,7 @@ from pathlib import Path
 
 from .index_spec import BANK, PLUS
 
-def render(navigation,account,desk=BANK):
+def render(navigation,account,desk=BANK,*,setup_test=False):
     from chart_ui import trading_panel
     routes={'nifty-grow':'nifty-plus','place':'','order-management':'orders','nifty-income':'nifty-income/legacy'}
     nav=''.join(f'<a href="/{escape(routes.get(k,k))}"'+(' aria-current="page"' if routes.get(k,k)==desk.route else '')+'>'+escape(v)+'</a>' for k,v in navigation)
@@ -38,7 +38,16 @@ def render(navigation,account,desk=BANK):
         tabs='''<div class="row" id="bankTabs" role="group" aria-label="BANKNIFTY views">
           <button id="bankTradeTab" aria-controls="bankTrading" aria-pressed="true">Strategy &amp; orders</button>
           <button id="bankMarketTab" aria-controls="bankMarket" aria-pressed="false">MARKET RISK</button>
-          <button id="bankPnlTab" aria-controls="bankPnl" aria-pressed="false">P&amp;L</button></div>'''+risk_asset('html')
+          <button id="bankPnlTab" aria-controls="bankPnl" aria-pressed="false">P&amp;L</button>
+          <button id="bankLogsTab" aria-controls="bankLogs" aria-pressed="false">Kite-logs</button></div>
+          <div id="bankLogs" hidden><section>
+          <div class="row"><h3>BANKNIFTY · Kite requests &amp; responses</h3>
+          <button id="refreshLogs">Refresh logs</button>
+          <label><input type="checkbox" id="ordersOnly"> Orders and app decisions only</label></div>
+          <p>Latest 300 events for this profile in this server process. Restart clears history.
+          Request summaries exclude credentials and account identifiers. An acknowledgement does not confirm a fill.</p>
+          <p id="logStatus" role="status"></p><div id="logRows"></div>
+          </section></div>'''+risk_asset('html')
         page=page.replace('<section aria-label="Scheduled basket checks">',
             tabs+'<div id="bankPnl" hidden>'+dashboard+'</div><div id="bankTrading"><section aria-label="Scheduled basket checks">')
         page=page.replace('<dialog id="ticket">','</div><dialog id="ticket">')
@@ -118,6 +127,14 @@ def render(navigation,account,desk=BANK):
         page=page.replace('<label>BUY hedge gap','<label>Short selection<select id="selection"><option>OTM</option><option>DELTA</option><option>PERCENTILE</option></select></label>'
             '<label>Min |Δ|<input id="delta_min" type="number" step=".01" value=".10"></label>'
             '<label>Max |Δ|<input id="delta_max" type="number" step=".01" value=".18"></label><label>BUY hedge gap')
+    if desk==BANK or (desk==PLUS and setup_test):
+        editor=Path(__file__).with_name('setup_test.html').read_text(encoding='utf8')
+        script=Path(__file__).with_name('setup_test.js').read_text(encoding='utf8')
+        page=page.replace('<dialog id="ticket">',editor.replace('BANKNIFTY',desk.title)+'<dialog id="ticket">')
+        page=page.replace('@APP@','@APP@\n'+script)
+        if desk==PLUS:
+            page=page.replace('<div id="active">','<div id="testPortfolio" hidden></div><div id="active">')
+            page=page.replace('</style>','#testBasket,#testPortfolio{border:2px solid #b97812;background:#fffaf0;padding:12px} #testBasket [hidden],#testPortfolio[hidden]{display:none}</style>',1)
     panel=trading_panel().replace('BANKNIFTY',desk.title)
     return (page.replace('@NAV@',nav).replace('@PANEL@',escape(panel,quote=True)).replace('@PROFILE@',escape(account))
             .replace('@APP@',Path(__file__).with_name('desk.js').read_text(encoding='utf-8-sig')
@@ -225,9 +242,9 @@ Select PAPER or LIVE above before rechecking. Recheck replaces unsaved inputs.</
 <details><summary>Trend, volatility and bank breadth</summary><div id="details"></div></details>
 <div id="movement"><h3>Historical movement &amp; PE/CE watch levels</h3>
 <div class="row">
-<label>History<select id="years"><option value="1">1 year</option><option value="2" selected>2 years</option></select></label>
-<label>Horizon<select id="sessions"><option value="10">2 weeks · 10 sessions</option><option value="20" selected>4 weeks · 20 sessions</option></select></label>
-<label>Percentile<select id="percentile"><option>70</option><option selected>80</option><option>90</option><option>95</option></select></label>
+<label>History<select id="years"><option value="1" selected>1 year</option><option value="2">2 years</option></select></label>
+<label>Horizon<select id="sessions"><option value="10" selected>2 weeks · 10 sessions</option><option value="20">4 weeks · 20 sessions</option></select></label>
+<label>Percentile<select id="percentile"><option selected>70</option><option>80</option><option>90</option><option>95</option></select></label>
 <button id="recalc">Recalculate historical movement</button><button id="direction">Analyze direction</button><button id="candidates">Review candidates</button></div>
 <div class="row"><strong id="watchDirection">Checking market direction…</strong>
 <button id="applyPE" data-watch="PE" disabled>Apply PE only</button>

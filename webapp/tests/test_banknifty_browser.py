@@ -145,7 +145,8 @@ def run_browser(tmp_path,monkeypatch,m,route=None,condor=False):
     exec("def post(self,request_path,form):\n"+indent(dedent(setup_route),"    "),env)
     exec("def save_switch(form,profile_name,profile_values,state):\n"+indent(dedent(block(
         '                if first(form, "bn_settings_present")', '                saved_profile_values = save_kite_profile(profile_name, profile_values)')),"    "),env)
-    setup_html = block('          <h3>BANKNIFTY · LIVE execution','        {render_profile_tab_configuration(')
+    setup_html = (block('          <h3>NIFTY+ · Iron Condor SETUP TEST','          <h3>BANKNIFTY · Balanced Iron Condor alerts')+
+                  block('          <h3>BANKNIFTY · LIVE execution','        {render_profile_tab_configuration('))
 
     if route:
         from banknifty import alerts
@@ -262,6 +263,11 @@ def run_browser(tmp_path,monkeypatch,m,route=None,condor=False):
                     plus.master.append(dict(plus.master[0],tradingsymbol=f"NIFTY27JAN{strike}{kind}",
                                             strike=strike,instrument_type=kind,bid=bid,instrument_token=500+i))
                 cache.clear()
+                self.send_json({})
+            elif self.path=="/mock-plus-mark":
+                for leg in plus.master:
+                    if leg['tradingsymbol']==form['symbol'][0]:
+                        leg['bid']+=2
                 self.send_json({})
             elif self.path=="/mock-remove-plus":
                 del plus.master[-4:]

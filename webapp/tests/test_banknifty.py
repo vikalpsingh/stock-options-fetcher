@@ -174,6 +174,79 @@ def test_unmatched_short_and_pending_order(m):
         risk=portfolio(feed.master,positions,orders,{},NOW,'demo',[],income_v2_config({}),0)
         assert risk['remaining'] is None
 
+def test_separate_book_is_index_scoped_and_keeps_shared_cap(m):
+    from banknifty.engine import portfolio
+    master=[dict(r,name='NIFTY',tradingsymbol=r['tradingsymbol'].replace('BANKNIFTY','NIFTY'))
+            for r in Feed(m).master[:2]]
+    legs=[dict(tradingsymbol=r['tradingsymbol'],quantity=qty,product='NRML',exchange='NFO',
+               average_price=avg) for r,qty,avg in zip(master,(30,-30),(40,80))]
+    def check(desk='BANKNIFTY',reserved=0):
+        return portfolio(master,legs,[],{},NOW,'demo',[],income_v2_config({}),reserved,desk,separate=True)
+    assert check()['risk']==4800
+    assert check(reserved=59000)['remaining']==0
+    assert check('NIFTY')['remaining'] is None
+    master[0]['expiry']='2027-01-28'
+    assert check()['remaining'] is None
+    master[0]['expiry']=master[1]['expiry']
+    legs[0]['average_price']=None
+    assert check()['remaining'] is None
+    m.update(separate_positions=True,positions=[dict(symbol=next(iter(m['chain'])))])
+    assert any('already held' in reason for reason in candidate(m)['blocks'])
+
+
+def test_live_test_existing_debit_vertical_and_actual_shortfall(m):
+    from banknifty.engine import portfolio
+    master=Feed(m).master[:2]
+    legs=[dict(tradingsymbol=r['tradingsymbol'],quantity=qty,product='NRML',exchange='NFO',
+               average_price=avg) for r,qty,avg in zip(master,(-30,30),(40,80))]
+    def check(separate):
+        return portfolio(master,legs,[],{},NOW,'demo',[],income_v2_config({}),0,separate=separate)
+    assert check(False)['remaining'] is None
+    assert check(True)['reserve_by_index']=={'BANKNIFTY':1200}
+    legs[0]['quantity']=-60
+    blocked=check(True)
+    assert blocked['remaining'] is None
+    assert any('60 short / 30 long · 30 uncovered units' in b for b in blocked['blocks'])
+    assert not any('verified hedge 0' in b for b in blocked['blocks'])
+
+
+def test_600_point_live_test_remains_over_limit_even_with_capacity(m):
+    m.update(spot=62700,live_entry=True,remaining=60000,regime='SIDEWAYS')
+    rows=list(m['chain'].values())
+    m['chain']={}
+    for i,(row,strike,price) in enumerate(zip(rows,[59500,60100,65900,65300],[186.8,254.05,220.85,338.45])):
+        symbol='BANKNIFTY27JAN'+str(strike)+row['instrument_type']
+        m['chain'][symbol]=dict(row,tradingsymbol=symbol,strike=strike,
+                                bid=price if i%2 else price-.05,ask=price+.05 if i%2 else price)
+    c=evaluate(m,list(m['chain']),dict(lots=1,basis='INR_NET_PROFIT',value=4000))
+    assert [c['profit'],c['loss'],c['entry_outlay'],c['stage_loss']]==pytest.approx(
+        [5033.5,12966.5,12741.5,23120])
+    assert c['stage_cap']==c['configured_stage_cap']==10000
+    assert any('Intermediate' in b for b in c['blocks'])
+    assert any('Per-lot loss' in b for b in c['blocks'])
+
+
+def test_january_condor_reference_calendar(monkeypatch):
+    from datetime import date
+    from banknifty import nse_reference as ref
+    from banknifty.condor import sessions
+    monkeypatch.setattr(ref.calendar,'_calendar_2027',None)
+    monkeypatch.setattr(ref,'_feeds',{'holidays':(None,'2027 absent from NSE F&O feed')})
+    today=date(2026,12,23)
+    assert sessions(today,'2027-01-25',True)==22
+    assert sessions(today,'2027-01-26',True) is None
+    assert sessions(today,'2027-02-01',True) is None
+    assert sessions(today,'2027-01-25') is None
+    assert ref.calendar.get_nse_market_session(NOW.replace(year=2027,month=1,day=4))['status']=='SESSION_UNKNOWN'
+    ref._feeds['holidays']=(None,'Incomplete 2027 exchange calendar')
+    assert sessions(today,'2027-01-25',True) is None
+    rows=[dict(tradingDate=date.fromisoformat(d).strftime('%d-%b-%Y'),description='Closed')
+          for d in ref.WEEKDAY_CLOSURES_2027]
+    assert set(ref.holidays(dict(FO=rows,CM=rows)))==ref.WEEKDAY_CLOSURES_2027
+    with pytest.raises(ValueError):
+        ref.holidays(dict(FO=rows[1:],CM=rows[1:]))
+
+
 def test_gpt_expires_and_cannot_execute():
     from banknifty.research import advise
     facts=dict(positions=[],asof=NOW.isoformat(),candidates=[])
