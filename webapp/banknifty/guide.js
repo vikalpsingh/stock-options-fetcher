@@ -27,14 +27,15 @@ function compareWatch(c){
   return {hit,text:l.option_type+' '+n(l.strike)+' · '+n(Math.abs(gap))+' pts '+(gap<0?'inside ⚠':gap>0?'outside':'at')+' watch · '+pct(100*touched/study.count)+' touched'};
  });
  const safe=study.windows.filter(w=>results.every(r=>!r.hit(w))).length;
- return results.map(r=>r.text).join(' | ')+' · Selected no-touch '+pct(100*safe/study.count);
+ return results.map(r=>r.text).join(' | ')+' · '+study.horizon+' sessions · Selected no-touch '+pct(100*safe/study.count)+
+  settlementCoverage(c,study);
 }
 let applying=false;
 const watchNames={PE:'PE only · Bull put spread',CE:'CE only · Bear call spread',BOTH:'Both · Iron condor'};
 const watchButtons=document.querySelectorAll('[data-watch]');
 function watchReady(side){
  return study && watchLevels().length && study.expiry===val('expiry') &&
-  study.years===+val('years') && study.horizon===+val('sessions') && study.percentile===+val('percentile') &&
+  study.years===+val('years') && (study.expiry_mode?0:study.horizon)===+val('sessions') && study.percentile===+val('percentile') &&
   (side==='BOTH'?['PE','CE']:[side]).every(k=>study.levels[k]?.symbol);
 }
 function updateApply(){
@@ -93,19 +94,29 @@ function showStudy(d){
    return '<div class="note"><b>'+k+' SELL WATCH · '+(r.strike?n(r.strike):'No listing')+'</b><br>P'+d.percentile+' · '+(put?'−':'+')+pct(put?d.down:d.up)+' · Reference '+n(r.reference)+' · Covered '+pct(put?d.down_cover:d.up_cover)+'</div>';
   }).join('')+'</div>'+metrics({'Joint no-touch':pct(d.joint),'Rolling windows':d.count,'Trading sessions':d.sessions,'Reference close':n(d.reference),['Absolute P'+d.percentile]:pct(d.absolute),'Mean absolute close move':pct(d.mean_final),'Mean max move':pct(d.mean_max),'Worst breach (pp)':n(d.breach)})+
    '<small>'+esc([d.source,d.start+' – '+d.end,d.freshness,d.horizon+' sessions',d.method,'v'+d.version,stamp(d.asof),...d.warnings].join(' · '))+' Overlapping windows are dependent. Historical coverage includes equality. Selected-strike touches count equality and use current spot distance.</small>';
+  el('results').innerHTML+='<small> Worst excursion −'+pct(d.worst_down)+' / +'+pct(d.worst_up)+' · '+Math.max(0,d.count-1)+' adjacent overlapping pairs</small>';
   stage(1,'COMPLETE');
   el('watchStatus').textContent=watchReady('PE')||watchReady('CE')?'Choose a spread or both wings. Applying a selection sends no orders.':'No listed watch strikes. Check expiry and recalculate.';
 }
+let movementRevision=0,movementTimer;
 el('recalc').onclick=async()=>{
+ clearTimeout(movementTimer);
+ const seq=++movementRevision;
  const b=el('recalc');b.disabled=true;updateApply();el('watchStatus').textContent='';
  el('results').textContent='Checking completed daily sessions…';
  try{
   const d=await api('movement',{years:+val('years'),sessions:+val('sessions'),percentile:+val('percentile'),expiry:val('expiry')});
-  showStudy(d);
- }catch(e){study=null;stage(1,'BLOCKED');el('results').textContent=e.message;}
- finally{b.disabled=false;displayStudy();}
+  if(seq===movementRevision&&d.expiry===val('expiry'))showStudy(d);
+ }catch(e){if(seq!==movementRevision)return;study=null;stage(1,'BLOCKED');el('results').textContent=e.message;}
+ finally{if(seq===movementRevision){b.disabled=false;displayStudy();}}
 };
-for(const id of ['years','sessions','percentile'])el(id).onchange=()=>{stage(1,'NEEDS REVIEW');updateApply();el('watchStatus').textContent='Recalculate to use the changed settings.';};
+for(const id of ['years','sessions','percentile'])el(id).onchange=()=>{
+ {
+  movementRevision++;clearTimeout(movementTimer);study=null;chart();
+  el('comparison').textContent='Recalculating historical coverage…';
+  movementTimer=setTimeout(()=>el('recalc').onclick(),400);
+ }
+ stage(1,'NEEDS REVIEW');updateApply();el('watchStatus').textContent='Recalculate to use the changed settings.';};
 el('direction').onclick=()=>{
  if(plusDesk){
   openPlus('overview');

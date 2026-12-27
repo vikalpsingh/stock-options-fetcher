@@ -47610,6 +47610,9 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 state.message='INCOME refresh unavailable ('+type(exc).__name__+'). Any displayed results are saved, not a fresh execution approval.'
             self.send_page(state)
             return
+        if parsed_url.path == "/bnf-hcredit":
+            self.send_banknifty(hcredit=True)
+            return
         if parsed_url.path == "/banknifty":
             self.send_banknifty()
             return
@@ -48013,6 +48016,9 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             return
         if request_path.startswith("/nifty-plus/"):
             self.send_banknifty(request_path.rsplit("/", 1)[-1], form, plus=True)
+            return
+        if request_path.startswith("/bnf-hcredit/"):
+            self.send_banknifty(request_path.rsplit("/", 1)[-1], form, hcredit=True)
             return
         if request_path.startswith("/banknifty/"):
             self.send_banknifty(request_path.rsplit("/", 1)[-1], form)
@@ -52052,7 +52058,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(content)
 
-    def send_banknifty(self, action=None, form=None, *, plus=False):
+    def send_banknifty(self, action=None, form=None, *, plus=False, hcredit=False):
         from banknifty.index_spec import BANK, PLUS
         desk = PLUS if plus else BANK
         def settings(account):
@@ -52070,6 +52076,8 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         if action is None:
             from banknifty import nse_reference
             nse_reference.refresh(datetime.now(INDIA_TIME_ZONE), calendar_only=not plus)
+            if hcredit:
+                from banknifty.hcredit import render
             content = render(profile_navigation(account, visible), account,desk,
                              setup_test=plus and settings(account).get("NIFTY_CONDOR_TEST") is True)
             self.send_response(200)
@@ -52087,6 +52095,12 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             body = json.loads(first(form, "payload") or "{}")
             if body.get("account") != account:
                 raise PermissionError("Profile changed. Reload the selected index page.")
+            if hcredit and action not in ("scan","preview","review","enter","countdown","cancel-countdown","monitor","close","history","modify","cancel-entry","mtm","test","chart-history","replay"):
+                raise ValueError("Invalid HCredit request")
+            if hcredit and action=="replay":
+                from banknifty.hcredit_replay import replay as hc_replay
+                self.send_json({"report":hc_replay(body.get("samples"),body.get("settings",{}))})
+                return
             if plus and action == "test-mtm" and settings(account).get("NIFTY_CONDOR_TEST") is not True:
                 raise PermissionError("Enable NIFTY+ SETUP TEST in Kite Setup and reload.")
             if not plus and action == "kite-logs":
@@ -52112,6 +52126,13 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 if body.get("refresh") is True:
                     nse_reference.refresh(now)
                 self.send_json(nse_reference.status(now))
+                return
+            if action == "income-settings" and not plus:
+                from banknifty.income import preferences as income_preferences
+                from banknifty.journal import Journal
+                if "test_run_id" in body:
+                    raise ValueError("Invalid test request")
+                self.send_json(income_preferences(Journal(APP_DB_PATH,account),body.get("save")))
                 return
             if action == "preferences":
                 from banknifty.strategy import preferences
@@ -52141,14 +52162,19 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                     scheduler_master_state().get("enabled", True)))
                 return
             live = body.get("mode") == "LIVE"
+            client = None
             try:
                 client, saved = income_cash_client(account) if live or action != "history" else (None, {})
                 master = cached_kite_instruments(client,"NFO") if action not in ("monitor","close","history","mtm","chart-history","long-frames") else []
             except Exception:
                 from nifty_options_engine.market_session import get_nse_market_session
-                if action not in ("scan","preview","movement","market-risk") or get_nse_market_session(datetime.now(INDIA_TIME_ZONE))["status"] != "MARKET_CLOSED":
+                if action == "dry-run" and not plus:
+                    # Let the read-only diagnostics report an auth or master failure.
+                    master = []
+                elif action not in ("scan","preview","movement","market-risk") or get_nse_market_session(datetime.now(INDIA_TIME_ZONE))["status"] != "MARKET_CLOSED":
                     raise
-                client, saved, master = None, {}, []
+                else:
+                    client, saved, master = None, {}, []
             from banknifty.live import authorization
             permit = authorization(account,client,lambda: settings(account),nifty_income_config()["nifty_income_v2"],
                                    lambda: datetime.now(INDIA_TIME_ZONE),
@@ -52171,7 +52197,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                         raise ValueError("Enable the scheduler for automatic exits.")
                     permit.background=unavailable
             answer = dispatch(APP_DB_PATH,account,action,body,client,master,index_config,
-                              cached_value,lambda: datetime.now(INDIA_TIME_ZONE),advisor,permit=permit if live else None,desk=desk)
+                              cached_value,lambda: datetime.now(INDIA_TIME_ZONE),advisor,permit=permit if live else None,desk=desk,**({"hcredit":True} if hcredit else {}))
             if action == "scan" and body.get("scheduled_id"):
                 from banknifty.alerts import verify_match
                 verify_match(answer, desk, body["scheduled_id"])

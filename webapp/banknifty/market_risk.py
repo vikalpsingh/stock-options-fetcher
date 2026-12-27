@@ -75,16 +75,40 @@ def candidate_view(c, m, now):
     return view
 
 
+def participation(kite,session,clock,cache):
+    try:
+        return cache('bn:breadth:'+str(session['last_trading_date'])+':'+session['status'],
+                     lambda:bank_breadth(kite,session,clock,cache),10)
+    except Exception:
+        return dict(error='Bank weight file or constituent feed unavailable')
+
+
+def desk_signal(m,breadth,now,config,candidate):
+    # Advisory projection of this scan only. Never used in order authorization.
+    if 'observed' in breadth and not valid_quote(dict(timestamp=breadth['observed']),m['session'],now):
+        breadth=dict(error='Stale constituent quotes')
+    evidence=dict(m)
+    if not valid_quote(dict(timestamp=m['spot_time']),m['session'],now):
+        evidence.update(quality='STALE',iv=None)
+    if not valid_quote(dict(timestamp=m.get('future_time')),m['session'],now):
+        evidence.update(future=None,futures_metrics=None)
+    t=trends(evidence,now,config)
+    c=candidate_view(dict(candidate,blocks=list(candidate['blocks'])),evidence,now) if candidate else None
+    ready=bool(c and c['side']=='BOTH' and c['passed'] and c['history'] and c['history']['aligned']
+               and (m.get('condor_sessions') or 0)>20 and not m.get('blocks')
+               and max(c['loss'],c['stage_loss'])<=(m.get('remaining') or 0)
+               and c['margin']<=(m.get('funds') or 0))
+    return dict(version=m['asof'],decision=decide(t,breadth,evidence,ready),
+                levels=t['levels'],breadth={k:breadth.get(k) for k in ('up','down','error','asof','observed')})
+
+
 def snapshot(path, account, body, kite, master, config, cache, clock):
     from .service import dispatch
     from .snapshots import restore
     repo = Journal(path,account)
     now = clock()
     session = get_nse_market_session(now)
-    try:
-        breadth = bank_breadth(kite,session,clock,cache)
-    except Exception:
-        breadth = dict(error='Bank weight file or constituent feed unavailable')
+    breadth = participation(kite,session,clock,cache)
     expiry = body.get('expiry') or None
     study = body.get('study')
     saved = preferences(repo)['settings']
@@ -113,7 +137,7 @@ def snapshot(path, account, body, kite, master, config, cache, clock):
         cfg, lots = validate(policy['risk']), policy['lots']
     else:
         try:
-            m,positions,orders,book = market(kite,master,expiry,cache,clock)
+            m,positions,orders,book = market(kite,master,expiry,cache,clock,include_long=True)
         except Exception:
             if session['status']!='MARKET_CLOSED':
                 raise
@@ -165,7 +189,7 @@ def snapshot(path, account, body, kite, master, config, cache, clock):
               and max(c['loss'],c['stage_loss'])<=remaining and c['margin']<=(exposure.get('balance') or 0))
     decision = decide(t,breadth,m,ic)
     data = {k:m.get(k) for k in ('spot','spot_time','quality','change','expiry','dates','asof','cached','session',
-                                 'future','future_time','iv','atm','straddle','daily','move')}
+                                 'future','future_time','iv','atm','straddle','daily','move','vix')}
     data['vwap'] = (m.get('futures_metrics') or {}).get('vwap')
     data['sessions'] = count
     if m['quality']=='LIVE':

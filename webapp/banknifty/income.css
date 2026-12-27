@@ -1,0 +1,27 @@
+#bankTabs{display:flex;gap:5px;flex-wrap:wrap;padding:6px;border:1px solid #cfe3e6;background:#fff;border-radius:12px}
+#bankTabs button{min-height:36px;flex:1 1 auto}
+#bankTabs button[aria-pressed=true],#incomeModes button[aria-pressed=true]{background:#07695f;color:#fff;border-color:#07695f}
+#incomePane,#incomePlan,#incomeComparison,#modeStats,#dryPanel{background:white;border:1px solid #c6dee1;border-radius:12px;padding:12px;margin:8px 0}
+#incomePane{background:#f5fbfb}
+#incomePane h3{margin:0 0 8px}
+#incomeModes{display:grid;grid-template-columns:repeat(3,1fr);gap:3px}
+#incomeModes button{font-size:clamp(10px,.8vw,12px);padding:9px 2px;color:#124450;background:white;border:1px solid #b9d4d6}
+#incomeModes button:hover{border-color:#066962}
+#incomePane[aria-busy=true]{opacity:.75;pointer-events:none}
+#incomeGoal,#fitNote{font-size:12px;color:#39566c;line-height:1.45}
+#incomeOptions,#incomeAdvice{margin-top:8px;font-size:12px;color:#28526a}
+#incomeOptions label{display:block;margin:5px 0}
+#incomeOptions input{width:100%}
+#fitCompare,#fitScan{flex:1;font-size:12px}
+#incomePlan summary,#incomeComparison summary{color:#15535b;font-weight:600}
+#incomeComparison table td{vertical-align:top}
+.incomeLabel{display:block;padding:8px;background:#e2f3ef;color:#045e54;font-weight:700;border-radius:7px}
+#dryPanel{border-top:3px solid #b97818;scroll-margin-top:110px}
+#dryPanel .quickGates{grid-template-columns:repeat(auto-fit,minmax(180px,1fr))}
+#dryLogs .scroll{max-height:450px;overflow:auto}
+#dryLogs th{position:sticky;top:0;background:#eef6f7}
+#dryLogs pre{max-width:450px;white-space:pre-wrap}
+#dryLogs strong{font-size:11px;color:#965503}
+#bestBasket,#incomePane,#incomeComparison{scroll-margin-top:110px}
+#bankPnl,#bankMarket,#bankLogs,#bankHistory{line-height:1.45}
+@media(max-width:500px){#incomeModes{grid-template-columns:1fr}#incomePane{padding:8px}#bankTabs button{flex:1 1 40%}}

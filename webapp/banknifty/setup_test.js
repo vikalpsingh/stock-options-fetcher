@@ -11,7 +11,7 @@
   bar.className='row';
   tabs.after(bar);
   bar.append(el('testSelected'),notice);
- }else tabs.append(el('testSelected'),notice);
+ }else el('bankSettings').append(el('testSelected'),notice);
  let opened=null,review=null,source=null;
  const editor=el('testEditor');
  const fields=['testPh','testPs','testCs','testCh'];

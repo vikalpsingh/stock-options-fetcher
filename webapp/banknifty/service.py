@@ -49,7 +49,7 @@ def prepare_research(m):
 def policy_from(body):
     raw=body.get('policy',{})
     require(isinstance(raw,dict),'Invalid policy')
-    return {k:raw[k] for k in ('holding','auto','basis','value','capital','stop','lots','manual_trend','risk','revision','configured','positional','serial') if k in raw}
+    return {k:raw[k] for k in ('holding','auto','basis','value','capital','stop','lots','manual_trend','risk','revision','configured','positional','serial','income_id') if k in raw}
 
 
 def check_fresh(candidate,now):
@@ -61,7 +61,46 @@ def check_fresh(candidate,now):
 
 
 @traced
-def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=None,*,permit=None,owned=None,desk=BANK):
+def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=None,*,permit=None,owned=None,desk=BANK,hcredit=False):
+    if hcredit:
+        require(desk==BANK and action in ('scan','preview','review','enter','countdown','cancel-countdown',
+                'monitor','close','history','modify','cancel-entry','mtm','test','chart-history'),'Invalid HCredit action.')
+        if action=='test':
+            require(body.get('mode')=='TEST','Choose TEST.')
+            from .hcredit import simulate
+            return simulate(path,account,body,kite,master,config,cache,clock)
+        if action in ('scan','preview','review') and not owned:
+            body={k:body[k] for k in ('mode','expiry','symbols','settings','gap_settings','smart_grid','dynamic','selection','edge_archive') if k in body}
+        if action in ('enter','countdown','cancel-countdown','close','modify','cancel-entry') or (action=='mtm' and body.get('id')):
+            from .live import LiveJournal
+            db=LiveJournal(path,account) if body.get('mode')=='LIVE' else Journal(path,account)
+            row=db.get(db.owner,body['id'])
+            require(row and row['preview'].get('hcredit') and not body.get('wing'),'Select an owned HCredit basket.')
+
+            if action in ('mtm','close'):
+                require(body.get('expiry')==row['preview']['expiry'],'Basket expiry changed. Refresh positions.')
+
+        if action=='monitor':
+            from .live import LiveJournal
+            store=LiveJournal(path,account) if body.get('mode')=='LIVE' else Journal(path,account)
+            if not any(r['preview'].get('hcredit') for r in store.active()):
+                from app_time import get_quote_age_seconds
+                q=kite.quote([BANK.spot]).get(BANK.spot,{})
+                age=get_quote_age_seconds(q,clock()) if q else None
+                return dict(active=[],spot=q.get('last_price') if age is not None and -1<=age<=15 else None)
+    if action=='income-settings' and desk==BANK:
+        from .income import preferences as income_preferences
+        require('test_run_id' not in body,'Invalid settings request.')
+        return income_preferences(Journal(path,account,desk),body.get('save'))
+    if action=='dry-run':
+        from .dry_run import execute
+        require(desk==BANK and body.get('mode')=='TEST','BANKNIFTY test mode required.')
+        return execute(path,account,body,kite,master,config,cache,clock)
+    require('test_run_id' not in body and not str(body.get('id','')).startswith('TEST-'),
+            'Test runs cannot access trading actions.')
+    if desk==BANK and action=='connectivity':
+        from .quick import connectivity
+        return connectivity(kite,master,body,clock)
     if action=='test-mtm':
         from .market import test_basket_marks
         return test_basket_marks(kite,master,body.get('symbols'),desk,clock)
@@ -71,7 +110,14 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
     if action=='holdings' and desk==BANK:
         # Independent of expiry selection, entry permission and option scan availability.
         from .status import holdings
-        return holdings(kite,master,clock)
+        from .status import exposure
+        from .live import LiveJournal
+        result=holdings(kite,master,clock)
+        try:
+            result['exposure']=exposure(result['rows'],LiveJournal(path,account).active())
+        except Exception:
+            result['exposure']=[]
+        return result
     if desk==BANK and action in ('review','enter'):
         from .alerts import entry_controls
         require(not entry_controls(path,account)['manual_paused'],'Manual BANKNIFTY entries are paused.')
@@ -91,6 +137,22 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
     research=(action in ('scan','preview') and owned is None and
               get_nse_market_session(clock())['status']=='MARKET_CLOSED')
     live=mode=='LIVE' and not research
+    if desk==BANK and action in ('countdown','cancel-countdown'):
+        from .live import LiveJournal
+        store=LiveJournal(path,account) if live else Journal(path,account,desk)
+        row=store.owned(body['id']) if live else store.get(store.owner,body['id'])
+        require(row['mode']==mode and row['state']=='REVIEW' and row['preview'].get('quick')
+                and not row.get('basket_consent') and not row.get('withdrawn'),'Expired basket review.')
+        if action=='cancel-countdown':
+            row['withdrawn']=True
+        else:
+            require(not row.get('countdown') and body.get('ack') is True and
+                    (not row['preview'].get('live_test_day') or body.get('test_ack') is True),'Confirm the displayed basket.')
+            if live:
+                require(permit(True)==row.get('binding'),'Kite identity changed.')
+            row['countdown']=clock().isoformat()
+        store.save(row)
+        return dict(state='CANCELLED' if row.get('withdrawn') else 'COUNTDOWN')
     if live:
         from .live import Coordinator,verify_positions
         def reprice(row):
@@ -98,13 +160,26 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
             request=dict(mode='LIVE',symbols=c['symbols'],expiry=c['expiry'],policy=c['policy'])
             listing=master or cache('kite:instruments:NFO',lambda:kite.instruments('NFO'),300)
             return dispatch(path,account,'preview',request,kite,listing,config,cache,clock,
-                            permit=permit,owned=row,desk=desk)['selected']
+                            permit=permit,owned=row,desk=desk,hcredit=bool(c.get('hcredit')))['selected']
         coord=Coordinator(path,account,kite,clock,permit,reprice,desk)
         if desk==BANK and action in ('pair-review','pair-submit','pair-status'):
             from .status import manual_pair
             return manual_pair(path,account,action,body,kite,master,clock,coord)
         if action=='history':
             return history(coord.repo,clock())
+        if desk==BANK and action=='cancel-entry':
+            from .wing import cancel_entries
+            from .reprice import PENDING
+            from trade_protected_execution import reconcile_basket
+            row=coord.repo.owned(body['id'])
+            require(body.get('ack') is True and row.get('binding')==coord.identity and row.get('approval_v6')
+                    and row['state'] in PENDING and not row.get('amendment') and not row.get('exit_reason'),
+                    'Review pending entry and confirm cancellation.')
+            row=coord.repo.save(dict(row,entry_stop='Entry stopped by user · verify pending orders and remaining fills'))
+            row=reconcile_basket(coord.repo,coord.repo.owner,row['id'],coord.broker)
+            if row['state'] in PENDING:
+                row=cancel_entries(coord,row,entry_only=True)
+            return dict(state=row['state'])
         if action=='modify':
             from .reprice import modify
             return modify(coord,body['id'],body)
@@ -114,9 +189,13 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
             return dict(id=row['id'],state=row['state'],
                         status=dict(state=row['state'],orders=order_status(row),serial=bool(row.get('serial_consent'))))
         if action=='mtm':
-            return dict(active=[coord.view(row) for row in coord.repo.active()])
+            return dict(active=[coord.view(row) for row in coord.repo.active()
+                                if not hcredit or row['preview'].get('hcredit') and
+                                (not body.get('id') or row['id']==body['id'])])
         if action in ('monitor','close'):
             rows=coord.repo.active()
+            if hcredit:
+                rows=[r for r in rows if r['preview'].get('hcredit')]
             if action=='monitor' and body.get('exits_only'):
                 rows=[r for r in rows if r.get('background_exit') and
                       (r.get('exit_reason')=='MANUAL' or r.get('closing_wing'))]
@@ -130,7 +209,10 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
                         output.append(coord.view(row))
                         continue
                     current=coord.advance(row['id'],action=='close',body.get('wing') if action=='close' else None,body.get('background_exit') is True,
-                                          serial_id=body.get('serial_id') if action=='monitor' else None)
+                                          serial_id=body.get('serial_id') if action=='monitor' else None,
+                                          hc_depth=hcredit and action=='close' and body.get('depth') is True,
+                                          hc_close=body if hcredit and action=='close' else None,
+                                          hc_auto=body.get('hc_auto') if hcredit and action=='monitor' else None)
                     output.append(coord.view(current))
                 except Exception as exc:
                     import logging
@@ -139,6 +221,8 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
                     current=coord.repo.owned(row['id'])
                     item=mark(current,{},clock())
                     item['serial']=current['preview']['policy'].get('serial') is True
+                    if hcredit and str(exc)=='Closing limits moved. Review updated prices.':
+                        raise
                     item['reason']='Verify Kite orders and positions before continuing. No blind retries.'
                     output.append(item)
             return dict(active=output)
@@ -152,12 +236,16 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         from .journal import mark
         from .market import quotes
         rows=repo.active()
+        if hcredit:
+            rows=[r for r in rows if r['preview'].get('hcredit') and
+                  (not body.get('id') or r['id']==body['id'])]
         book=quotes(kite,[desk.spot]+['NFO:'+l['payload']['tradingsymbol'] for r in rows for l in r['legs']])
         return dict(active=[mark(row,book,clock()) for row in rows])
     if action in ('monitor','close'):
         if action=='close':
             require(body.get('ack') is True and body.get('id'),'Confirm close of the entire PAPER basket.')
-        return dict(active=monitor(repo,kite,clock,body.get('id') if action=='close' else None,body.get('wing')))
+        return dict(active=monitor(repo,kite,clock,body.get('id') if action=='close' else None,body.get('wing'),
+                                   hc_auto=body.get('hc_auto') if hcredit and action=='monitor' else None))
     require(action in ('scan','preview','review','enter','advisor'),'Unknown BANKNIFTY action')
     expiry=body.get('expiry')
     symbols=body.get('symbols')
@@ -167,6 +255,32 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         original=repo.get(repo.owner,body['id'])['preview']
         expiry,symbols,policy=original['expiry'],original['symbols'],original['policy']
     saved=preferences(repo)
+    dynamic=None
+    if hcredit and action in ('review','enter') and not owned:
+        dynamic=policy.get('hc_dynamic') if action=='enter' else body.get('selection')
+        if dynamic is not None:
+            require(not live and body.get('mode')=='PAPER' and isinstance(dynamic,dict)
+                    and dynamic.get('day')==clock().date().isoformat(),'Dynamic review requires today’s PAPER scan.')
+    hc=None
+    if hcredit or policy.get('hcredit'):
+        from .hcredit import settings,expiries
+        stored=owned['preview'] if owned else original if action=='enter' else None
+        hc=settings(dynamic['settings'] if dynamic is not None and stored else
+                    stored['hcredit'] if stored else body.get('settings',{}))
+        options=expiries(master,clock().date(),hc)
+        if not expiry and action=='scan' and isinstance(body.get('dynamic'),dict) and body['dynamic'].get('holding')=='POSITIONAL':
+            options.sort(key=lambda e:not 21<=e['days']<=35)
+        expiry=expiry or options[0]['expiry']
+        require(any(e['expiry']==expiry for e in options),'Select a subsequent listed monthly expiry.')
+        policy=stored['policy'] if stored else dict(hcredit=hc,lots=hc['lots'],holding='POSITIONAL',
+            basis='PCT_MAX_NET',value=hc['target'],auto=False,revision=saved['revision'],
+            risk=saved['settings'].get('risk',{}))
+        if dynamic is not None:
+            policy=dict(policy,serial=False)
+        if hc['smart']:
+            from .strategy_action_recommendation_service import settings as risk_settings
+            policy=dict(policy,serial=True,gap_settings=risk_settings(
+                policy.get('gap_settings') if stored else body.get('gap_settings')))
     if saved['revision'] and not owned and policy.get('revision')!=saved['revision']:
         raise ValueError('Strategy settings changed. Reload BANKNIFTY and review again.')
     if owned and owned['state']=='REVIEW':
@@ -179,9 +293,18 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         require(risk==prior,'Save revised strategy settings before order review.')
     if 'risk' in policy or saved['revision'] and not owned or policy.get('positional'):
         policy['risk']=risk
+    income_search=desk==BANK and action=='scan' and body.get('best_fit') is True
+    if income_search:
+        from .income import preferences as income_preferences
+        income_settings=income_preferences(repo)['settings']
+        require(policy.get('positional') is True and not policy.get('serial'),'Best-Fit uses hedge-first entry.')
+        body=dict(body,history_settings=dict(years=income_settings['years'],sessions=income_settings['horizon'],percentile=90))
+    if 'income_id' in policy:
+        require(desk==BANK and policy.get('positional') is True and not policy.get('serial')
+                and isinstance(policy['income_id'],str) and action in ('preview','review','enter'),'Invalid research reference.')
     positional=policy.get('positional') is True
     if policy.get('serial') is True:
-        require(desk==BANK and positional,'Optimized entry requires a BANKNIFTY positional condor')
+        require(desk==BANK and (positional or hc and hc['smart']),'Optimized entry requires a BANKNIFTY positional condor')
     premium_search=positional and bank_auto_width(desk,risk)
     if positional:
         from .condor import sessions, annotate, score, BANDS
@@ -195,6 +318,10 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         dates=universe(master,clock().date(),desk=desk)[0]
         if expiry not in dates:
             return dict(expired=expiry,dates=dates)
+    desk_view=desk==BANK and action=='scan' and body.get('desk_view') is True
+    if desk_view:
+        from .market_risk import participation, desk_signal
+        bank_weights=participation(kite,get_nse_market_session(clock()),clock,cache)
     history_data=None
     if positional and action=='scan':
         from .market import universe
@@ -208,7 +335,7 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         except Exception:
             history_data=None
     try:
-        m,positions,orders,book=market(kite,master,expiry,cache,clock,desk,config.get('nifty_weights'),include_long=action=='scan')
+        m,positions,orders,book=market(kite,master,expiry,cache,clock,desk,config.get('nifty_weights'),include_long=action=='scan',**({'week_chart':True} if hc and (action=='scan' or dynamic) else {}))
         if research:
             require(m['session']['status']=='MARKET_CLOSED','Session changed. Refresh the basket.')
             prepare_research(m)
@@ -239,6 +366,16 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
             c['margin']=indicative_margin(kite,c)
         c['target']=target_amount(policy,c['credit'],c['margin'],c['costs'])
     active=repo.active()
+    if desk==BANK and not research and (hc or policy.get('serial') is not True) and (
+            hc or income_search or (owned and owned['preview'].get('quick')) or
+            (not owned and (action in ('review','enter') or action=='preview' and body.get('quick') is True))):
+        import os
+        from nifty3.capital import finite
+        deterioration=finite(os.getenv('BN_MAX_CREDIT_DROP_INR','0'))
+        partial=finite(os.getenv('BN_PARTIAL_RISK_INR','25000'))
+        require(deterioration is not None and deterioration>=0 and partial and partial>0,'Invalid BANKNIFTY execution limits')
+        m.update(quick=True,max_drop=deterioration,partial_cap=partial,entry_seconds=max(1,min(90,int(os.getenv('BN_ENTRY_SECONDS','75')))),
+                 hedge_seconds=max(1,min(90,int(os.getenv('BN_HEDGE_SECONDS','60')))))
     if live:
         if owned:
             if owned.get('amending'):
@@ -262,7 +399,20 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
     m.update(portfolio(master,positions,orders,book,now,account,ledger.position_allocations(account,'LIVE'),
                        config,0 if live and desk==PLUS else sum(r['preview']['loss'] for r in active),desk.symbol,
                        separate=separate))
-    if action in ('scan','preview','review') and not owned:
+    if desk==PLUS and action in ('scan','preview') and not owned and not m.get('cached') and not m.get('account_missing'):
+        from .status import exposure
+        from .live import LiveJournal
+        try:
+            m['reconciliation']=exposure(m['positions'],LiveJournal(path,account,PLUS).active())
+        except Exception:
+            m['reconciliation']=None
+    if hc:
+        from .hcredit import attach_future
+        attach_future(m,master,book,clock(),hourly=hc['hourly'])
+        m['hcredit']=True
+        if hc['smart'] and not live:
+            m['entry_seconds']=hc['timeout']
+    if not hc and action in ('scan','preview','review') and not owned:
         from .weekend import snapshot as weekend_snapshot
         try:
             requested=set(symbols) if action=='review' and isinstance(symbols,list) else set(m['chain'])
@@ -302,6 +452,12 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         funds={} if m.get('cached') else kite.margins()['equity']
         if funds.get('enabled') is True:
             m.update(margin=funds['net'],funds=funds['available']['live_balance'])
+            if m.get('quick'):
+                m['collateral']=finite(funds['available'].get('collateral'))
+                m['debits']=finite((funds.get('utilised') or {}).get('debits'))
+                cash=finite(funds['available'].get('cash'))
+                if cash is not None and finite(m['funds']) is not None:
+                    m['cash']=min(cash,m['funds'])
     except Exception:
         m['blocks'].append('Kite funds unavailable')
     m['watch_suggestion']=directional_side(m['regime']) if research or m['quality']=='LIVE' else None
@@ -314,6 +470,10 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         test_day=None
     if test_day and coord.repo.test_used(test_day):
         m['blocks'].append(desk.title+' LIVE TEST already attempted today. Reconcile in '+('P&L' if desk==BANK else 'Positions')+'.')
+    margin_source=kite
+    if hc and action=='scan' and body.get('dynamic') is not None:
+        from .hcredit_dynamic import MarginSnapshot
+        margin_source=MarginSnapshot(kite)
     def price(c):
         if separate:
             c.update(separate_positions=True,separate_reserve=m['separate_reserve'])
@@ -327,7 +487,13 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
             if 'condor_sessions' not in m:
                 m['condor_sessions']=sessions(now.date(),m['expiry'],True)
             c['entry_sessions']=m['condor_sessions']
-            entry_window(c,c['entry_sessions'])
+            if hc:
+                if not c['entry_sessions']:
+                    c['blocks'].append('Trading calendar unverified through expiry')
+                if c['stage_loss']>c['stage_cap']:
+                    c['blocks'].append('Intermediate exposure exceeds the basket risk limit')
+            else:
+                entry_window(c,c['entry_sessions'])
             if research:
                 target=target_amount(policy,c['credit'],None,c['costs'])
                 if target is not None and (target<=0 or target>c['profit']):
@@ -362,15 +528,27 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         c['regime']=m['regime']
         if research:
             c.update(eligible=False,risk_lots=None,target=target_amount(policy,c['credit'],None,c['costs']))
+            if desk==PLUS and (not c['target'] or not 0<c['target']<=c['profit']) and not any('TARGET NOT FEASIBLE' in b for b in c['blocks']):
+                c['blocks'].append('TARGET NOT FEASIBLE · check maximum net profit after costs')
             return c
         c['stress']=stress_candidate(m,c)
-        checked=check_fresh(margin_check(kite,m,c),clock())
+        checked=check_fresh(margin_check(margin_source,m,c),clock())
+        if m.get('quick'):
+            try:
+                at=clock()
+                require(-1<=(at-timestamp(m['spot_time'])).total_seconds()<=15 and
+                        all(-1<=(at-timestamp(l['last_trade'])).total_seconds()<=15 for l in c['legs']),
+                        'Expired quote')
+            except (ValueError,KeyError,TypeError):
+                checked['blocks'].append('Stale spot or option LTP. Refresh prices.')
+                checked['quick']['checks'].update(otm='UNAVAILABLE',profit='UNAVAILABLE')
+                checked['eligible']=False
         if (clock()-timestamp(m['asof'])).total_seconds()>15:
             checked['blocks'].append('Market snapshot expired')
             checked.update(eligible=False,pop=None,pop_source=None)
         return checked
     def lot_options(c):
-        if not body.get('check_lots') or owned or research or action not in ('preview','scan'):
+        if m.get('quick') or not body.get('check_lots') or owned or research or action not in ('preview','scan'):
             return
         allowed=[]
         for count in range(1,5):
@@ -388,6 +566,64 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
                 continue
         check_fresh(c,clock())
         c['allowed_lots']=allowed if (clock()-timestamp(m['asof'])).total_seconds()<=15 else []
+    if hc:
+        from .hcredit import discover,PremiumBalanceStrikeEngine,qualify
+        if action=='scan':
+            report=discover(m,hc,policy,price,book,master,options,margin_source)
+            try:
+                from .strategy_action_recommendation_service import assess
+                report['intelligence']=assess(m,report,hc,body.get('gap_settings'),kite,book,cache,clock(),active)
+            except Exception as exc:
+                # Advisory data must never disable the normal desk or position exits.
+                import logging
+                logging.getLogger(__name__).warning('HCREDIT_RESEARCH_UNAVAILABLE type=%s',type(exc).__name__)
+                report['intelligence']=None
+            if hc['smart']:
+                from .hcredit_optimizer import check_market
+                choice=report['candidates'][hc['method']]
+                if choice.get('eligible'):
+                    choice['blocks'].extend(check_market(choice,m,report['intelligence']))
+                    choice['eligible']=not choice['blocks']
+            if body.get('smart_grid') is not None:
+                from .hcredit_optimizer import grid
+                report['optimizer']=grid(m,hc,policy,price,report['intelligence'],body['smart_grid'],clock)
+            if body.get('dynamic') is not None:
+                from .hcredit_dynamic import evaluate_desk
+                from .hcredit_history import archive_cache
+                try:
+                    archive=body.get('edge_archive')
+                    require(archive is None or mode=='PAPER','Load archive in PAPER only')
+                    evidence=archive_cache(repo,archive,clock(),hc)
+                    report['dynamic'],_=evaluate_desk(m,report['intelligence'],hc,policy,price,
+                        body['dynamic'],clock,evidence['scores'])
+                    report['dynamic']['history']=evidence['summary']
+                    if archive is not None:
+                        report['dynamic']['validation']=evidence['scores']
+                except Exception as exc:
+                    import logging
+                    logging.getLogger(__name__).warning('HC_DYNAMIC_UNAVAILABLE type=%s',type(exc).__name__)
+                    report['dynamic']=dict(regime='UNCERTAIN',action='NO_TRADE',rows=[],top=[],selected=None,
+                        reasons=[str(exc) if isinstance(exc,ValueError) else 'Incomplete market or archive evidence'])
+            return report
+        if dynamic is not None:
+            from .hcredit_dynamic import evaluate_desk
+            from .hcredit_history import archive_cache
+            from .strategy_action_recommendation_service import assess
+            require(dynamic.get('symbols')==symbols and dynamic.get('lots') in range(1,hc['lots']+1),
+                    'Refresh the recommended basket.')
+            info=assess(m,None,hc,dynamic['gap'],kite,book,cache,clock(),[])
+            result,c=evaluate_desk(m,info,hc,policy,price,dynamic['options'],clock,
+                                   archive_cache(repo,None,clock(),hc)['scores'],dynamic)
+            require(c and c['eligible'],'Dynamic selection blocked. Refresh strategy and review.')
+            if action=='review':
+                return dict(selected=c,review=repo.review(c))
+            row=start(repo,body['id'],c,clock(),body.get('serial_ack'))
+            return dict(id=row['id'],state=row['state'])
+        require(symbols==PremiumBalanceStrikeEngine(m,hc).legs(hc),'Strike discovery changed. Refresh and review.')
+    if income_search:
+        from .income import compare
+        report=compare(repo,m,policy,income_settings,price,m.get('condor_history'),clock)
+        return dict(market=m,income=report)
     if action in ('preview','review','enter'):
         if action=='preview' and body.get('derive'):
             policy['configured']=True
@@ -402,13 +638,39 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         else:
             require(isinstance(symbols,list),'Select contracts first.')
             c=price(evaluate(m,symbols,policy))
+        if hc:
+            qualify(c,m,hc)
+            if hc['smart'] and c['eligible']:
+                from .hcredit_optimizer import check_market
+                from .strategy_action_recommendation_service import assess
+                info=assess(m,None,hc,policy['gap_settings'],kite,book,cache,clock(),[])
+                c['blocks'].extend(check_market(c,m,info))
+                c['eligible']=not c['blocks']
+            if action=='review':
+                from .hcredit import curves
+                c['curves']=curves(c,m)
+            if live and not research:
+                # HCredit asks for current limits. Do not submit a snapshot that aged
+                # during staged funding calls, even within the desk's 15-second TTL.
+                at=clock()
+                if c.get('future_fly') and not -1<=(at-timestamp(c['future_fly']['at'])).total_seconds()<=5:
+                    c['eligible']=False
+                    c['blocks'].append('Refresh same-expiry futures quote before entry.')
+                if any(not -1<=(at-timestamp(l['asof'])).total_seconds()<=5 for l in c['legs']):
+                    c['eligible']=False
+                    c['blocks'].append('Depth older than five seconds. Refresh before entry.')
         if research:
             research_margin(c)
+        if 'income_id' in policy:
+            from .income import attach
+            attach(repo,c,m)
         if action=='enter':
             row=start(repo,body['id'],c,clock(),body.get('serial_ack'))
             return dict(id=row['id'],state=row['state'])
         lot_options(c)
         review=(coord.review(c) if live else repo.review(c)) if action=='review' and c['eligible'] else None
+        if hc:
+            return dict(selected=c,review=review)
         return dict(selected=c,review=review,market=m)
     policy.pop('manual_trend',None)
     selection=body.get('side') if body.get('find') is True else None
@@ -480,6 +742,25 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
             m['selection_notes'].append('Unverified session calendar · research only')
         if research and not premium_search:
             candidates['BOTH'].sort(key=lambda c:ranking_key(m,c))
+    if desk==PLUS and action=='scan':
+        from .edge import assess
+        weights=m.get('weights') or {}
+        breadth=dict(up=weights.get('positive'),down=weights.get('negative')) if weights.get('count')==50 else {}
+        advisory=dict(m,desk_signal=dict(decision=m.get('intelligence'),breadth=breadth))
+        for c in all_candidates:
+            c['edge']=assess(c,advisory,config)
+    if desk_view:
+        pick=max((c for c in relevant if c['eligible']),key=preference,default=None)
+        try:
+            m['desk_signal']=desk_signal(m,bank_weights,clock(),config,pick)
+        except Exception:
+            m['desk_signal']=None
+        from .edge import assess
+        for c in all_candidates:
+            try:
+                c['edge']=assess(c,m,config)
+            except (ArithmeticError,KeyError,ValueError,TypeError):
+                c['edge']=None
     if research:
         eligible=[c for c in relevant if (not positional or (m['condor_sessions'] or 0)>(0 if desk==PLUS else 20))
                   and (not positional or desk!=PLUS or (c['aligned'] and c['profit']>=risk['min_credit']))

@@ -1,5 +1,5 @@
 main{padding:8px 14px}
-main>section{padding:12px 15px;margin:6px 0;max-height:70dvh;overflow:auto;scrollbar-gutter:stable}
+main>section{padding:12px 15px;margin:6px 0;min-width:0}
 main>section[hidden],#steps{display:none}
 main>nav{margin:0 0 6px;padding:4px;gap:3px}
 main>nav a{padding:4px;font-size:12px}
@@ -37,3 +37,23 @@ main button,main input,main select{padding:6px 9px}
 #marketBasket .row{flex-wrap:wrap;gap:6px 16px;margin:4px 0}
 #marketBasket .metrics{grid-template-columns:repeat(5,minmax(0,1fr));gap:6px}
 @media(max-width:760px){#marketBasket .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}#marketOrder{width:100%}}
+
+#plusPulse{flex:1 1 45%;font-size:12px;color:#085f5d}
+#plusSettings{background:white;padding:7px 12px;border-radius:8px;margin-bottom:8px}
+#plusSettings>summary{font-weight:650}
+#plusBest{width:100%;padding:12px;margin:0 0 5px}
+#deskPick #configuration>.grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+#deskPick #configuration label{display:grid;align-content:start}
+#deskPick #configuration>details,#deskPick>details,#deskPlot>details{margin:7px 0;border-top:1px solid #d4e4e9;padding:6px 0}
+#deskPick #saveConfig{background:white;color:#065957;border:1px solid #a2caca;margin:2px 0}
+#deskPick #configuration #generateCondor{background:#e9f4f4;color:#075f5a}
+#deskPick #configuration .grid select{width:100%}
+#deskPick #configuration,#deskPick .note,[role=tabpanel]{overflow-wrap:anywhere;min-width:0}
+#deskPick #bestBasket .metrics{grid-template-columns:repeat(2,minmax(0,1fr))}
+#deskPick .alignCard{border-left:3px solid #158577;background:#eff7f7;padding:9px;margin:7px 0}
+#plusView0 .spreadPair{align-items:start}
+#plusView0 #movement{margin-top:9px}
+#plusView0 #deskPlot{overflow:hidden}
+#deskPick #configuration>.grid>label:nth-child(2){grid-row:auto;grid-column:auto}
+#plusView0 #deskPick section{overflow-wrap:anywhere}
+@media(max-width:550px){#plusTabs{grid-template-columns:repeat(2,1fr)}#deskBoard{display:block}#deskHeader{gap:5px}#plusPulse{flex-basis:100%}#deskPick .row>*{max-width:100%}}

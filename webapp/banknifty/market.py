@@ -52,9 +52,12 @@ def universe(master, today, expiry=None, desk=BANK):
     return choices,expiry,rows,sorted(futures,key=lambda r:r['expiry'])
 
 
-def frames(kite,token,now,cache):
+def frames(kite,token,now,cache,bank=False,week_chart=False):
     result={}
-    for frame,minutes,days in [('day',1440,430),('60minute',60,45),('15minute',15,24),('5minute',5,10)]:
+    intervals=[('day',1440,430),('60minute',60,45),('15minute',15,24),('5minute',5,10)]
+    if bank:
+        intervals.append(('30minute',30,30))
+    for frame,minutes,days in intervals:
         try:
             raw=cache(f'bn:{token}:{frame}:{now.date()}',lambda: historical(kite,token,now-timedelta(days=days),now,frame),30)
             series=technical(raw,now,frame)
@@ -62,6 +65,10 @@ def frames(kite,token,now,cache):
             closes=[r['close'] for r in bars]
             if len(bars)<20:
                 continue
+            if bank:
+                from chart_overlays import hull
+                for bar,value in zip(bars,hull(closes)):
+                    bar['hma55']=value
             stats=indicators(raw,now,minutes if frame!='day' else 960)['values']
             for r,a,b,c in zip(bars,ema(closes,20),ema(closes,50),ema(closes,200)):
                 r.update(e20=a,e50=b,e200=c)
@@ -69,6 +76,9 @@ def frames(kite,token,now,cache):
             gap=(stats.get('plus_di') or 0)-(stats.get('minus_di') or 0)
             bias='BULL' if gap>0 and closes[-1]>bars[-1]['e20'] else 'BEAR' if gap<0 and closes[-1]<bars[-1]['e20'] else 'MIXED'
             result[frame]=dict(bars=bars if frame=="day" else bars[-180:],values=stats,bias=bias,asof=series['asof'])
+            if week_chart:
+                cutoff=bars[-1]['time']-7*86400
+                result[frame]['week']=[b for b in bars if b['time']>cutoff]
         except Exception:
             result[frame]=dict(bars=[],values={},bias='MISSING',asof=None)
     return result
@@ -127,7 +137,7 @@ def test_basket_marks(kite, master, symbols, desk, clock):
     return dict(marks=marks,checked=now.isoformat(),regular=regular)
 
 
-def market(kite,master,expiry,cache,clock,desk=BANK,weight_source=None,*,include_long=False):
+def market(kite,master,expiry,cache,clock,desk=BANK,weight_source=None,*,include_long=False,week_chart=False):
     now=clock()
     dates,expiry,options,futures=universe(master,now.date(),expiry,desk)
     anchor=kite.quote([desk.spot]).get(desk.spot,{})
@@ -144,7 +154,7 @@ def market(kite,master,expiry,cache,clock,desk=BANK,weight_source=None,*,include
             import logging
             logging.getLogger(__name__).warning('NIFTY_PLUS_LONG_HISTORY type=%s',type(exc).__name__)
         now=clock()
-    series=frames(kite,anchor['instrument_token'],now,cache)
+    series=frames(kite,anchor['instrument_token'],now,cache,bank=include_long,**({'week_chart':True} if week_chart else {}))
     future=futures[0] if futures else None
     fb=[]
     if future:
@@ -165,7 +175,7 @@ def market(kite,master,expiry,cache,clock,desk=BANK,weight_source=None,*,include
     from .nifty_plus import VIX, weights, evidence
     constituents=weights(weight_source,now) if desk==PLUS else SAMPLE
     keys=[desk.spot]+['NSE:'+s for s in constituents]+['NFO:'+r['tradingsymbol'] for r in options+futures+positions]
-    if desk==PLUS:
+    if desk==PLUS or include_long:
         keys.append(VIX)
     if positions:
         keys.extend('NFO:'+r['tradingsymbol'] for r in master if r.get('name') in ('NIFTY','BANKNIFTY') and r.get('instrument_type')=='FUT')
@@ -236,6 +246,10 @@ def market(kite,master,expiry,cache,clock,desk=BANK,weight_source=None,*,include
                 change=change(q),future_time=str(fq.get("timestamp") or ""),future=fq.get('last_price'),futures_metrics=metrics,forward=forward,iv=iv,atm=atm,
                 move=move,daily=spot*iv/100/sqrt(252) if iv else None,straddle=straddle,expiry=expiry,dte=dates[expiry],
                 dates=dates,chain=chain,frames=series,breadth=breadth,regime=classify(series,now))
+    if desk==BANK:
+        from .bank_evidence import valid_quote
+        context=book.get(VIX) or {}
+        result['vix']=finite(context.get('last_price')) if valid_quote(context,session,now) else None
     if desk==PLUS:
         result['long_frames']=longer
         evidence(result,book,now,weight_source)

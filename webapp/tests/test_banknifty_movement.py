@@ -42,6 +42,24 @@ def test_versioned_history(tmp_path,m):
         calculate(Journal(tmp_path/'movement.db','other'),{},None,[],lambda:NOW)
 
 
+def test_holding_and_expiry_statistics(tmp_path,m,monkeypatch):
+    class History(Feed):
+        def historical_data(self,token,start,end,interval):
+            return [dict(date=end-timedelta(days=i),open=99,close=100,low=98,high=105)
+                    for i in range(1840) if (end-timedelta(days=i)).weekday()<5]
+    client=History(m)
+    repo=Journal(tmp_path/'windows.db','demo')
+    monkeypatch.setattr('banknifty.condor.sessions',lambda *args:24)
+    r=calculate(repo,dict(years=5,sessions=15,percentile=85),client,client.master,lambda:NOW)
+    assert r['horizon']==15 and len(r['settlements'])==r['sessions']-24
+    assert r['worst_up']==pytest.approx(5)
+    cached=calculate(repo,dict(years=3,sessions=0,percentile=90),None,client.master,lambda:NOW)
+    assert cached['expiry_mode'] and cached['horizon']==24 and not any(cached['settlements'])
+    monkeypatch.setattr('banknifty.condor.sessions',lambda *args:None)
+    with pytest.raises(ValueError,match='Expiry sessions unavailable'):
+        calculate(repo,dict(sessions=0),None,client.master,lambda:NOW)
+
+
 def test_model_evidence_and_target():
     market=dict(quality='LIVE',iv=15,dte=30,forward=dict(price=50000))
     assert distribution(market)

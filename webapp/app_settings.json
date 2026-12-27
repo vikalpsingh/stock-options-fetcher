@@ -3,11 +3,11 @@
   "banknifty_deployment": {
     "Monika": {
       "account": "Monika",
-      "approval": "2026-12-23",
+      "approval": "2026-12-26",
       "binding": "8a80586628ebc0aae37cb5f30760ceb17341364d296ba4c65c662f8dad83f20f",
       "enabled": true,
-      "live_test_day": "2026-12-23",
-      "revision": 16,
+      "live_test_day": "2026-12-26",
+      "revision": 17,
       "separate_positions": true,
       "worker": true
     },
@@ -22,28 +22,14 @@
   },
   "eod_pnl_snapshot_scheduler": {
     "enabled": true,
-    "last_attempt_at": "2026-12-23T16:00:08+05:30",
-    "last_run_at": "23 Dec 2026 16:00:08 IST",
+    "last_attempt_at": "2026-12-25T23:58:54+05:30",
+    "last_run_at": "25 Dec 2026 23:58:54 IST",
     "last_success_date": "2026-12-23",
-    "message": "NSE market timestamp verified at 16:00:08 IST. Saved 12 P&L row(s) for Monika; monthly state GREEN; fresh positions allowed.",
+    "message": "EOD P&L not saved. NSE appears closed; latest market timestamp is 24 Dec 2026 17:35 IST.",
     "profile": "Monika",
-    "results": [
-      {
-        "account_id": "Monika",
-        "booked_mtd_pnl": 0.0,
-        "daily_realized_pnl": 0.0,
-        "daily_unrealized_pnl": -5160.75,
-        "fresh_positions_blocked": false,
-        "monthly_loss_limit": 200000.0,
-        "remaining_loss_budget": 200000.0,
-        "risk_mtd_pnl": -5160.75,
-        "risk_state": "GREEN",
-        "saved_rows": 12,
-        "trade_date": "2026-12-23"
-      }
-    ],
+    "results": [],
     "schedule_time": "16:00",
-    "status": "SAVED"
+    "status": "MARKET_CLOSED"
   },
   "etf_buy_amount": 10000.0,
   "home_tickers": [
@@ -455,9 +441,9 @@
     "enabled": true,
     "end_time": "15:15",
     "interval_minutes": 15,
-    "last_run_at": "23 Dec 2026 15:15:23 IST",
+    "last_run_at": "25 Dec 2026 15:15:14 IST",
     "last_slot": "15:15",
-    "last_slot_key": "2026-12-23:15:15",
+    "last_slot_key": "2026-12-25:15:15",
     "loss_limit_evaluations": [
       {
         "action": "NO_ACTION",
@@ -698,54 +684,14 @@
         "triggered": false
       }
     ],
-    "message": "NSE market timestamp verified at 15:15:23 IST. Missing BUY/SELL close orders placed: 0; loss/hard-stop overrides: 0; strict PE exits: 0; existing close orders skipped: 0; protected contracts skipped: 0; errors: 3.  Submission failed: BANKNIFTY27JAN66100CE: Multiple outstanding contract orders; reconcile duplicates before closing.; NIFTY27JAN26200CE: Opposite-side outstanding order requires reconciliation.; NIFTY27JAN26400CE: Opposite-side outstanding order requires reconciliation.. No automatic retry; reconcile broker orders before retrying. Proposed LIMIT details (not fill confirmation): BANKNIFTY27JAN60000PE: LIMIT 138.55 (BUY at 40% below min_ltp_average_price) [AUTO CLOSE COVER: BUY 30 BANKNIFTY27JAN60000PE at 138.55; 40% below min(LTP, average entry price); risk exits gated until trading DTE 9 or fewer. Average 357.25, fresh LTP 230.95. Probability state SAFE: Strike is comfortably outside expected move and touch probability is low.]; BANKNIFTY27JAN60300PE: LIMIT 157.35 (BUY at 40% below min_ltp_average_price) [AUTO CLOSE COVER: BUY 60 BANKNIFTY27JAN60300PE at 157.35; 40% below min(LTP, average entry price); risk exits gated until trading DTE 9 or fewer. Average 352.00, fresh LTP 262.30. Probability state SAFE: Strike is comfortably outside expected move and touch probability is low.]; BANKNIFTY27JAN61300PE: LIMIT 264.40 (BUY at 40% below min_ltp_average_price) [AUTO CLOSE COVER: BUY 150 BANKNIFTY27JAN61300PE at 264.40; 40% below min(LTP, average entry price); risk exits gated until trading DTE 9 or fewer. Average 447.31, fresh LTP 440.75. Probability state SAFE: Strike is comfortably outside expected move and touch probability is low.]; BANKNIFTY27JAN66100CE: LIMIT 120.55 (BUY at 40% below min_ltp_average_price) [AUTO CLOSE COVER: BUY 90 BANKNIFTY27JAN66100CE at 120.55; 40% below min(LTP, average entry price); risk exits gated until trading DTE 9 or fewer. Average 255.20, fresh LTP 201.00. Probability state SAFE: Strike is comfortably outside expected move and touch probability is low.]; NIFTY27JAN24800PE: LIMIT 56.95 (BUY at 50% below min_ltp_average_price) [AUTO CLOSE COVER: BUY 260 NIFTY27JAN24800PE at 56.95; NIFTY 50% below min(LTP, average entry price). Average 126.86, fresh LTP 113.90. Probability state SAFE: Strike is comfortably outside expected move and touch probability is low.]; NIFTY27JAN26200CE: LIMIT 83.00 (BUY at 50% below min_ltp_average_price) [AUTO CLOSE COVER: BUY 65 NIFTY27JAN26200CE at 83.00; NIFTY 50% below min(LTP, average entry price). Average 179.00, fresh LTP 166.05. Probability state SAFE: Strike is comfortably outside expected move and touch probability is low.]; NIFTY27JAN26400CE: LIMIT 56.70 (BUY at 50% below min_ltp_average_price) [AUTO CLOSE COVER: BUY 130 NIFTY27JAN26400CE at 56.70; NIFTY 50% below min(LTP, average entry price). Average 123.03, fresh LTP 113.45. Probability state SAFE: Strike is comfortably outside expected move and touch probability is low.] Aggressive risk exits downgraded to default passive close orders until trading DTE <= 9: BANKNIFTY27JAN60000PE (trading DTE 24), BANKNIFTY27JAN60300PE (trading DTE 24), BANKNIFTY27JAN61300PE (trading DTE 24), BANKNIFTY27JAN66100CE (trading DTE 24), NIFTY27JAN24800PE (trading DTE 24), +2 more. Passive close candidates: BUY 7, SELL 0.",
+    "message": "Intraday option close-order check authentication failed: open Kite Setup, confirm the active profile, and regenerate today's access token.",
     "order_count": 7,
     "paused_until": "",
     "pe_risk_evaluations": [],
     "profile": "Monika",
-    "results": [
-      {
-        "detail": "Matching pending close quantity preserved.. AUTO CLOSE COVER: BUY 30 BANKNIFTY27JAN60000PE at 138.55; 40% below min(LTP, average entry price); risk exits gated until trading DTE 9 or fewer. Average 357.25, fresh LTP 230.95. Probability state SAFE: Strike is comfortably outside expected move and touch probability is low.",
-        "order_id": "261223220086958",
-        "status": "SKIPPED_EXISTING",
-        "tradingsymbol": "BANKNIFTY27JAN60000PE"
-      },
-      {
-        "detail": "Matching pending close quantity preserved.. AUTO CLOSE COVER: BUY 60 BANKNIFTY27JAN60300PE at 157.35; 40% below min(LTP, average entry price); risk exits gated until trading DTE 9 or fewer. Average 352.00, fresh LTP 262.30. Probability state SAFE: Strike is comfortably outside expected move and touch probability is low.",
-        "order_id": "261223220086970",
-        "status": "SKIPPED_EXISTING",
-        "tradingsymbol": "BANKNIFTY27JAN60300PE"
-      },
-      {
-        "detail": "Matching pending close quantity preserved.. AUTO CLOSE COVER: BUY 150 BANKNIFTY27JAN61300PE at 264.40; 40% below min(LTP, average entry price); risk exits gated until trading DTE 9 or fewer. Average 447.31, fresh LTP 440.75. Probability state SAFE: Strike is comfortably outside expected move and touch probability is low.",
-        "order_id": "261223220086983",
-        "status": "SKIPPED_EXISTING",
-        "tradingsymbol": "BANKNIFTY27JAN61300PE"
-      },
-      {
-        "detail": "Multiple outstanding contract orders; reconcile duplicates before closing.",
-        "status": "ERROR",
-        "tradingsymbol": "BANKNIFTY27JAN66100CE"
-      },
-      {
-        "detail": "Matching pending close quantity preserved.. AUTO CLOSE COVER: BUY 260 NIFTY27JAN24800PE at 56.95; NIFTY 50% below min(LTP, average entry price). Average 126.86, fresh LTP 113.90. Probability state SAFE: Strike is comfortably outside expected move and touch probability is low.",
-        "order_id": "261223220156282",
-        "status": "SKIPPED_EXISTING",
-        "tradingsymbol": "NIFTY27JAN24800PE"
-      },
-      {
-        "detail": "Opposite-side outstanding order requires reconciliation.",
-        "status": "ERROR",
-        "tradingsymbol": "NIFTY27JAN26200CE"
-      },
-      {
-        "detail": "Opposite-side outstanding order requires reconciliation.",
-        "status": "ERROR",
-        "tradingsymbol": "NIFTY27JAN26400CE"
-      }
-    ],
-    "run_count_today": 22,
-    "run_date": "2026-12-23",
+    "results": [],
+    "run_count_today": 2,
+    "run_date": "2026-12-25",
     "start_time": "09:30",
     "status": "ERROR"
   },
@@ -777,7 +723,7 @@
         "recipient": ""
       },
       "BANKNIFTY_LIVE_ENABLED": true,
-      "KITE_ACCESS_TOKEN": "lrxP3xlPd7FJt6lPZHHN8cKq8cxh90EA",
+      "KITE_ACCESS_TOKEN": "PTMEQGhVNXvcMTCQlP14Cbk8BDxD6mgI",
       "KITE_API_KEY": "tnaa26kee3iza58w",
       "KITE_API_SECRET": "pk55c56ih0ak3pd6cfmk24z14yt22946",
       "KITE_CONFIRM_LIVE_ORDER": "YES",

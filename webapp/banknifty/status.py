@@ -75,6 +75,46 @@ def manual_pair(path,account,action,body,kite,instruments,clock,coord):
     return result
 
 
+def exposure(rows, baskets):
+    """Read-only reconciliation. Never transfer hedge ownership between baskets."""
+    from collections import defaultdict
+    from trade_protected_execution import basket_remaining
+    allocations=defaultdict(list)
+    for basket in baskets:
+        for leg in basket['legs']:
+            q=basket_remaining(basket,leg)
+            if q:
+                payload=leg['payload']
+                allocations[payload['tradingsymbol']].append((basket['id'],q if payload['transaction_type']=='BUY' else -q))
+    groups=defaultdict(list)
+    for row in rows:
+        groups[row['expiry'],row['product'],row['kind']].append(row)
+    reports=[]
+    for (expiry,product,kind),legs in groups.items():
+        if not expiry or kind not in ('CE','PE') or not all(l['strike'] for l in legs):
+            reports.append(dict(expiry=expiry,summary='Unverified contract metadata'))
+            continue
+        # Sweep from the far wing inward. Each protective unit is spent at most once.
+        free=unmatched=0
+        residual=[]
+        for leg in sorted(legs,key=lambda l:l['strike'],reverse=kind=='CE'):
+            q=leg['qty']
+            if q>0:
+                free+=q
+            else:
+                unmatched+=max(0,-q-free)
+                free=max(0,free+q)
+            known=allocations[leg['symbol']] if product=='NRML' else []
+            if sum(v for _,v in known)!=q or any(v*q<0 for _,v in known):
+                residual.append(leg['symbol'])
+        net=max(0,-sum(l['qty'] for l in legs))
+        tail=('Unbounded call-side upside' if net else 'Bounded call-side tail') if kind=='CE' else 'Finite put-side downside'
+        reports.append(dict(expiry=expiry,unmatched=unmatched,net_short=net,
+            summary=f'{product} {kind} · Missing farther-OTM protection {unmatched} · Net short {net} · {tail} · '+
+            ('Ownership unresolved for '+', '.join(residual) if residual else 'Quantities match LIVE ledger')))
+    return reports
+
+
 def holdings(kite, master, clock):
     contracts={i['tradingsymbol']:i for i in master if i.get('exchange')=='NFO' and i.get('name')=='BANKNIFTY'}
     rows=[]

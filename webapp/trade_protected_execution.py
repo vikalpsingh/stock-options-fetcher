@@ -226,6 +226,13 @@ def _validate_preview(preview):
 
 
 def _check_mode(record, broker):
+    # Only the isolated test adapter can consume TEST records. Never accept
+    # a paper/live adapter here, even if the caller sets a dry_run flag.
+    if record["mode"] == "TEST":
+        from banknifty.dry_broker import DryRunAdapter
+        if type(broker) is not DryRunAdapter or record.get("id") != broker.run_id:
+            raise PermissionError("Isolated simulation required.")
+        return
     if (record["mode"] == "PAPER") != bool(broker.paper_trading) or getattr(broker, "dry_run", False):
         raise PermissionError("Broker mode does not match the saved execution.")
 
@@ -523,7 +530,7 @@ def confirm_basket_shorts(repo, account, eid, broker, validator, acknowledged=Fa
         if leg["payload"]["transaction_type"] != "SELL" or leg["status"] != "NOT_SUBMITTED":
             continue
         validator(record, "SELL")  # fresh risk approval before EACH short, including condors
-        if record["mode"] == "LIVE":
+        if record["mode"] in ("LIVE", "TEST"):
             positions = broker.get_positions().get("net") or []
             orders = broker.get_orders()
             for hedge in (item for item in record["legs"] if item["payload"]["transaction_type"] == "BUY"):

@@ -130,7 +130,18 @@ def mark(row,book,now):
                  h['option_type']==s['option_type'] and h['expiry']==s['expiry'] and
                  (h['strike']-s['strike'])*(1 if s['option_type']=='CE' else -1)>0)>=s['quantity']
                  for s in remaining if s['transaction_type']=='SELL')
-    return dict(profile=profile,wings=wings,holding=c['policy'].get('holding'),entry_credit=entry if any(l['filled'] for l in row['legs']) else None,
+    complete=all(l['filled']==l['payload']['quantity'] for l in row['legs'])
+    started=row.get('basket_consent') or row['reviewed_at']
+    minutes=(datetime.fromisoformat(row['closed_at'])-datetime.fromisoformat(started)).total_seconds()/60 if row.get('closed_at') else None
+    approved=row.get('approval_v6') or c.get('quick') or {}
+    hc={}
+    if c.get('hcredit'):
+        from .hcredit import position
+        hc=position(row,book,now,entry,complete,net,spot,prices)
+    return dict(**hc,income=c.get('income'),touches=row.get('observed_touches',[]),incomplete=not complete,
+                holding_minutes=minutes if minutes is not None and minutes>=0 else None,
+                execution_slippage=approved['initial_net']+c['costs']-entry if complete and 'initial_net' in approved else None,
+                execution_metrics=row.get('execution_metrics'),entry_spot=c.get('spot'),exit_days=(c['policy'].get('risk') or {}).get('exit_days',7),lots=c.get('lots'),profile=profile,wings=wings,holding=c['policy'].get('holding'),entry_credit=entry if any(l['filled'] for l in row['legs']) else None,
                 spot=spot,closing_wing=row.get('closing_wing'),covered=covered,dte=(datetime.fromisoformat(c['expiry']).date()-now.date()).days,
                 strikes=[dict(side=l['transaction_type'],strike=l['strike'],kind=l['option_type'],symbol=l['tradingsymbol'],qty=l['quantity']*(1 if l['transaction_type']=='BUY' else -1)) for l in remaining],slippage=c['slippage'],id=row['id'],state=row['state'],strategy=c['strategy_type'],expiry=c['expiry'],
                 target=c['target'],stop=c['stop'],orders=orders(row),realized=realized,unrealized=unrealized,
@@ -149,6 +160,11 @@ def start(repo,key,fresh,now,serial_ack=False):
     require(fresh['eligible'] and fresh['id']==original['id'] and fresh['expiry']==original['expiry']
             and fresh['policy']==original['policy'] and fresh['loss']<=original['loss']
             and fresh['credit']>=original['credit'],'Market or risk changed. Review again.')
+    if original.get('quick'):
+        from .quick import verify_clock
+        verify_clock(row,now)
+        require(fresh.get('quick') and fresh['target']==original['target'] and fresh['margin']<=original['margin']
+                and fresh['order_payloads']==original['order_payloads'],'Prices or funding changed. Review again.')
     current=sorted(fresh['legs'],key=lambda l:l['transaction_type'])
     for old,new in zip(original['legs'],current):
         require(all(old[k]==new[k] for k in ('instrument_token','tradingsymbol','quantity','transaction_type','strike','tick_size')),
@@ -165,11 +181,17 @@ def start(repo,key,fresh,now,serial_ack=False):
                 and fresh['stage_loss']<=original['stage_loss'],'Confirm the current optimized sequence.')
         row['serial_consent']=True
         row=repo.claim_basket(row)
+        from time import monotonic
+        hc=original.get('hcredit') or {}
         for _ in range(4):
+            started=monotonic()
             send_next(repo,row,broker,validate)
             row=reconcile_basket(repo,repo.owner,key,broker)
             if row['state'] in ('RECONCILIATION_REQUIRED','RECOVERY_READY','CLOSED','OPEN'):
                 break
+            if hc.get('smart') and monotonic()-started>=hc['timeout']:
+                return repo.save(dict(row,state='RECOVERY_READY',serial_consent=False,
+                                      entry_stop='PAPER fill timeout · review remaining positions'))
         return row
     submit_basket_hedges(repo,repo.owner,key,broker,validate,True,now)
     return advance_entry(repo,key,broker,validate)
@@ -202,7 +224,8 @@ def close(repo,key,book,now,reason):
         row=reconcile_basket(repo,repo.owner,key,broker)
         if row['state'] not in ('OPEN','SHORT_CLOSED_HEDGE_OPEN','HEDGE_FILLED','RECOVERY_READY','EXIT_RECOVERY_READY'):
             return row
-        prices=mark(row,book,now)['prices']
+        snapshot=mark(row,book,now)
+        prices=snapshot['hc_limits'] if row.get('hc_auto_cmp') else snapshot['prices']
         hedges=row['state']=='SHORT_CLOSED_HEDGE_OPEN'
         submit_basket_exit(repo,repo.owner,key,broker,validate,prices,True,hedges)
     return reconcile_basket(repo,repo.owner,key,broker)
@@ -247,7 +270,7 @@ def close_wing(repo,row,book,now,wing):
     return repo.save(row)
 
 
-def monitor(repo,kite,clock,manual=None,wing=None):
+def monitor(repo,kite,clock,manual=None,wing=None,hc_auto=None):
     active=repo.active()
     if manual:
         require(any(r['id']==manual for r in active),'PAPER basket unavailable.')
@@ -267,6 +290,10 @@ def monitor(repo,kite,clock,manual=None,wing=None):
             row=reconcile_basket(repo,repo.owner,key,KiteBrokerAdapter(paper_trading=True))
         c=row['preview']
         value=mark(row,book,now)
+        if c.get('income'):
+            from .income import observe
+            if observe(row,value['spot']):
+                row=repo.save(row)
         net=value['net']
         reason=row.get('exit_reason')
         if key==manual and wing:
@@ -276,6 +303,11 @@ def monitor(repo,kite,clock,manual=None,wing=None):
         if key==manual:
             reason='MANUAL'
         if row['state']=='OPEN' and session['regular_session_open']:
+            if hc_auto and not reason and c.get('hcredit'):
+                from .hcredit_monitor import auto_close_reason
+                reason=auto_close_reason(row,value,hc_auto,'PAPER')
+                if reason:
+                    row['hc_auto_cmp']=True
             auto=c['policy'].get('auto') is True
             if net is not None:
                 row['mae']=min(net,row.get('mae',net))
@@ -287,7 +319,10 @@ def monitor(repo,kite,clock,manual=None,wing=None):
                         reason=trigger
                     else:
                         value['reason']=trigger+' reached. Manual close required.'
-            if auto and not reason:
+            # Dynamic PAPER consent includes the desk's time exit only.
+            # Target and stop automation still require separate authorisation.
+            timed=bool(row['mode']=='PAPER' and c['policy'].get('hc_dynamic'))
+            if (auto or timed) and not reason:
                 from .strategy import exit_limits
                 minutes,days=exit_limits(c)
                 if c['policy'].get('holding')=='INTRADAY':
@@ -316,7 +351,24 @@ def history(repo,now):
     stats=summary(rows)
     if rows:
         stats['worst_5pct']=sum(sorted(r['net'] for r in rows)[:ceil(.05*len(rows))])/ceil(.05*len(rows))
-    return dict(trades=rows[-100:],performance=stats)
+    segments={}
+    for row in rows:
+        if row['net'] is None:
+            continue
+        group=(row['strategy'],row['holding'],row['regime'])
+        segments.setdefault(group,[]).append(row['net'])
+    def segment(group,values):
+        wins=[v for v in values if v>0]
+        losses=[v for v in values if v<0]
+        avg=lambda seq:sum(seq)/len(seq) if seq else None
+        return dict(strategy=group[0],holding=group[1],regime=group[2],count=len(values),
+                    average_win=avg(wins),average_loss=avg(losses),expectancy=avg(values))
+    from .income import performance
+    from nifty_options_engine.market_session import IST
+    monthly=sum(r['net'] for r in rows if r['closed'] and datetime.fromisoformat(r['closed']).astimezone(IST).strftime('%Y-%m')==now.astimezone(IST).strftime('%Y-%m'))
+    from .hcredit_monitor import performance as hc_performance
+    return dict(hc_stats=hc_performance(rows) if repo.desk==BANK else [],income_modes=performance(rows) if repo.desk==BANK else {},monthly_net=monthly,
+                trades=rows[-100:],performance=stats,segments=[segment(k,v) for k,v in segments.items()])
 
 
 _running=threading.Lock()

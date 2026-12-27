@@ -59,6 +59,8 @@ class Trace:
         self.client = client
         self.account = account
         self.group = uuid.uuid4().hex[:8]
+        self.started = time.monotonic()
+        self.writes = []
         self.action = action if action in ("scan", "preview", "review", "enter", "monitor",
             "close", "modify", "holdings", "mtm", "pair-review", "pair-submit", "pair-status") else "desk"
         self.mode = "LIVE" if mode == "LIVE" else "PAPER"
@@ -84,6 +86,7 @@ class Trace:
             try:
                 detail = _contract(kwargs)
                 if name in ("modify_order", "cancel_order", "place_order"):
+                    self.writes.append(dict(method=name,dispatch_ms=round((start-self.started)*1000)))
                     self.event(name, start, "Request started", detail)
             except Exception:
                 pass
@@ -120,6 +123,8 @@ def traced(fn):
             trace.event("App", start, "Failed · check desk and reconcile before retry")
             raise
         try:
+            if kwargs.get("hcredit") and trace.writes:
+                answer["broker_timing"] = trace.writes
             selected = answer.get("selected") or {}
             if action == "scan":
                 selected = next(iter(answer["ranked"].get("BOTH", [])), {})

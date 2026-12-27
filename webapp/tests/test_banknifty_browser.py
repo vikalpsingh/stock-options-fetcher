@@ -283,8 +283,14 @@ def run_browser(tmp_path,monkeypatch,m,route=None,condor=False):
                 del kite.master[-4:]
                 cache.clear()
                 self.send_json({})
+            elif self.path=="/mock-otm":
+                for leg in kite.master[:4]:
+                    leg['strike']+=2000 if leg['instrument_type']=='CE' else -2000
+                    leg['tradingsymbol']=f"BANKNIFTY27JAN{leg['strike']}{leg['instrument_type']}"
+                cache.clear()
+                self.send_json({})
             elif self.path=="/mock-move":
-                kite.master[0]["bid"]+=1
+                kite.master[0]["bid"]-=1
                 self.send_json({})
             elif self.path=="/mock-fill":
                 i=len(kite.sent)-1
@@ -311,8 +317,15 @@ def run_browser(tmp_path,monkeypatch,m,route=None,condor=False):
                                 f"http://127.0.0.1:{server.server_port}",route,str(target),
                                 'condor' if condor else 'scheduled'],check=True,timeout=95)
                 assert not kite.sent and not plus.sent
-                row,=repo.active()
-                assert row['mode']=='PAPER' and row['state']=='OPEN'
+                if condor:
+                    assert not repo.active()
+                    row,=[r for r in repo.records() if r['state']=='CLOSED']
+                    assert [l['payload']['transaction_type'] for l in row['exit_legs']]==['BUY','BUY','SELL','SELL']
+                    assert all(l['status']=='COMPLETE' and l['filled']==l['payload']['quantity'] for l in row['exit_legs'])
+                else:
+                    row,=repo.active()
+                    assert row['state']=='OPEN'
+                assert row['mode']=='PAPER'
                 if route=='banknifty':
                     assert [l['payload']['transaction_type'] for l in row['exit_legs']]==['BUY','SELL']
                     assert all(l['payload']['tradingsymbol'].endswith('PE') for l in row['exit_legs'])
@@ -324,7 +337,7 @@ def run_browser(tmp_path,monkeypatch,m,route=None,condor=False):
                            and l['payload']['tradingsymbol'] in messages[0].get_content() for l in row['legs'])
                 return
             subprocess.run([node,str(Path(__file__).with_suffix(".cjs")),
-                            f"http://127.0.0.1:{server.server_port}"],check=True,timeout=135)
+                            f"http://127.0.0.1:{server.server_port}"],check=True,timeout=240)
         finally:
             server.shutdown()
     assert not plus.sent

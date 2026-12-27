@@ -106,7 +106,7 @@ def trading_panel():
     tools=Path(__file__).with_name('chart_tools.js').read_text(encoding='utf8')
     panel=Path(__file__).with_name('banknifty').joinpath('panel.js').read_text(encoding='utf8')
     return ('<!doctype html><html><head><meta charset="utf-8">'+CHART_STYLE+
-            '<style>.info,#intelligence .toolbar,#frame option[value="30minute"]{display:none}'
+            '<style>.info,#intelligence .toolbar{display:none}'
             '#canvas{height:350px}#workspace{border:0}body{overflow:hidden}</style></head><body>'+
             WORKSPACE+LIBRARY+'<script>(()=>{'+panel.replace('/* shared tools */',tools)
             .replace('/* shared plot */',PLOT)+'})();</script></body></html>')

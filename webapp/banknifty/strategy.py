@@ -76,10 +76,12 @@ def preferences(repo,save=None):
                           capital=finite(save.get('capital',0)),stop=finite(save.get('stop',3000)))
             require(type(settings['lots']) is int and 1<=settings['lots']<=4
                     and settings['side'] in ('PE','CE','BOTH') and settings['basis'] in
-                    ('PERCENT_GROSS_CREDIT_CAPTURED','MAX_NET_EXPIRY_PROFIT_TARGET','EARLY_EXIT_REALIZED_NET_PROFIT','PCT_CREDIT_CAPTURED','INR_PER_LOT','INR_NET_PROFIT','PCT_MARGIN_RETURN','PCT_ALLOCATED_CAPITAL')
+                    ('PCT_MAX_NET','PERCENT_GROSS_CREDIT_CAPTURED','MAX_NET_EXPIRY_PROFIT_TARGET','EARLY_EXIT_REALIZED_NET_PROFIT','PCT_CREDIT_CAPTURED','INR_PER_LOT','INR_NET_PROFIT','PCT_MARGIN_RETURN','PCT_ALLOCATED_CAPITAL')
                     and settings['value'] and settings['value']>0 and settings['stop'] and settings['stop']>0
                     and settings['capital'] is not None and settings['capital']>=0
                     and (settings['basis']!='PCT_ALLOCATED_CAPITAL' or settings['capital']>0),'Check strategy, lots and profit target.')
+            if settings['basis']=='PCT_MAX_NET':
+                require(repo.desk==PLUS and settings['value']<=100,'Check net capture percentage')
             if repo.desk==PLUS:
                 settings.update(condor=save.get('positional') is True and settings['side']=='BOTH',
                                 holding=save.get('holding','POSITIONAL'))
@@ -134,7 +136,7 @@ def delta_ok(cfg,row):
     return value is not None and cfg['delta_min']<=value*(1 if row['instrument_type']=='CE' else -1)<=cfg['delta_max']
 
 
-def configured(m,policy,side,search=False,spreads_only=False,*,stream_premium=False):
+def configured(m,policy,side,search=False,spreads_only=False,*,stream_premium=False,income_search=False):
     """Search only outward and only at the selected exact hedge gap."""
     from .engine import evaluate, ranking_key
     require(side in ('PE','CE','BOTH'),'Select a strategy.')
@@ -196,7 +198,7 @@ def configured(m,policy,side,search=False,spreads_only=False,*,stream_premium=Fa
         wings[kind]=pairs
     if optimized and search:
         from .condor import premium_finalists, shortlist
-        if bank_auto_width(spec(m),cfg):
+        if bank_auto_width(spec(m),cfg) or income_search:
             from itertools import islice
             stream=premium_finalists(m,wings,policy,notes)
             result['BOTH']=stream if stream_premium else list(islice(stream,9))

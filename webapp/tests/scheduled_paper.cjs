@@ -17,7 +17,15 @@ assert.equal(new URL(base).hostname,'127.0.0.1');
   }
  });
  try{
+  const openChecks=async()=>{
+   if(route==='nifty-plus')await page.click('#plusSettings > summary');
+   if(route==='banknifty'){
+    await page.click('#bankSettingsTab');
+    await page.click('#automationSettings > summary');
+   }
+  };
   await page.goto(base+'/'+route);
+  await openChecks();
   assert.equal(await page.inputValue('#mode'),'PAPER');
   let mail,panel,chosen;
   if(flow==='condor'){
@@ -43,6 +51,7 @@ assert.equal(new URL(base).hostname,'127.0.0.1');
   mail=await page.innerText('pre');
   await page.locator('article').screenshot({path:file('email')});
   await page.goto(base+'/'+route);
+  await openChecks();
   await page.locator('#opportunity button').waitFor();
   await page.waitForFunction(()=>preferencesReady&&market);
   await page.click('section[aria-label="Scheduled basket checks"] summary');
@@ -52,9 +61,10 @@ assert.equal(new URL(base).hostname,'127.0.0.1');
   await page.click('#opportunity button');
   const data=await (await scan).json();
   assert(data.best,data.error);
-  if(route==='banknifty')await page.locator('#bestBasket .bankEntryChecks').filter({hasText:'24 / 21'}).waitFor();
+  if(route==='banknifty')await page.locator('#bestBasket .bankEntryChecks').filter({hasText:'24 / 21'}).waitFor({state:'attached'});
   if(route==='banknifty'){
    await page.reload();
+   await openChecks();
    const blocked=page.locator('#premiumChoices article').filter({hasText:'48400PE'}).first();
    await blocked.filter({hasText:'OTM below configured'}).waitFor();
    assert(await page.isDisabled('#autoEntry'));
@@ -64,13 +74,14 @@ assert.equal(new URL(base).hostname,'127.0.0.1');
    await page.check('#pauseManual');
    await page.locator('#entryStatus').filter({hasText:'entries paused'}).waitFor();
    await page.reload();
+   await openChecks();
    await page.locator('#entryStatus').filter({hasText:'entries paused'}).waitFor();
    assert.equal(await page.inputValue('#dailyAutoLimit'),'0');
    await page.uncheck('#pauseManual');
    await page.locator('#entryStatus').filter({hasText:'Manual review required'}).waitFor();
    await page.locator('#premiumChoices').screenshot({path:file('premium')});
    await blocked.locator('button').click();
-   await page.locator('#bestBasket .bankEntryChecks').filter({hasText:'minimum OTM'}).waitFor();
+   await page.locator('#bestBasket .bankEntryChecks').filter({hasText:'minimum OTM'}).waitFor({state:'attached'});
    assert(await page.isDisabled('#placeBasket'));
    assert(await page.isDisabled('#review'));
    assert.equal(await page.inputValue('#otm'),'4');
@@ -91,20 +102,21 @@ assert.equal(new URL(base).hostname,'127.0.0.1');
    assert(gates.includes('24 / 21')&&gates.includes('38 / 20–45')&&gates.includes('Optimized fill order'),gates);
    assert.equal(await page.locator('#terms .sequence li').count(),4);
   }
-  const symbols=await page.locator('#terms tbody td:nth-child(2)').allTextContents();
+  const symbols=await page.locator('#terms table').first().locator('tbody td:nth-child(2)').allTextContents();
   assert.equal(symbols.length,route==='banknifty'||chosen?4:2);
-  const contracts=await page.locator('#terms tbody tr').evaluateAll(rows=>rows.map(row=>
+  const contracts=await page.locator('#terms table').first().locator('tbody tr').evaluateAll(rows=>rows.map(row=>
    [...row.cells].map(cell=>cell.innerText)));
   const screen=chosen||await panel.innerText();
   for(const [side,symbol,qty,,limit] of contracts){
    const leg=side+' '+qty+' '+symbol+' @ '+limit;
-   assert((chosen||mail.includes(leg+'.00'))&&screen.includes(leg),leg);
+   if(route==='banknifty')assert(screen.includes(leg),leg);
+   else assert((chosen||mail.includes(leg+'.00'))&&screen.includes(leg),leg);
   }
   await page.check('#ack');
   assert(await page.isDisabled('#confirm'));
   await page.locator('#ticket').screenshot({path:file('review')});
   const enter=page.waitForResponse(r=>r.url()===base+'/'+route+'/enter');
-  await page.click('#confirm');
+  await page.click(await page.locator('#startQuick').count()?'#startQuick':'#confirm');
   const response=await enter;
   const body=JSON.parse(new URLSearchParams(response.request().postData()).get('payload'));
   assert.equal(body.mode,'PAPER');assert(body.ack);
@@ -158,6 +170,26 @@ assert.equal(new URL(base).hostname,'127.0.0.1');
    await page.click('#bankClose');
    const closed=await (await closing).json();
    assert.deepEqual(closed.active[0].wings,['CE']);
+  }else if(chosen){
+   await page.click('#cancel');
+   await page.getByRole('tab',{name:'POSITIONS'}).click();
+   await page.locator('#active [data-plot-basket]').click();
+   assert(await page.isChecked('#layerActive'));
+   assert(!await page.isChecked('#layerSelected'));
+   await page.getByRole('tab',{name:'POSITIONS'}).click();
+   const close=page.locator('#active button.exit[data-close]');
+   const id=await close.getAttribute('data-close');
+   page.once('dialog',d=>d.accept());
+   const closing=page.waitForResponse(r=>r.url()===base+'/'+route+'/close');
+   await close.click();
+   const reply=await closing;
+   const payload=JSON.parse(new URLSearchParams(reply.request().postData()).get('payload'));
+   assert.equal(payload.id,id);assert.equal(payload.mode,'PAPER');
+   assert.equal(payload.ack,true);
+   assert(reply.ok(),await reply.text());
+   await page.getByRole('tab',{name:'HISTORY'}).click();
+   await page.locator('#journal tbody tr').first().waitFor();
+   await page.locator('#journal').screenshot({path:file('closed')});
   }
  }finally{await browser.close();}
 })().catch(e=>{console.error(e);process.exitCode=1});

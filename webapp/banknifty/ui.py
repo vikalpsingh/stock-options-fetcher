@@ -9,9 +9,16 @@ def render(navigation,account,desk=BANK,*,setup_test=False):
     from chart_ui import trading_panel
     routes={'nifty-grow':'nifty-plus','place':'','order-management':'orders','nifty-income':'nifty-income/legacy'}
     nav=''.join(f'<a href="/{escape(routes.get(k,k))}"'+(' aria-current="page"' if routes.get(k,k)==desk.route else '')+'>'+escape(v)+'</a>' for k,v in navigation)
+    if desk==BANK:
+        nav+='<a href="/bnf-hcredit">BNF-HCredit</a>'
     gaps=''.join(f'<option value="{gap}"{" selected" if gap==desk.gap else ""}>{gap} points</option>' for gap in desk.gaps)
     page=PAGE.replace('@GAPS@',gaps).replace('BANKNIFTY',desk.title)
     if desk in (BANK,PLUS):
+        page=page.replace('2 years</option>','2 years</option><option value="3">3 years</option><option value="5">5 years</option>',1)
+        page=page.replace('4 weeks · 20 sessions</option>','4 weeks · 20 sessions</option><option value="5">5 sessions</option><option value="15">15 sessions</option><option value="0">To expiry</option>',1)
+        page=page.replace('<option>80</option>','<option>80</option><option>85</option>',1)
+        page=page.replace('</style>',Path(__file__).with_name('workspace.css').read_text(encoding='utf8')+'</style>',1)
+        page=page.replace('@APP@','@APP@\n'+Path(__file__).with_name('workspace.js').read_text(encoding='utf8'))
         advanced=''.join(f'<label>{side} {label}<select id="{side.lower()}_{key}"><option value="0">Use shared</option>'+
             ''.join(f'<option>{v}</option>' for v in values)+'</select></label>'
             for side in ('PE','CE') for key,label,values in [('otm','OTM %',range(3,9)),('gap','gap',desk.gaps)])
@@ -27,6 +34,7 @@ def render(navigation,account,desk=BANK,*,setup_test=False):
     if desk==BANK:
         from execution_presentation import render_discipline_cards
         page=page.replace('BANKNIFTY Trading','BANKNIFTY')
+        page=page.replace('</style>',Path(__file__).with_name('income.css').read_text(encoding='utf8')+'</style>',1)
         start=page.index('<section><div class="row"><h2>BANKNIFTY Open Positions')
         end=page.index('</section>',start)+len('</section>')
         page=page[:start]+page[end:]
@@ -36,9 +44,12 @@ def render(navigation,account,desk=BANK,*,setup_test=False):
         page=page.replace('</style>',risk_asset('css')+'</style>',1)
         page=page.replace('</style>',Path(__file__).with_name('positions.css').read_text(encoding='utf8')+'</style>',1)
         tabs='''<div class="row" id="bankTabs" role="group" aria-label="BANKNIFTY views">
-          <button id="bankTradeTab" aria-controls="bankTrading" aria-pressed="true">Strategy &amp; orders</button>
+          <button id="bankTradeTab" aria-controls="bankTrading" aria-pressed="true">TRADE</button>
           <button id="bankMarketTab" aria-controls="bankMarket" aria-pressed="false">MARKET RISK</button>
-          <button id="bankPnlTab" aria-controls="bankPnl" aria-pressed="false">P&amp;L</button>
+          <button id="bankPnlTab" aria-controls="bankPnl" aria-pressed="false">POSITIONS</button>
+          <button id="bankHistoryTab" aria-controls="bankHistory" aria-pressed="false">HISTORY</button>
+          <button id="bankSettingsTab" aria-expanded="false" aria-controls="bankSettings">Settings</button></div>
+          <div id="bankSettings" hidden>
           <button id="bankLogsTab" aria-controls="bankLogs" aria-pressed="false">Kite-logs</button></div>
           <div id="bankLogs" hidden><section>
           <div class="row"><h3>BANKNIFTY · Kite requests &amp; responses</h3>
@@ -90,13 +101,14 @@ def render(navigation,account,desk=BANK,*,setup_test=False):
           <small>Auto compares PE and CE widths independently for maximum net premium. Separate wing settings lock that side.</small>
           <button id="generateCondor">''')
     if desk==PLUS:
+        page=page.replace('<option value="5">5 sessions', '<option value="3">3 sessions</option><option value="5">5 sessions')
         page=page.replace('<option value="5" selected>5%</option>','<option value="5">5%</option>').replace('<option value="4">4%</option>','<option value="4" selected>4%</option>')
-        page=page.replace('id="target" type="number" value="35"','id="target" type="number" value="6000"')
+        page=page.replace('id="target" type="number" value="35"','id="target" type="number" value="55"')
         page=page.replace('Iron Condor · Strategy &amp; risk','Balanced Iron Condor · Configuration')
         page=page.replace('Generate Iron Condor','Generate Balanced Iron Condor').replace('Reset defaults','Reset configuration')
         page=page.replace('More than 20 trading sessions · 45 calendar days maximum for entry','Prefer 21–35 calendar days · entry requires 20–45 days')
         page=page.replace('<select id="strategy">','<select id="strategy"><option value="BALANCED_IRON_CONDOR">Balanced Iron Condor</option>')
-        page=page.replace('<select id="basis">','<select id="basis"><option value="EARLY_EXIT_REALIZED_NET_PROFIT">Early exit · net ₹</option><option value="MAX_NET_EXPIRY_PROFIT_TARGET">Maximum net expiry profit · ₹</option><option value="PERCENT_GROSS_CREDIT_CAPTURED">Gross credit captured %</option>')
+        page=page.replace('<select id="basis">','<select id="basis"><option value="PCT_MAX_NET">Max net profit captured %</option><option value="EARLY_EXIT_REALIZED_NET_PROFIT">Early exit · net ₹</option><option value="MAX_NET_EXPIRY_PROFIT_TARGET">Maximum net expiry profit · ₹</option><option value="PERCENT_GROSS_CREDIT_CAPTURED">Gross credit captured %</option>')
         page=page.replace('<label>Preferred |Δ| difference',"""
           <label>Positional exit · DTE<select id="exit_days"><option>7</option><option>10</option><option>14</option></select></label>
           <label>Intraday exit · minutes before close<select id="exit_minutes"><option>20</option><option>30</option><option>45</option><option>60</option></select></label>
@@ -142,6 +154,7 @@ def render(navigation,account,desk=BANK,*,setup_test=False):
                      .replace('NIFTY BANK',desk.spot[4:])
                      .replace('MANUAL EXIT REQUIRED · LIVE', 'LIVE' if desk==PLUS else 'MANUAL EXIT REQUIRED · LIVE')
                      .replace('Profit and stop levels are advisory.', 'Check basket exit authorization.' if desk==PLUS else 'Profit and stop levels are advisory.')
+                     .replace('/* quick */','\n'.join(Path(__file__).with_name(name).read_text(encoding='utf-8') for name in ('quick.js','dry_run.js','income.js')) if desk==BANK else '')
                      .replace('/* checks */',Path(__file__).with_name('checks.js').read_text(encoding='utf-8'))
                      .replace('/* strategy */',Path(__file__).with_name('strategy.js').read_text(encoding='utf-8-sig'))
                      .replace('/* guide */',Path(__file__).with_name('guide.js').read_text(encoding='utf-8-sig')))).encode()
@@ -162,6 +175,10 @@ summary{cursor:pointer;font-weight:650;margin:7px 0}.row,.metrics{display:flex;f
 small,label,.metrics div{color:#53707c;font-size:12px}.metrics b{color:#123b50;font-size:16px}.pill{font-weight:700;background:#dcf5ed;color:#12634f;padding:5px 10px;border-radius:20px}
 .note{color:#834213;background:#fff4df;padding:8px 10px;border-radius:6px}.good{color:#077256}.bad{color:#ac3027}
 .scroll{overflow:auto}table{width:100%;border-collapse:collapse;font-size:13px;white-space:nowrap}td,th{padding:6px 8px;text-align:left;border-bottom:1px solid #e2eaef}th{background:#f2f7f8}td:last-child{white-space:normal;min-width:108px}
+#ticket:has(.quickGates),#ticket[data-resume-orders]{width:min(1100px,96vw)}
+#ticket .quickGates{grid-template-columns:repeat(auto-fit,minmax(min(100%,190px),1fr))}
+#ticket:has(.quickGates) .metrics{grid-template-columns:repeat(auto-fit,minmax(135px,1fr))}
+.quickGates{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px;font-size:12px}.quickGates>div{padding:9px;background:#eef7f8;border-radius:6px}.quickGates strong{font-size:15px}
 tr.chosen{background:#e1f8f1}svg{width:100%;min-width:660px;display:block;max-height:375px;touch-action:pan-y}output{display:block;font-weight:600;padding:5px;background:#eaf4ff;color:#17476a}
 dialog{margin:auto;width:min(720px,96vw);max-height:92vh;color:inherit}dialog::backdrop{background:#10334485}pre{white-space:pre-wrap;overflow-wrap:anywhere}
 #message{position:sticky;top:0;z-index:2;background:#174455;color:white;padding:7px 10px;border-radius:6px}

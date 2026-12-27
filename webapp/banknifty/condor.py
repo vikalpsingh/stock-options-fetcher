@@ -3,7 +3,7 @@ from datetime import date, datetime, time, timedelta
 from itertools import product
 from nifty_options_engine.market_session import IST, get_nse_market_session
 
-BANDS = {"CONSERVATIVE": (.08, .14), "BALANCED": (.12, .18), "HIGHER_CREDIT": (.18, .25)}
+BANDS = {"CONSERVATIVE": (.08, .12), "BALANCED": (.10, .18), "HIGHER_CREDIT": (.15, .22)}
 
 
 def sessions(today, expiry, bank=False):
@@ -132,7 +132,9 @@ def score(c, profile):
         fit = -20
     else:
         gap = abs(abs(pe)-abs(ce))
-        fit = -100*sum(abs(abs(d)-(low+high)/2) for d in (pe,ce))
+        # Use the same ten-point penalty per short at the boundary of
+        # each preference band, regardless of that profile's band width.
+        fit = -10*sum(abs(abs(d)-(low+high)/2)/((high-low)/2) for d in (pe,ce))
         fit -= (150 if profile=="BALANCED" else 60)*max(0,gap-c["budget"]["requested"]["imbalance"])
     h = info["history"]
     history = (1-h["touch"]/100 + .25*h["aligned"]) if h else 0
@@ -161,6 +163,9 @@ def premium_finalists(m, wings, policy, notes):
     def price(leg, buy):
         if m.get('research') and leg['source'] != 'Last depth':
             return leg['mark']
+        if m.get('quick'):
+            from .quick import limit
+            return limit(leg,buy)
         return limit_price(leg, buy)
 
     def ordered(pairs):
@@ -173,6 +178,10 @@ def premium_finalists(m, wings, policy, notes):
             elif not all(l.get('bid') and l.get('ask') for l in (hedge, short)):
                 continue
             # The shared budget calculation allocates half the basket fees per wing.
+            if m.get('quick') and not all(l.get('last_price') for l in (hedge,short)):
+                if 'Option LTP unavailable' not in notes:
+                    notes.append('Option LTP unavailable')
+                continue
             buy = price(hedge, True)
             points = price(short, False) - buy
             qty = short['lot_size']*lots

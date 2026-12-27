@@ -78,12 +78,13 @@ class Feed(Kite):
     def orders(self):
         return []
     def margins(self):
-        return {'equity':dict(enabled=True,net=500000,available={'live_balance':400000})}
+        return {'equity':dict(enabled=True,net=500000,available={'live_balance':400000,'cash':400000})}
     def quote(self,keys):
         result=super().quote(keys)
         for r in self.master:
             key='NFO:'+r['tradingsymbol']
             if key in result:
+                result[key]['last_price']=r['bid']+.5
                 result[key]['depth']['buy'][0]['price']=r['bid']
                 result[key]['depth']['sell'][0]['price']=r['bid']+1
         if SPOT in keys:
@@ -312,6 +313,9 @@ def test_strike_expiry_and_risk_limits(m):
 
 def test_page_actions_end_to_end(tmp_path,m):
     path=tmp_path/'actions.db'
+    for leg in m['chain'].values():
+        leg['strike']+=2000 if leg['instrument_type']=='CE' else -2000
+        leg['tradingsymbol']=f"BANKNIFTY27JAN{leg['strike']}{leg['instrument_type']}"
     kite=Feed(m)
     cache={}
     def cached(key,fetch,ttl):
@@ -327,7 +331,9 @@ def test_page_actions_end_to_end(tmp_path,m):
     key=request('review',**params)['review']
     repo=Journal(path,'demo')
     row=repo.get(repo.owner,key)
-    row['reviewed_at']=(NOW-timedelta(seconds=11)).isoformat()
+    assert request('countdown',id=key,ack=True)['state']=='COUNTDOWN'
+    row=repo.get(repo.owner,key)
+    row['countdown']=row['reviewed_at']=(NOW-timedelta(seconds=11)).isoformat()
     repo.save(row)
     with pytest.raises(ValueError):
         request('enter',id=key,ack=False)

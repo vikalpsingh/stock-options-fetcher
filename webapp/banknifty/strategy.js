@@ -1,7 +1,7 @@
 let settingsRevision=0,configuredSelection=false,preferencesReady=false;
 const riskKeys=['per_lot','pe','ce','basket','exit_debit','gap','otm'];
 const plusDesk=!!el('selection');
-const movementDefaults={years:1,sessions:10,percentile:70};
+const movementDefaults={years:2,sessions:10,percentile:90};
 for(const [key,value] of Object.entries(movementDefaults))el(key).value=value;
 // A running server can still have the previous Python template in memory
 // while serving the latest JS from disk. Keep the width choice visible.
@@ -48,14 +48,14 @@ function showBudgets(c){
  el('budgets').innerHTML='<div class="choices">'+rows+'</div>'+metrics({
   'Effective / lot':cash(b.per_lot),'Effective basket cap':cash(b.basket_limit),'Max loss / lot':cash(c.loss/c.lots),
   'Net target':cash(c.target),...(perLot()?{'Target / lot':cash(c.target/c.lots),'Maximum net / lot':cash(c.profit/c.lots),'Exit debit ceiling (pts)':b.exit_ceiling==null?'Unreachable':n(Math.floor(b.exit_ceiling*100)/100,2)}:{'Early exit vs target':b.early_profit==null||!c.target?'—':b.early_profit>=c.target?'Meets target':'Below target','Early exit net':b.early_profit==null?'Optional':cash(b.early_profit)}),'Basket max loss':cash(c.loss),'Max net expiry profit':cash(c.profit),
-  [plusDesk?'Income feasibility':'₹7,000 at expiry']:(plusDesk?c.target>0&&c.profit>=c.target:b.feasible_7000)?'Within maximum':'TARGET NOT FEASIBLE','Eligible lots':market.research?'Research only':c.allowed_lots?.join(', ')||(c.eligible?String(c.lots):'None')})+
+  'Income feasibility':(c.target>0&&c.profit>=c.target)?'Within maximum':'TARGET NOT FEASIBLE','Eligible lots':market.research?'Research only':c.allowed_lots?.join(', ')||(c.eligible?String(c.lots):'None')})+
   '<small>'+esc((configuredSelection?'Configured':'Manual / classic')+' · Requested '+(cfg.selection==='DELTA'?'|Δ| '+cfg.delta_min+'–'+cfg.delta_max:cfg.otm+'%')+' / '+cfg.gap+' pts · Requested basket '+cash(cfg.basket)+
   (perLot()?' · Debit ceiling uses net credit less the target, divided by quantity. A target is not a forecast.':' · Early exit net assumes the entered debit after estimated costs.')+horizon)+'</small>'+
   '<p class="'+(c.eligible?'good':'bad')+'">'+esc(c.eligible?'Eligible for review':'NO TRADE · '+c.blocks.join(' · '))+'</p>';
 }
 function perLot(){return val('basis')==='INR_PER_LOT';}
 function syncTarget(){
- el('targetLabel').textContent=perLot()?'Expected profit ₹ / lot':['INR_NET_PROFIT','EARLY_EXIT_REALIZED_NET_PROFIT','MAX_NET_EXPIRY_PROFIT_TARGET'].includes(val('basis'))?'Net target ₹':'Target (%)';
+ el('targetLabel').textContent=perLot()?'Target ₹ / lot':['INR_NET_PROFIT','EARLY_EXIT_REALIZED_NET_PROFIT','MAX_NET_EXPIRY_PROFIT_TARGET'].includes(val('basis'))?'Net target ₹':'Target (%)';
  el('exit_debit').parentElement.hidden=perLot();
  el('capital').disabled=val('basis')!=='PCT_ALLOCATED_CAPITAL';
 }
@@ -80,7 +80,7 @@ el('find').onclick=()=>{configuredSelection=true;load('scan',{find:true});};
 el('riskAgain').onclick=recalcRisk;
 el('configuration').oninput=()=>{invalidate();clearRanking();note('Unsaved changes · preview only until reviewed.');};
 for(const k of riskKeys){
- el(k).onchange=()=>{if(plusDesk&&(positional||k==='optimizer'||wingKeys.includes(k)||!['selection','otm','gap','delta_min','delta_max','per_lot','pe','ce','basket','exit_debit'].includes(k))){note('Settings changed. Generate to replace strikes or recalculate the current selection.');return;}if(positional||k==='optimizer'||wingKeys.includes(k))generateCondor();else if(perLot()&&!plusDesk)findSpreads();else if(['otm','gap','selection','delta_min','delta_max'].includes(k))deriveStrikes();else recalcRisk();};
+ el(k).onchange=()=>{if(plusDesk&&(positional||k==='optimizer'||wingKeys.includes(k)||!['selection','otm','gap','delta_min','delta_max','per_lot','pe','ce','basket','exit_debit'].includes(k))){note('Settings changed. Generate to replace strikes or recalculate the current selection.');return;}if(positional||k==='optimizer'||wingKeys.includes(k))generateCondor();else if(perLot()&&!plusDesk&&(ranked.length||!market||!symbols().every(Boolean)))findSpreads();else if(['otm','gap','selection','delta_min','delta_max'].includes(k))deriveStrikes();else recalcRisk();};
 }
 for(const k of ['basis','target','capital','stop']){
  el(k).onchange=()=>{
@@ -99,6 +99,7 @@ el('saveConfig').onclick=async()=>{
  try{
   const result=await api('preferences',{...policy(),save:true,side:chosenSide(),expiry:val('expiry')});
   settingsRevision=result.revision;
+  if(plusDesk)plusDirty=false;
   note('Saved for this Kite profile. Active positions retain their own settings.');
   if(!plusDesk&&positional)generateCondor();else recalcRisk();
  }catch(e){note(e.message);}finally{button.disabled=false;}
@@ -111,12 +112,12 @@ function generateCondor(restore=false){
 {
  el('generateCondor').onclick=()=>{generateCondor();if(plusDesk)openPlus('ranking');};
  el('resetCondor').onclick=()=>{
-  for(const [key,value] of Object.entries({optimizer:'BALANCED',lots:1,gap:600,otm:5,pe:15000,ce:15000,basket:25000,per_lot:10000,
+  for(const [key,value] of Object.entries({optimizer:'BALANCED',lots:1,gap:600,otm:4,pe:15000,ce:15000,basket:25000,per_lot:10000,
    target:7000,basis:'INR_NET_PROFIT',exit_debit:'',imbalance:.05,pe_gap:0,ce_gap:0,pe_otm:0,ce_otm:0,...movementDefaults}))el(key).value=value;
-  if(!plusDesk)el('width_mode').value='AUTO';
+  if(!plusDesk){el('width_mode').value='AUTO';el('basis').value='INR_PER_LOT';}
   if(plusDesk){
-   for(const [key,value] of Object.entries({gap:200,otm:4,target:6000,basis:'EARLY_EXIT_REALIZED_NET_PROFIT',holding:'POSITIONAL',
-    width_mode:'FIXED',exit_minutes:20,exit_days:7,selection:'OTM',min_credit:0,capture:60,cons_min:.08,cons_max:.14,high_min:.18,high_max:.25,delta_min:.10,delta_max:.18}))el(key).value=value;
+   for(const [key,value] of Object.entries({gap:200,otm:3,target:55,basis:'PCT_MAX_NET',holding:'POSITIONAL',
+    width_mode:'AUTO',exit_minutes:20,exit_days:7,selection:'OTM',min_credit:0,capture:55,cons_min:.08,cons_max:.12,high_min:.15,high_max:.22,delta_min:.10,delta_max:.18}))el(key).value=value;
   }
   el('expiry').replaceChildren();syncTarget();generateCondor();
  };
@@ -135,17 +136,21 @@ async function startDesk(){
    note('Loaded saved preferences for this Kite profile.');
   }
   if(plusDesk){
-   if(!r.revision){el('otm').value=4;el('basis').value='EARLY_EXIT_REALIZED_NET_PROFIT';el('target').value=6000;}
+   if(!r.revision){
+    for(const [key,v] of Object.entries({otm:3,basis:'PCT_MAX_NET',target:55,width_mode:'AUTO',capture:55,cons_max:.12,high_min:.15,high_max:.22}))el(key).value=v;
+   }
    el('holding').value=s.holding||'POSITIONAL';
   }
   if(!plusDesk&&!r.revision){
-   el('strategy').value='BOTH';el('basis').value='INR_NET_PROFIT';el('target').value=7000;
+   el('otm').value=4;el('strategy').value='BOTH';el('basis').value='INR_PER_LOT';el('target').value=7000;
   }
   syncTarget();
   preferencesReady=true;
   // Opening the desk never writes back the strategy used by scheduled checks.
   if(!plusDesk)el('optimizer').value='BALANCED';
-  generateCondor(!!r.revision);
+  if(plusDesk && r.revision && ['PE','CE'].includes(s.side)){
+   await load('scan',{find:true,side:s.side,restore:true});
+  }else generateCondor(!!r.revision);
  }catch(e){say('Unable to load strategy preferences. '+e.message);}
 }
 
@@ -156,7 +161,7 @@ function spreadStrikes(c){
   }).join('');
 }
 function renderCondors(){
- const bands=plusDesk?{CONSERVATIVE:[+val('cons_min'),+val('cons_max')],BALANCED:[+val('delta_min'),+val('delta_max')],HIGHER_CREDIT:[+val('high_min'),+val('high_max')]}:{CONSERVATIVE:[.08,.14],BALANCED:[.12,.18],HIGHER_CREDIT:[.18,.25]};
+ const bands=plusDesk?{CONSERVATIVE:[+val('cons_min'),+val('cons_max')],BALANCED:[+val('delta_min'),+val('delta_max')],HIGHER_CREDIT:[+val('high_min'),+val('high_max')]}:{CONSERVATIVE:[.08,.12],BALANCED:[.10,.18],HIGHER_CREDIT:[.15,.22]};
  const cards=Object.entries(bands).map(([key,[lo,hi]])=>{
   const c=key===val('optimizer')?ranked[0]:[...ranked].sort((a,b)=>Number(b.eligible)-Number(a.eligible)||Number(!!a.budget.blocks.length)-Number(!!b.budget.blocks.length)||b.profiles[key]-a.profiles[key])[0];
   if(!c)return '';
@@ -170,7 +175,7 @@ function renderCondors(){
     '<p>Auto widths · PE '+n(c.budget.sides.PE.width)+' pts · CE '+n(c.budget.sides.CE.width)+' pts<br>'+
     (c.eligible?'Highest eligible net premium':market.research?'Indicative net premium':'Blocked net premium')+' '+cash(c.profit)+
     ' · Max loss / lot '+cash(c.loss/c.lots)+'</p>':'')+
-   (plusDesk?'<div>'+n(c.profiles[key],1)+'/100 · '+esc(market.quality)+' · '+c.dte+' DTE</div>':'')+
+   (plusDesk?'<div>Profile fit '+n(c.profiles[key],1)+'/100 · '+esc(market.quality)+' · '+c.dte+' DTE</div>':'')+
    '<p>'+esc(c.expiry)+' · '+(d.sessions??'Unknown')+' sessions · '+c.lots+' lot(s) · '+esc(c.regime)+'</p>'+spreadStrikes(c)+
    metrics({'Gross premium':cash(c.credit),'Costs incl. slip':cash(c.costs),'Net maximum':cash(c.profit),'Max loss':cash(c.loss),
    'PE risk':cash(c.budget.sides.PE.loss),'CE risk':cash(c.budget.sides.CE.loss),'Margin':cash(c.margin),'Expiry POP':c.pop==null?'Unavailable':pct(c.pop),
@@ -182,7 +187,7 @@ function renderCondors(){
    (c.dte<10||market.regime==='VOLATILITY_EXPANSION'||market.regime?.startsWith('STRONG')||Object.values(c.budget.sides).some(w=>w.otm<1)?' · Watch gamma and IV risk':'')+
    (key==='HIGHER_CREDIT'?' · Higher touch risk':'')+'<br>'+esc(history)+'<br>'+
    ([g.delta,g.gamma,g.theta_per_day,g.vega_per_pp].some(x=>!Number.isFinite(x))?'Basket Greeks unavailable':'Net Δ '+n(g.delta)+' · Γ / pt '+n(g.gamma,4)+' · Θ / day '+cash(g.theta_per_day)+' · Vega / IV point '+cash(g.vega_per_pp))+'</small>'+
-   '<p class="'+(c.eligible?'good':'bad')+'">'+esc(c.eligible?mode()+' review available':(market.research?'Research only':'NO TRADE')+' · '+c.blocks.join(' · '))+'</p>'+
+   '<p class="'+(c.eligible?'good':'bad')+'">'+esc(c.eligible?mode()+' review available':(market.research?'Research only':'NO TRADE')+' · '+(plusDesk?compactBlocks(c):c.blocks.join(' · ')))+'</p>'+
    (!plusDesk?'<small>Worst entry stage '+cash(c.stage_loss)+' / '+cash(c.stage_cap)+
     (c.stage_loss>c.stage_cap?' · Review narrower listed hedges or fewer lots, then save and regenerate.':'')+
     '</small><div class="bad" data-activation-note></div>':'')+
@@ -248,16 +253,16 @@ function renderSpreads(){
   if(!c)return '<article>'+heading+'<p>No priced spread for this selection.</p><button disabled>Place Order</button></article>';
   const strikes=spreadStrikes(c);
   const status=market.research?'Research only':c.eligible?'Eligible':side==='BOTH'&&!plusDesk?'Basket blocked':'No eligible spread';
-  const detail=c.eligible?compareWatch(c):c.blocks.join(' · ');
+  const detail=c.eligible?compareWatch(c):plusDesk?compactBlocks(c):c.blocks.join(' · ');
   const metric=metrics({[side==='BOTH'?'Combined premium':'Gross premium']:cash(c.credit),'Expiry POP':c.pop==null?'Unavailable':pct(c.pop),
-   'Expected profit · target':cash(c.target),'Max net profit':cash(c.profit),'Max loss':cash(c.loss),'Required margin':c.margin==null?'Unavailable':cash(c.margin)});
+   'Net profit target':cash(c.target),'Max net profit':cash(c.profit),'Max loss':cash(c.loss),'Required margin':c.margin==null?'Unavailable':cash(c.margin)});
   return '<article><div class="row">'+heading+'<b class="'+(c.eligible?'good':'bad')+'">'+status+'</b></div>'+
    '<small>'+esc(c.expiry)+' · '+c.lots+' lot(s) · '+c.legs[0].quantity+' units / leg · '+mode()+'</small>'+
    strikes+
    metric+bankCondorActions(c)+'<small>'+esc(detail)+'</small><footer><div class="row"><button class="light" data-candidate="'+ranked.indexOf(c)+'">View payoff</button>'+
    '<button data-spread="'+side+'" data-index="'+ranked.indexOf(c)+'" disabled>Place Order · '+mode()+'</button></div></footer></article>';
  });
- el('ranking').innerHTML='<h3>Best PE, CE and Iron Condor</h3><small>Expected profit is your target after estimated costs. POP models expiry. Order review refreshes all legs.</small>'+
+ el('ranking').innerHTML='<h3>Best PE, CE and Iron Condor</h3><small>Target is a goal after estimated costs. POP models expiry. Order review refreshes all legs.</small>'+
   '<div class="spreadPair">'+cards.join('')+'</div>';
  updateSpreadButtons();
  showMatch();
@@ -350,7 +355,11 @@ function publishChart(m){
 window.addEventListener('message',async event=>{
  if(event.source!==panel.contentWindow||event.origin!=='null')return;
  const message=event.data;
- if(message?.type==='ready')publishChart(market);
+ if(message?.type==='ready'){publishChart(market);chart();}
+ if(message?.type==='fallback'){
+  el('chart').closest('details').open=true;
+  panel.hidden=true;panel.style.display='none';
+ }
  if(message?.type==='height'&&Number.isFinite(message.height)){
   panel.style.height=Math.min(2200,Math.max(380,message.height+2))+'px';
  }

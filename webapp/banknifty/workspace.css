@@ -1,0 +1,24 @@
+#deskHeader{position:sticky;top:0;z-index:9;background:#f2f8f9;padding:6px 10px;border-bottom:1px solid #c9dfe3}
+#bankPulse{margin-right:auto;color:#075e5b;font-size:13px}
+#bankTabs #bankSettingsTab{margin-left:auto}
+#bankSettings{background:white;border:1px solid #aacdd3;padding:12px;border-radius:10px}
+#bankSettings>details,#advancedScan,#riskDetails,#evidenceDetails,#manualLegs{margin:8px 0;padding:9px;background:#fff;border:1px solid #cfdee4;border-radius:8px}
+#deskBoard{display:grid;grid-template-columns:minmax(0,2fr) minmax(360px,1fr);gap:10px;align-items:start}
+#deskBoard section{min-width:0;padding:10px}
+#deskPick{border-top:3px solid #08776c}
+#deskPick .grid,#deskPick .metrics,#deskPick .choices{grid-template-columns:repeat(2,minmax(0,1fr))}
+#deskPick :is(label,input,select,button){min-width:0;max-width:100%}
+#deskPick #configuration>div.grid>label:nth-child(2){grid-column:1/-1;grid-row:2}
+#deskPick #generateCondor,#deskPick #placeBasket{width:100%;padding:11px}
+#deskPick #decision{display:block;margin:4px 0 12px;color:#174967}
+#deskPick section{border:0;padding:0}
+#deskPick .scroll{max-width:100%;overflow:auto}
+#deskPlot:fullscreen,.largePlot{background:white;overflow:auto}
+.largePlot{position:fixed;inset:0;z-index:100}
+#layers label{display:flex;align-items:center;gap:4px}
+#layers input{margin:0;width:auto}
+#levelKey{line-height:1.7;margin:7px 0;font-size:12px}
+#levelKey span{display:inline-block;padding:2px 7px;margin:2px;border-left:3px solid;background:#eff6f8}
+#deskBoard #bankPanel{margin-top:6px}
+#deskBoard #movement .metrics{grid-template-columns:repeat(auto-fit,minmax(100px,1fr))}
+@media(max-width:990px){#deskBoard{grid-template-columns:minmax(0,1fr)}#deskHeader{position:static}}

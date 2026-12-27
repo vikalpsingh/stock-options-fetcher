@@ -66,7 +66,8 @@ def validated(raw,start,end,years):
 
 def calculate(repo,body,kite,master,clock):
     years,n,p=(body.get(k,v) for k,v in [('years',2),('sessions',20),('percentile',80)])
-    require(years in (1,2) and n in (10,20) and p in (70,80,90,95) and
+    bank=repo.desk.symbol=='BANKNIFTY'
+    require(years in (1,2,3,5) and n in ((0,5,10,15,20) if bank else (0,3,5,10,15,20)) and p in (70,80,85,90,95) and
             all(type(x) is int for x in (years,n,p)),'Invalid historical settings')
     now=clock().astimezone(IST)
     day=get_nse_market_session(now)['last_trading_date']
@@ -79,23 +80,43 @@ def calculate(repo,body,kite,master,clock):
         db.execute("""CREATE TABLE IF NOT EXISTS banknifty_movement(
             version INTEGER PRIMARY KEY,owner TEXT,session TEXT,years INTEGER,study TEXT,bars TEXT)""")
         try:
-            quote=kite.quote([repo.desk.spot])[repo.desk.spot]
-            token=quote['instrument_token']
-            raw=historical(kite,token,now-timedelta(days=years*366+7),now,'day')
-            bars=validated(raw,start,end,years)
+            cached=db.execute('SELECT bars FROM banknifty_movement WHERE owner=? AND session=? AND years>=? ORDER BY version DESC LIMIT 1',
+                              (repo.owner,day,years)).fetchone()
+            if cached:
+                bars=validated(json.loads(cached[0]),start,end,years)
+                if not bank and get_nse_market_session(now)['regular_session_open']:
+                    quote=kite.quote([repo.desk.spot])[repo.desk.spot]
+            else:
+                bars=None
+            if bars is None:
+                quote=kite.quote([repo.desk.spot])[repo.desk.spot]
+                token=quote['instrument_token']
+                raw=historical(kite,token,now-timedelta(days=years*366+7),now,'day')
+                bars=validated(raw,start,end,years)
         except Exception:
             record=db.execute('SELECT bars FROM banknifty_movement WHERE owner=? AND session=? AND years>=? ORDER BY version DESC LIMIT 1',
                               (repo.owner,day,years)).fetchone()
             require(record,'DATA INCOMPLETE · reconnect Kite and check daily history coverage')
             bars=validated(json.loads(record[0]),start,end,years)
             warnings.append('Reused saved daily candles through the last completed session.')
-        result=study(bars,n,p)
+
         expiry=body.get('expiry')
         try:
             _,expiry,contracts,_=universe(master,now.date(),expiry,repo.desk)
         except ValueError:
             contracts=[]
             warnings.append('NFO listing unavailable. Reference levels only.')
+        from .condor import sessions
+        remaining=sessions(now.date(),expiry,bank) if expiry and contracts else None
+        auto=n==0
+        if auto:
+            require(remaining and remaining>0,'Expiry sessions unavailable')
+            n=remaining
+        result=study(bars,n,p)
+        result.update(expiry_mode=auto,expiry_sessions=remaining,
+                worst_up=max(u for u,d in result['windows']),worst_down=max(d for u,d in result['windows']),
+                settlements=[100*(bars[i]['close']/bars[i-remaining]['close']-1)
+                             for i in range(remaining,len(bars))] if remaining else [])
         spot=bars[-1]['close']
         if repo.desk.symbol=='NIFTY' and get_nse_market_session(now)['regular_session_open']:
             from app_time import get_quote_age_seconds

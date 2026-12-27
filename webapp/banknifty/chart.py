@@ -75,6 +75,9 @@ def history(kite, token, now, months, interval, cache, scripts):
     if not size:
         return dict(candles=[], status='DATA INCOMPLETE · No completed candles in range')
     result = technical(bars,now,'day',scripts,limit=size)
+    from chart_overlays import hull
+    for bar,value in zip(result['candles'],hull([b['close'] for b in result['candles']])):
+        bar['hma55']=value
     if incomplete:
         result['status']='DATA INCOMPLETE · available candles only'
     result['interval']=interval

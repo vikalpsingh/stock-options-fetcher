@@ -106,6 +106,10 @@ def desk(tmp_path,m,monkeypatch,request):
     from banknifty.index_spec import BANK, PLUS
     index=PLUS if side.startswith("PLUS") else BANK
     kite=SDK(m)
+    if index==BANK and not balanced:
+        for leg in kite.master[:4]:
+            leg['strike']+=2000 if leg['instrument_type']=='CE' else -2000
+            leg['tradingsymbol']=f"BANKNIFTY27JAN{leg['strike']}{leg['instrument_type']}"
     if index==PLUS:
         side=side.removeprefix("PLUS") or "PE"
         monkeypatch.setattr("banknifty.market.classify",lambda *_:{"PE":"STRONG_BULL","CE":"STRONG_BEAR","BOTH":"SIDEWAYS"}[side])
@@ -163,7 +167,7 @@ def desk(tmp_path,m,monkeypatch,request):
         assert row['origin']=='NIFTY_PLUS'
         with pytest.raises(ValueError):
             LiveJournal(db,'demo',BANK).owned(key)
-    repo.save(dict(row,reviewed_at=(NOW-timedelta(seconds=11)).isoformat()))
+    repo.save(dict(row,countdown=(NOW-timedelta(seconds=11)).isoformat(),reviewed_at=(NOW-timedelta(seconds=11)).isoformat()))
     return request,kite,key,repo
 
 
@@ -196,7 +200,7 @@ def test_live_mock_kite_lifecycle(desk):
     assert [o['transaction_type'] for o in kite.sent]==['BUY','SELL','BUY','SELL']
     kite.fill(3)
     assert call('monitor')['active'][0]['state']=='CLOSED'
-    assert call('history')['trades'][0]['net']==pytest.approx(-566)
+    assert call('history')['trades'][0]['net']==pytest.approx(-510.5 if repo.desk.symbol=='BANKNIFTY' else -566)
     assert not call('monitor')['active']
 
 
@@ -282,7 +286,7 @@ def test_separate_existing_positions_live_test(desk):
     assert result['selected']['separate_reserve']==2700
     assert result['review'],result['selected']['blocks']
     key=result['review']
-    repo.save(dict(repo.owned(key),reviewed_at=(NOW-timedelta(seconds=11)).isoformat()))
+    repo.save(dict(repo.owned(key),countdown=(NOW-timedelta(seconds=11)).isoformat(),reviewed_at=(NOW-timedelta(seconds=11)).isoformat()))
     kite.test_settings['separate_positions']=False
     with pytest.raises(ValueError,match='position setting changed'):
         call('enter',id=key,ack=True,test_ack=True)
@@ -298,10 +302,9 @@ def test_separate_existing_positions_live_test(desk):
         kite.fill(i)
         call('monitor')
     assert repo.owned(key)['state']=='CLOSED'
-    if is_test:
-        assert repo.test_used(NOW.date().isoformat())
-        c=repo.owned(key)['preview']
-        assert not call('review',symbols=c['symbols'],expiry=c['expiry'],policy=c['policy'])['review']
+    assert repo.test_used(NOW.date().isoformat())
+    c=repo.owned(key)['preview']
+    assert not call('review',symbols=c['symbols'],expiry=c['expiry'],policy=c['policy'])['review']
     assert {o['tradingsymbol'] for o in kite.sent}==set(c['symbols'])
     assert [p for p in kite.positions()['net'] if p['quantity']]==existing
 
@@ -321,7 +324,7 @@ def test_real_test_needs_fresh_consent_and_only_one_claim(desk):
         call('enter',id=key,ack=True,test_ack=True)
     kite.test_settings['live_test_day']=day
     other=call('review',symbols=c['symbols'],expiry=c['expiry'],policy=c['policy'])['review']
-    repo.save(dict(repo.owned(other),reviewed_at=(NOW-timedelta(seconds=11)).isoformat()))
+    repo.save(dict(repo.owned(other),countdown=(NOW-timedelta(seconds=11)).isoformat(),reviewed_at=(NOW-timedelta(seconds=11)).isoformat()))
     assert not kite.sent
     call('enter',id=key,ack=True,test_ack=True)
     assert len(kite.sent)==2
@@ -500,7 +503,7 @@ def test_reprice_filled_hedge_preserves_sell_limit(desk):
     assert len(kite.sent)==1
     kite.master[1]['bid']+=2
     call('monitor')
-    assert [o['transaction_type'] for o in kite.sent]==['BUY','SELL']
+    assert len(kite.sent)==1 and repo.owned(key)['entry_stop']
 
 
 @pytest.mark.parametrize('desk',['BOTH'],indirect=True)
@@ -522,17 +525,17 @@ def test_partial_first_sell_waits_before_second(desk):
 def test_modify_only_open(desk):
     call,kite,key,repo=desk
     call('enter',id=key,ack=True)
-    kite.master[0]['bid']+=1
+    kite.master[0]['bid']-=1
     def amend():
         proposal=call('modify',id=key)['proposal']
         return call('modify',id=key,proposal=proposal,action_confirm=True,ack=True)['message']
     assert 'confirmed' in amend()
-    assert len(kite.sent)==1 and kite.sent[0]['price']==41
+    assert len(kite.sent)==1 and kite.sent[0]['price']==38.5
     kite.fill(0)
     assert call('monitor')['active'][0]['state']=='SHORT_PENDING'
-    kite.master[1]['bid']-=1
+    kite.master[1]['bid']+=1
     assert 'confirmed' in amend()
-    assert len(kite.sent)==2 and kite.sent[1]['price']==79
+    assert len(kite.sent)==2 and kite.sent[1]['price']==82.35
     kite.fill(1)
     assert call('monitor')['active'][0]['state']=='OPEN'
     with pytest.raises(ValueError):
@@ -542,7 +545,7 @@ def test_modify_timeout_blocks_retry(desk):
     call,kite,key,repo=desk
     call('enter',id=key,ack=True)
     kite.fill(0,15)
-    kite.master[0]['bid']+=1
+    kite.master[0]['bid']-=1
     proposal=call('modify',id=key)['proposal']
     assert proposal['changes'][0]['remaining']==15
     def timeout(**kwargs):
@@ -560,11 +563,11 @@ def test_multi_lot_execution(desk,lots):
     original=repo.owned(key)['preview']
     if lots==3:
         blocked=call('review',symbols=original['symbols'],expiry=original['expiry'],policy={'lots':lots})
-        assert not blocked['review'] and blocked['selected']['budget']['sides']['PE']['excess']==918
+        assert not blocked['review'] and blocked['selected']['budget']['sides']['PE']['excess']==751.5
     result=call('review',symbols=original['symbols'],expiry=original['expiry'],policy={'lots':lots,'risk':{'pe':16000}})
     assert result['review'],result['selected']['blocks']
     row=repo.owned(result['review'])
-    repo.save(dict(row,reviewed_at=(NOW-timedelta(seconds=11)).isoformat()))
+    repo.save(dict(row,countdown=(NOW-timedelta(seconds=11)).isoformat(),reviewed_at=(NOW-timedelta(seconds=11)).isoformat()))
     call('enter',id=result['review'],ack=True)
     assert [(o['transaction_type'],o['quantity']) for o in kite.sent]==[('BUY',30*lots)]
     kite.fill(0)
@@ -585,7 +588,7 @@ def test_readonly_mtm_and_live_wing(desk,wing):
         call('monitor')
         kite.fill(i)
     call('monitor')
-    assert call('mtm')['active'][0]['entry_credit']==2550
+    assert call('mtm')['active'][0]['entry_credit']==2662.5
     call('close',id=key,wing=wing,ack=True)
     assert kite.sent[4]['transaction_type']=='BUY' and kite.sent[4]['tradingsymbol'].endswith(wing)
     kite.fill(4,15)
@@ -694,16 +697,16 @@ def test_auto_exit_disabled_worker_and_rejection(desk,monkeypatch):
 def test_bank_default_four_leg_approval(desk,monkeypatch):
     call,kite,key,repo=desk
     c=repo.owned(key)['preview']
-    assert c['target']==7000 and c['profit']==7288
-    assert c['loss']==1712 and c['stage_loss']==6812 and c['stage_cap']==10000
+    assert c['target']==7000 and c['profit']==7453
+    assert c['loss']==1547 and c['stage_loss']==6714.5 and c['stage_cap']==10000
     assert c['dte']==38 and c['condor']['sessions']>20
     def review(**changes):
         return call('review',symbols=c['symbols'],expiry=c['expiry'],policy=dict(c['policy'],**changes))
-    assert not review(value=7289)['review']
-    loss_block=review(risk=dict(c['policy']['risk'],basket=1711))
+    assert not review(value=7454)['review']
+    loss_block=review(risk=dict(c['policy']['risk'],basket=1546))
     assert not loss_block['review']
     assert any('Basket RISK LIMIT EXCEEDED' in b for b in loss_block['selected']['blocks'])
-    assert not review(risk=dict(c['policy']['risk'],per_lot=6811))['review']
+    assert not review(risk=dict(c['policy']['risk'],per_lot=6714))['review']
     with monkeypatch.context() as patch:
         patch.setattr('banknifty.condor.sessions',lambda *_:20)
         assert not review()['review']

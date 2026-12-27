@@ -93,7 +93,8 @@ def test_risk_snapshot(tmp_path,m,monkeypatch):
     account = read()['account']
     assert account['month']['booked_pnl']==-50 and account['permitted']=={'pe':8000,'ce':8000}
     assert account['requested']['pe']==15000
-    assert b'bankMarketTab' in render([], 'demo') and b'bankMarketTab' not in render([], 'demo',PLUS)
+    tab=b'<button id="bankMarketTab"'
+    assert tab in render([], 'demo') and tab not in render([], 'demo',PLUS)
 
 
 def test_closed_session_and_stale_atm(tmp_path,m,monkeypatch):

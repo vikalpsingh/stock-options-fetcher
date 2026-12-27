@@ -1,0 +1,22 @@
+# BNF-HCredit dynamic research
+
+The upper recommendation is a PAPER selection. A change in selection never sends an order. Choose **Review selected PAPER basket** and confirm the countdown. Use the four comparison cards below for the original reviewed workflows. Check the RBI and macro calendar independently before setting the event control. The control resets on reload and on a new India trading date. It is a manual assessment, with no automatic news source.
+
+The dynamic selector uses the selected monthly expiry and existing account risk. It needs a regular session, a verified calendar, option depth, fresh same-expiry futures and spot, completed bars, a futures VWAP, opening range, historical gaps, and observed IV change over 15 minutes. A restart can leave the IV window incomplete. It tests up to four funding previews per lot count and retains up to three passing proposals. A skipped funding check cannot authorize entry. Staged margin is for the minimum-peak path only. An alternative order of fills may need different margin.
+
+## Research assumptions
+
+- Strong ADX starts at 25. Range ADX ends at 20. The directional test also requires DMI, futures vs VWAP, and consecutive highs, lows, closes and EMA20/50 slopes on completed 5m and 15m bars. Compression is the lower quartile of at least five prior complete opening ranges. Confidence describes agreement of rules.
+- Positional candidates prefer 21–35 calendar days and screen short absolute delta 0.10–0.18. The hedge band is a preference. Expected move uses the larger of implied and realised volatility estimates. The current listed chain can restrict coverage.
+- The edge weights are 25 for net expectancy, 20 for drawdown and tail loss, 15 each for market fit and execution risk, 10 each for distance and net reward to risk, and 5 for spread and costs. Each factor is clipped to [0,1]. See hcredit_dynamic.edge for the normalization. Thresholds are paper hypotheses. Unvalidated proposals have no total score, use current market fit and risk for comparison and cannot enter LIVE through the dynamic workflow.
+- Time exits run on PAPER monitoring calls during the regular session. An unattended browser is no guarantee of timely monitoring. The recommendations never authorize reversal or automatic changes to existing LIVE positions.
+
+## Frozen archive input
+
+Use **Walk-forward research** in PAPER with a JSON array of up to 3,000 point-in-time candidate records under 16 MB. One record describes one exact candidate from a complete independent archive. Collect all eligible decision points, including losses. Upload only data you have permission to use. Never include account identifiers or broker tokens.
+
+- Entry fields are decision and regime_asof (ISO timestamps with timezone), regime, holding (INTRADAY or POSITIONAL), expiry (YYYY-MM-DD), calendar_verified (true), lots, charges (round trip), slippage (additional reserve beyond spread), staged peak margin in margin, and funds. Supply cutoff for intraday, capture (50, 55 or 60) for positional, and delta_based for delta screens.
+- future holds expiry, asof and price. symbols lists hedge then short for each side, PE then CE when both. chain maps those listed symbols to tradingsymbol, instrument_type, strike, expiry, lot_size, asof, bid, ask, bid_qty, ask_qty and delta when applicable. Use the actual historical contract and fee schedule.
+- observations lists chronological asof timestamps with sessions elapsed and quotes keyed by symbol. Each quote needs an exchange timestamp and depth.buy and depth.sell arrays with price and quantity. The replay consumes visible depth and checks target, stop and time exits at each observation.
+- The selector reads validation results only. Comparisons use matching holding bucket, regime, side, offset, width, capture, risk budget and delta mode. The first 40% and 60% of decision dates form expanding training windows. The next 20% after each is validation. The last 20% is held out for reporting. Boundary-crossing trades are purged. At least 30 validation trades and three years before the holdout are required. Incomplete observations or overlapping positions prevent validation. No archive automatically grants LIVE approval.
+- The local SQLite hc_walks table caches account-scoped aggregate results. Source authenticity, missing decision points and historical calendar completeness cannot be inferred from an upload. Returns and risk ratios are per trade. Holdout statistics are never used to sort candidates.

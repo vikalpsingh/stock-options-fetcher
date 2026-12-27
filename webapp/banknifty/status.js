@@ -1,13 +1,15 @@
 // BANKNIFTY only. All submissions go through the existing journal controls.
 let bankRows=[],bankTimer=null,inventoryVersion=0,bankSession=null;
-function bankView(pnl,risk=false,logs=false){
+function bankView(pnl,risk=false,logs=false,history=false){
+ el('bankHistory').hidden=!history;
+ el('bankHistoryTab').setAttribute('aria-pressed',String(history));
  el('bankLogs').hidden=!logs;
  el('bankLogsTab').setAttribute('aria-pressed',String(logs));
  el('bankMarket').hidden=!risk;
  el('bankMarketTab').setAttribute('aria-pressed',String(risk));
- el('bankTrading').hidden=pnl||risk||logs;
+ el('bankTrading').hidden=pnl||risk||logs||history;
  el('bankPnl').hidden=!pnl;
- el('bankTradeTab').setAttribute('aria-pressed',String(!pnl&&!risk&&!logs));
+ el('bankTradeTab').setAttribute('aria-pressed',String(!pnl&&!risk&&!logs&&!history));
  el('bankPnlTab').setAttribute('aria-pressed',String(pnl));
  if(pnl){bankInventory();monitor(true);}
  window.dispatchEvent(new Event('resize'));
@@ -33,12 +35,18 @@ el('bankTradeTab').onclick=()=>bankView(false);
 function bankDirection(m){
  const v=m.frames['15minute']?.values||{},moves=Object.values(m.breadth).filter(Number.isFinite);
  const current=!m.research&&m.quality==='LIVE';
- const regime=current?m.regime:'UNVERIFIED';
+ const regime=current?m.regime:(m.frames.day?.bias||'UNVERIFIED');
+ el('bankPulse').textContent=n(m.spot)+' · '+m.session.status+' · '+(current?m.regime:'Last daily '+(m.frames.day?.bias||'unverified'))+' · '+stamp(m.spot_time);
  const risk=side=>{
   if(regime.endsWith('BULL'))return side==='CE'?'Upside pressure':'Watch for reversal';
   if(regime.endsWith('BEAR'))return side==='PE'?'Downside pressure':'Watch for reversal';
   return regime==='SIDEWAYS'?'Watch for breakout':regime==='VOLATILITY_EXPANSION'?'Volatility expanding':'Direction unconfirmed';
  };
+ const s=m.desk_signal;
+ const ready=s&&s.version===m.asof&&s.decision;
+ const title=ready?({SELL_PE_SPREAD:'PE SELL · HEDGED',SELL_CE_SPREAD:'CE SELL · HEDGED',SELL_IRON_CONDOR:'BOTH · BALANCED IRON CONDOR',NO_TRADE:'NO TRADE'})[ready.primary]:'Direction unverified';
+ el('deskEvidence').querySelector('summary').textContent=title+' · '+(ready?ready.confidence+' rule alignment':'Refresh scan');
+ el('deskSignal').textContent=ready?[...ready.reasons,...ready.risks,ready.confirmation,s.breadth.error,'Research only. Separate order review required.'].filter(Boolean).join(' · '):'No matching directional snapshot.';
  el('bankTime').textContent=(current?'Snapshot':'Historical or unverified')+' · '+stamp(m.spot_time);
  el('bankTrend').innerHTML=metrics({'Direction':esc(regime.replaceAll('_',' ')),'15m ADX':n(v.adx14),
   '+DI / −DI':n(v.plus_di)+' / '+n(v.minus_di),'15m RSI':n(v.RSI14),'Short CE':risk('CE'),'Short PE':risk('PE')});
@@ -70,7 +78,7 @@ async function bankInventory(){
  el('niftyContext').textContent='NIFTY 50 · unverified';
  box.textContent='Refreshing Kite holdings…';
  try{
-  const {rows,asof,nifty_change,pending,payoffs,spot,session}=await api('holdings');
+  const {rows,asof,nifty_change,pending,payoffs,spot,session,exposure=[]}=await api('holdings');
   if(seq!==inventoryVersion)return;
   bankSession=session;
   if(Number.isFinite(nifty_change))el('niftyContext').textContent='NIFTY 50 · '+(nifty_change>0?'Up ':nifty_change<0?'Down ':'Flat ')+pct(Math.abs(nifty_change))+' vs previous close · '+stamp(asof);
@@ -103,6 +111,9 @@ async function bankInventory(){
    box.innerHTML='<p>Kite · '+stamp(asof)+' · '+visible.length+' open positions</p>'+
     metrics({'Open shorts':visible.filter(r=>r.qty<0).length,'Open longs':visible.filter(r=>r.qty>0).length,
      'Open position MTM':total('mtm'),'Broker P&L · open rows':total('pnl')})+
+    (visible.length?'<details open><summary>Risk repair · Kite quantities vs LIVE ledger</summary>'+
+      (exposure.filter(r=>!select.value||r.expiry===select.value).map(r=>'<p>'+esc(r.expiry+' · '+r.summary)+'</p>').join('')||'Ledger comparison unavailable')+
+      '<small>Check pending fills first. Verify expiry, product and ownership before using the exit review. Economic coverage alone does not assign a hedge.</small></details>':'')+
     (visible.length?bankPositionDisplay(visible,payoffs,spot,pending):
      '<p>No open BANKNIFTY contracts. No spread available to close.</p>');
    box.querySelectorAll('.bnCurve').forEach(bindSettlement);
@@ -314,13 +325,6 @@ function brokerPairs(rows,pending){
   }
   message.textContent='No unique managed pair. Use external review only for independently opened positions.';
  };
-}
-function bankExitText(id,wing){
- const r=bankRows.find(row=>row.id===id);
- if(!r)return '';
- const legs=r.strikes.filter(l=>!wing||l.kind===wing).sort((a,b)=>a.qty-b.qty);
- return mode()+' · '+id+' · '+r.expiry+'\n'+legs.map(l=>(l.qty<0?'BUY ':'SELL ')+Math.abs(l.qty)+' '+l.symbol+
-  ' · estimated '+cash(r.prices?.[l.symbol])).join('\n')+'\nBasket net '+cash(r.net)+' · Max loss before exit '+cash(r.profile?.loss)+'\n';
 }
 function bankSelection(){
  const button=el('bankClose'),key=val('bankPair');

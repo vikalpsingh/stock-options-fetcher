@@ -18,7 +18,7 @@ class IndexDesk:
 
 
 BANK=IndexDesk('BANKNIFTY','NSE:NIFTY BANK','BANKNIFTY','BANKNIFTY','banknifty',tuple(range(100,901,100)),600)
-PLUS=IndexDesk('NIFTY','NSE:NIFTY 50','NIFTY_PLUS','NIFTY+','nifty-plus',(100,200,300,400,500),200)
+PLUS=IndexDesk('NIFTY','NSE:NIFTY 50','NIFTY_PLUS','NIFTY+','nifty-plus',(100,150,200,250,300,400,500),200)
 
 
 def spec(market):

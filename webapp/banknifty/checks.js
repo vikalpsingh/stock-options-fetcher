@@ -54,6 +54,7 @@ async function refreshChecks(command){
 
 async function recheckBasket(b){
  const p=b.policy;
+ if(plusDesk&&plusDirty&&!confirm('Replace unsaved changes with this scheduled basket for review?'))return;
  if(!preferencesReady||p.revision!==settingsRevision){
   el('checkStatus').textContent='Settings changed or still loading. Reload and wait for a current check.';
   return;

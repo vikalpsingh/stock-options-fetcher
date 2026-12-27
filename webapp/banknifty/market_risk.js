@@ -19,7 +19,7 @@
  function account(m,a){
   const l=a.month;
   el('mrOverview').innerHTML='<section><h2>Market &amp; portfolio risk</h2>'+metrics({
-   'BANKNIFTY spot':n(m.spot),'Today vs close':pct(m.change),'Near future':n(m.future),'ATM IV':m.iv?pct(m.iv):'IV UNAVAILABLE',
+   'BANKNIFTY spot':n(m.spot),'India VIX · context':n(m.vix),'Today vs close':pct(m.change),'Near future':n(m.future),'ATM IV':m.iv?pct(m.iv):'IV UNAVAILABLE',
    'Portfolio max loss':cash(a.risk),'New risk capacity':cash(a.remaining),'Cost reserve / lot':cash(a.fees),'Shared loss cap':cash(a.cap),
    'Monthly guard':l.risk_state||'UNVERIFIED','Monthly booked P&L':cash(l.booked_pnl),'Loss budget used':cash(l.loss_used),
    'Monthly allowance left':cash(l.remaining_loss_budget),'Monthly budget':cash(l.max_monthly_loss),
@@ -60,13 +60,14 @@
   if(m.iv)previousIV={expiry:m.expiry,iv:m.iv};
   el('mrVol').innerHTML='<h2>Volatility &amp; expected movement</h2>'+metrics({'ATR regime':t.volatility,'ATR14 / %':n(d.atr14)+' / '+pct(d.atr_pct),
    'ATR vs 5 sessions':pct(d.atr_change),'Realized · 20 sessions':pct(d.realized),'ATM straddle':n(m.straddle),'PE / CE IV':pct(m.atm_iv.PE)+' / '+pct(m.atm_iv.CE),
-   'IV vs prior refresh':delta,'Daily ± points':n(m.daily),'Daily range':band(m.daily),'Expiry ± points':n(m.move),'Expiry range':band(m.move),
+   'IV vs prior refresh':delta,'Daily ± points':n(m.daily),'Daily range':band(m.daily),
+   'Daily straddle estimate':m.sessions>0&&m.straddle>0&&+val('moveFactor')>0?n(m.straddle/(+val('moveFactor')*Math.sqrt(m.sessions))):'Unavailable','Expiry ± points':n(m.move),'Expiry range':band(m.move),
    'Sessions to expiry':m.sessions??'Unverified'})+'<small>Kite · '+esc(m.expiry)+' · ATM '+n(m.atm)+' CE/PE mid IV · '+esc(m.quality)+' · '+esc(m.spot_time)+
    '. Annualized IV × √(sessions / 252) × spot. Magnitudes only.</small>';
  }
  function levels(){
   const a=movement,m=snapshot?.market,settings=historySettings();
-  if(!a||!m||a.expiry!==m.expiry||a.end!==m.session.last_trading_date||a.horizon!==settings.sessions||a.percentile!==settings.percentile||a.years!==settings.years){
+  if(!a||!m||a.expiry!==m.expiry||a.end!==m.session.last_trading_date||(a.expiry_mode?0:a.horizon)!==settings.sessions||a.percentile!==settings.percentile||a.years!==settings.years){
    el('mrLevels').textContent='Recalculate for the selected expiry and settings.';return;
   }
   el('mrLevels').innerHTML=metrics({'Reference spot':n(a.reference),'Down / up':pct(a.down)+' / '+pct(a.up),'Max absolute':pct(a.absolute),

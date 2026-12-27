@@ -52,12 +52,13 @@ def advance_wing(coord,row,wing,requested):
     repo.save(row)
     return reconcile_basket(repo,repo.owner,row['id'],coord.broker)
 
-def cancel_entries(coord,row):
+def cancel_entries(coord,row,*,entry_only=False):
     """A manual entire-basket exit withdraws its own outstanding entry orders only."""
     from .live import verify_positions
     from .reprice import other_orders
     from nifty_options_engine.market_session import get_nse_market_session
-    require(row.get('exit_reason')=='MANUAL' and coord.permit(False)==row['binding']
+    authorized=(row.get('approval_v6') and row.get('entry_stop') and not row.get('exit_reason')) if entry_only else row.get('exit_reason')=='MANUAL'
+    require(authorized and coord.permit(False)==row['binding']
             and get_nse_market_session(coord.clock())['regular_session_open'],'Check exit session and account.')
     for leg in row['legs']:
         if leg['status']!='OPEN':

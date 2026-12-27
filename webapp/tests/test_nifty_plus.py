@@ -271,3 +271,20 @@ def test_shared_january_expiry_counter(monkeypatch):
         check(expected)
     cal.install_2027(dates,today-timedelta(days=1),'fixture')
     check(None)
+
+
+@pytest.mark.parametrize('net', [1037,1957,3384])
+def test_net_capture_and_fixed_target(net):
+    from banknifty.engine import target_amount
+    cfg=dict(basis='PCT_MAX_NET',value=55)
+    assert target_amount(cfg,net+540,None,540)==pytest.approx(.55*net)
+    assert target_amount(dict(basis='INR_NET_PROFIT',value=5000),net+540,None,540)>net
+    with pytest.raises(ValueError):
+        target_amount(dict(cfg,value=101),net+540,None,540)
+
+
+def test_plus_half_step_hedges_keep_bank_isolation():
+    for width in (150,250):
+        assert validate(dict(gap=width),PLUS)['gap']==width
+        with pytest.raises(ValueError):
+            validate(dict(gap=width),BANK)

@@ -173,6 +173,9 @@ def target_amount(policy,credit,margin,costs=0):
     basis=policy.get('basis','PCT_CREDIT_CAPTURED')
     value=finite(policy.get('value',35))
     require(value and value>0,'Target must be positive')
+    if basis=='PCT_MAX_NET':
+        require(value<=100,'Net profit capture must be at most 100%')
+        return (credit-costs)*value/100
     if basis=='PERCENT_GROSS_CREDIT_CAPTURED':
         require(value<=100,'Credit capture must be at most 100%')
         return credit*value/100-costs
@@ -202,9 +205,16 @@ def directional_side(regime):
     return 'BOTH' if regime=='SIDEWAYS' else None
 
 
+def order_payloads(legs):
+    return [dict(exchange='NFO',tradingsymbol=l['tradingsymbol'],quantity=l['quantity'],price=l['price'],order_type='LIMIT',
+                   transaction_type=l['transaction_type'],product='NRML',variety='regular',validity='DAY')
+              for l in sorted(legs,key=lambda l:l['transaction_type'])]
+
+
 def evaluate(m, symbols, policy):
     require(len(symbols) in (2,4) and len(set(symbols))==len(symbols),'Select distinct listed legs.')
     require(all(s in m['chain'] for s in symbols),'Selected contract unavailable.')
+    from .quick import limit
     legs=[]
     blocks=list(m['blocks'])
     if m.get('separate_positions') and any(p['symbol'] in symbols for p in m['positions']):
@@ -243,7 +253,8 @@ def evaluate(m, symbols, policy):
         if not r.get('iv'):
             blocks.append('Leg IV unavailable')
         legs.append(dict(r,quantity=int(qty),option_type=r['instrument_type'],transaction_type='BUY' if buy else 'SELL',
-                         price=m.get('confirmed_prices',{}).get(s) or limit_price(r,buy),product='NRML'))
+                         price=m.get('confirmed_prices',{}).get(s) or (limit(r,buy or m.get('hcredit')) if m.get('quick') and not
+                             (policy.get('hcredit') or {}).get('smart') else limit_price(r,buy)),product='NRML'))
     require(len({r['quantity'] for r in legs})==1,'Lots differ')
     kinds=[]
     widths=[]
@@ -251,8 +262,10 @@ def evaluate(m, symbols, policy):
         kind=short['option_type']
         sign=1 if kind=='CE' else -1
         width=sign*(hedge['strike']-short['strike'])
-        require(kind==hedge['option_type'] and kind not in kinds and width in (desk.gaps if desk==PLUS else WIDTHS+GAPS),'Invalid hedge direction or width')
-        require(sign*(short['strike']-m['spot'])>0,'Short must be OTM')
+        require(kind==hedge['option_type'] and kind not in kinds and width in (desk.gaps if desk==PLUS else WIDTHS+GAPS+((1000,) if m.get('hcredit') else ())), 'Invalid hedge direction or width')
+        # Only the dedicated server-validated far-month fly/condor permits ATM shorts.
+        if not m.get('hcredit'):
+            require(sign*(short['strike']-m['spot'])>0,'Short must be OTM')
         require(short['price']>hedge['price']>0,'Non-positive wing credit')
         kinds.append(kind)
         widths.append(width)
@@ -268,7 +281,8 @@ def evaluate(m, symbols, policy):
     debit=sum(l['price']*qty for l in legs[::2])+costs
     staged=max([loss,debit]+[debit+(width-short['price'])*qty for width,short in zip(widths,legs[1::2])])
     plan=None
-    if desk.symbol=='BANKNIFTY' and len(legs)==4 and policy.get('positional') is True:
+    if desk.symbol=='BANKNIFTY' and len(legs)==4 and (policy.get('positional') is True or
+            (policy.get('hcredit') or {}).get('smart') is True):
         from .sequence import optimize
         plan=optimize(legs,costs)
         plan['standard_peak']=staged
@@ -301,11 +315,11 @@ def evaluate(m, symbols, policy):
     if not aligned:
         # Explicit manual selection only. No exception for unverified direction,
         # active volatility expansion, account, liquidity or capital blocks.
-        if policy.get('manual_trend') is True and regime in ('STRONG_BULL','STRONG_BEAR','MODERATE_BULL','MODERATE_BEAR','SIDEWAYS'):
+        if (m.get('quick') or policy.get('manual_trend') is True) and regime in ('STRONG_BULL','STRONG_BEAR','MODERATE_BULL','MODERATE_BEAR','SIDEWAYS'):
             warnings.append('Manual countertrend review · higher directional risk')
         else:
             blocks.append('Trend conflict or insufficient confirmation')
-    if not 20<=m['dte']<=45:
+    if not m.get('hcredit') and not 20<=m['dte']<=45:
         blocks.append('Outside preferred DTE')
     if policy.get('holding','POSITIONAL') not in ('POSITIONAL','INTRADAY'):
         raise ValueError('Invalid holding period')
@@ -315,11 +329,7 @@ def evaluate(m, symbols, policy):
     # No points for unavailable event evidence. Scores are never probabilities.
     score=25*aligned+15*(aligned and not regime.startswith('MODERATE'))+15*bool(m['iv'])+15*min(1,profit/loss)+10*liquid+10*(loss<=(m['remaining'] or 0))
     distance=mean(abs(abs(l.get('delta',0))-(.045 if i%2==0 else .13)) for i,l in enumerate(legs))
-    payloads=[dict(exchange='NFO',tradingsymbol=l['tradingsymbol'],quantity=qty,price=l['price'],order_type='LIMIT',
-                   transaction_type=l['transaction_type'],product='NRML',variety='regular',validity='DAY')
-              for l in sorted(legs,key=lambda l:l['transaction_type'])]
-    if research:
-        payloads=[]
+    payloads=[] if research else order_payloads(legs)
     return dict(spot_key=desk.spot,underlying=desk.symbol,budget=budget,id='|'.join(symbols)+'@'+str(qty),lots=lots,stage_cap=min(stage_cap,m['remaining'] or 0,m.get('funds') or 0) if m.get('live_entry') else stage_cap,symbols=symbols,strategy_type=STRATEGIES[key],side=key,legs=legs,
                 order_payloads=payloads,profit=profit,loss=loss,credit=payoff['credit'],costs=costs,
                 sequence=plan,entry_outlay=debit,stage_loss=staged,configured_stage_cap=stage_cap,
@@ -336,10 +346,14 @@ def margin_check(kite,m,c):
         pending=[p for p in c['order_payloads'] if p['tradingsymbol'] not in filled]
         if c.get('sequence') and c['policy'].get('serial') is True:
             pending.sort(key=lambda p:c['sequence']['symbols'].index(p['tradingsymbol']))
-        raw=kite.basket_order_margins(pending)
-        vals=[finite(raw[k]['total']) for k in ('initial','final')]
-        if all(v and v>0 for v in vals):
-            c['margin']=max(vals)
+        if m.get('quick'):
+            from .quick import funding
+            c['margin']=funding(kite,pending,details=c)
+        else:
+            raw=kite.basket_order_margins(pending)
+            vals=[finite(raw[k]['total']) for k in ('initial','final')]
+            if all(v and v>0 for v in vals):
+                c['margin']=max(vals)
     except Exception:
         pass
     gate=assess(c['margin'],c['loss'],m['margin'],m['funds'])
@@ -359,6 +373,9 @@ def margin_check(kite,m,c):
     if (not c['target'] or c['target']<=0 or c['target']>c['profit']) and c['policy'].get('basis')!='INR_PER_LOT':
         c['blocks'].append('TARGET NOT FEASIBLE · net profit target unavailable or above max profit')
     c['eligible']=not c['blocks']
+    if m.get('quick'):
+        from .quick import gates
+        gates(m,c)
     return c
 
 

@@ -4,7 +4,7 @@ from math import isfinite
 from .market import require
 
 
-def optimize(legs, costs):
+def optimize(legs, costs, *, breakdown=False):
     """Compare all six linear orders with each long preceding its matching short.
 
     Reserve the entire cost at every prefix. With a single pending LIMIT the
@@ -44,7 +44,11 @@ def optimize(legs, costs):
         for a,b in ((i,j),(j,i)):
             paths.append(([buys[a],buys[b],sells[i],sells[j]],[premiums[a]+costs,both,third,final]))
     order,losses=min(paths,key=lambda p:(max(p[1]),sum(p[1]),p[1]))
-    return dict(symbols=[l['tradingsymbol'] for l in order],losses=losses,peak=max(losses))
+    result=dict(symbols=[l['tradingsymbol'] for l in order],losses=losses,peak=max(losses))
+    if breakdown:
+        result['paths']=[dict(order=[l['transaction_type']+' '+l['option_type'] for l in seq],
+                              losses=risks,peak=max(risks)) for seq,risks in paths]
+    return result
 
 
 def serial(c):
@@ -55,7 +59,8 @@ def check_plan(c):
     """Only a server-generated, reviewed BANKNIFTY plan may use serial entry."""
     from trade_protected_execution import _validate_basket
     _validate_basket(c)
-    require(serial(c) and c['underlying']=='BANKNIFTY' and c['policy'].get('positional') is True
+    require(serial(c) and c['underlying']=='BANKNIFTY' and
+            (c['policy'].get('positional') is True or (c.get('hcredit') or {}).get('smart') is True)
             and c['eligible'] and not c['blocks'], 'Eligible BANKNIFTY condor required')
     plan=optimize(c['legs'],c['costs'])
     require(plan['symbols']==c['sequence']['symbols'] and plan['peak']<=c['stage_cap']

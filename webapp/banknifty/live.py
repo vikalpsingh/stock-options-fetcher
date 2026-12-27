@@ -164,6 +164,9 @@ class LiveJournal(Journal):
             except Exception:
                 row['state']='RECONCILIATION_REQUIRED'
                 row.pop('closed_at',None)
+        if row.get('approval_v6') and hasattr(self,'observed_at'):
+            from .quick import record_progress
+            record_progress(row,self.observed_at())
         LOG.info('%s_LIVE basket=%s state=%s',self.desk.origin,row['id'],row['state'])
         return super().save(row)
 
@@ -190,6 +193,7 @@ class Coordinator:
         self.clock=clock
         self.broker=KiteBrokerAdapter(kite=kite,paper_trading=False,account_id=account)
         self.repo.broker=self.broker
+        self.repo.observed_at=clock
         self.permit=permit
         self.identity=permit(False)
         require(self.identity,'Missing verified account identity.')
@@ -202,9 +206,9 @@ class Coordinator:
         session=get_nse_market_session(self.clock())
         require(session['new_entries_allowed' if entry else 'regular_session_open'],'Outside exchange session.')
         orders=self.broker.get_orders()
-        if stage=='MODIFY':
+        if stage in ('MODIFY','EXIT_MODIFY'):
             from .reprice import other_orders
-            orders=other_orders(row,orders)
+            orders=other_orders(dict(legs=row['exit_legs']) if stage=='EXIT_MODIFY' else row,orders)
         verify_positions(row,self.broker.get_positions()['net'],orders)
         symbols={leg['payload']['tradingsymbol'] for leg in row['legs']}
         for trigger in self.broker.kite.get_gtts():
@@ -229,6 +233,17 @@ class Coordinator:
                         'LIVE TEST position setting changed. Refresh and review again.')
                 require(fresh.get('separate_reserve',0)<=c.get('separate_reserve',0),
                         'Existing position risk increased. Refresh and review again.')
+            approval=row.get('approval_v6')
+            if approval:
+                from .quick import expired
+                require(not row.get('entry_stop') and not expired(row,self.clock()),'ENTRY INCOMPLETE — ACTION REQUIRED')
+                require(fresh.get('quick') and fresh['profit']>=approval['floor']-1e-7,
+                        'PRICE QUALITY BLOCKED · MINIMUM CREDIT NOT ACHIEVABLE')
+                require(fresh['stage_loss']<=approval['partial_cap'] and fresh['loss']<=approval['loss']+1e-7 and fresh['margin'] and fresh['margin']<=approval['peak'],
+                        'Approved maximum loss or peak funding exceeded.')
+                if stage=='ENTRY':
+                    require(fresh['order_payloads']==row['approved_orders'] and fresh['costs']==c['costs']
+                            and fresh['target']==c['target'],'LIMIT or target changed. Review again.')
             if serial(c):
                 require(stage!='MODIFY','Optimized entry uses fixed reviewed LIMIT prices.')
                 require(fresh['sequence']['symbols']==c['sequence']['symbols']
@@ -252,6 +267,12 @@ class Coordinator:
                 # Weighted fills may have a sub-paise floating point residual.
                 require(new['price']<=old['price']+1e-8 if old['transaction_type']=='BUY' else new['price']>=old['price']-1e-8,
                         'Reviewed LIMIT no longer executable.')
+            if approval and stage=='SELL' and not serial(c):
+                limits={p['tradingsymbol']:p['price'] for p in fresh['order_payloads']}
+                for leg in row['legs']:
+                    p=leg['payload']
+                    if leg['status']=='NOT_SUBMITTED' and p['transaction_type']=='SELL':
+                        p['price']=limits[p['tradingsymbol']]
         elif stage=='EXIT_HEDGES':
             require(all(basket_remaining(row,l)==0 for l in row['legs'] if l['payload']['transaction_type']=='SELL'),
                     'Short exposure remains.')
@@ -271,12 +292,17 @@ class Coordinator:
                     and c['target']>0 and c['stop']>0,'Automatic exits require a NIFTY+ target and stop.')
             self.permit.background()
         row=self.repo.create_basket_review(self.repo.owner,dict(c,legs=sorted(c['legs'],key=lambda l:l['transaction_type'])),'LIVE')
+        if c.get('quick'):
+            row.update(approval_v6=c['quick'],approved_orders=c['order_payloads'])
         verify_positions(row,self.broker.get_positions()['net'],self.broker.get_orders())
         return self.repo.save(dict(row,origin=self.repo.desk.origin,binding=self.identity))['id']
 
     def submit(self,key,ack,auto_ack=False,serial_ack=False,test_ack=False):
         row=self.repo.owned(key)
         require(ack is True and row['state']=='REVIEW','Explicit LIVE approval required. Do not resubmit.')
+        if row.get('approval_v6'):
+            from .quick import verify_clock
+            verify_clock(row,self.clock())
         if row['preview'].get('live_test_day'):
             require(test_ack is True,'Confirm the real-money LIVE TEST separately.')
             LOG.info('%s_LIVE_TEST_RECHECK basket=%s separate_positions=%s',
@@ -285,6 +311,16 @@ class Coordinator:
         if automatic:
             require(self.repo.desk.symbol=='NIFTY' and auto_ack is True,'Confirm automatic basket exits.')
             self.permit.background()
+        if row['preview'].get('hcredit') and not serial(row['preview']):
+            # Run the full live validation ONCE inside the versioned hedge claim.
+            # Do not save consent separately or reuse the earlier discovery quotes.
+            def authorize(current,stage):
+                require(current['version']==row['version'] and stage=='ENTRY','Review changed.')
+                verify_clock(current,self.clock())
+                self.check(current,stage)
+                current.update(basket_consent=self.clock().isoformat(),auto_exit_consent=False)
+            submit_basket_hedges(self.repo,self.repo.owner,key,self.broker,authorize,True,self.clock())
+            return self.advance(key)
         self.check(row,'ENTRY')
         if serial(row['preview']):
             require(serial_ack is True and self.repo.desk==BANK,'Confirm the optimized sequence.')
@@ -297,7 +333,7 @@ class Coordinator:
         submit_basket_hedges(self.repo,self.repo.owner,key,self.broker,self.check,True,self.clock())
         return self.advance(key)
 
-    def advance(self,key,close=False,wing=None,background=False,serial_id=None):
+    def advance(self,key,close=False,wing=None,background=False,serial_id=None,hc_depth=False,hc_close=None,hc_auto=None):
         repo=self.repo
         args=repo,repo.owner,key,self.broker
         row=repo.owned(key)
@@ -310,6 +346,18 @@ class Coordinator:
             row=resolve(self,row)
             if row.get('amendment'):
                 return reconcile_basket(repo,repo.owner,key,self.broker)
+        if (isinstance(hc_auto,dict) and hc_auto.get('id')==key and not close
+                and row['state']=='OPEN' and not row.get('exit_reason')
+                and get_nse_market_session(self.clock())['regular_session_open']):
+            from .hcredit_monitor import auto_close_reason
+            value=self.view(row)
+            reason=auto_close_reason(row,value,hc_auto,'LIVE')
+            if reason:
+                self.check(row,'EXIT')
+                # Commit once with the journal version before submitting any short buybacks.
+                row=repo.save(dict(row,exit_reason=reason,background_exit=True,hc_depth=False,
+                                   hc_approved=None,trigger_net=value['net'],trigger_at=self.clock().isoformat()))
+                LOG.info('HCREDIT_AUTO_CLOSE basket=%s reason=%s',key,reason)
         if close:
             require(get_nse_market_session(self.clock())['regular_session_open'],
                     'Submit a fresh close request during the regular session.')
@@ -320,6 +368,17 @@ class Coordinator:
             if close:
                 require(wing,'Finish the pending wing first.')
             return advance_wing(self,row,wing or row['closing_wing'],close)
+        if close and row['preview'].get('hcredit') and hc_close is not None:
+            ticks=hc_close.get('ticks',0)
+            require(type(ticks) is int and 0<=ticks<=4,'Invalid fast exit tolerance')
+            approved=hc_close.get('limits')
+            require(not hc_depth or approved,'Review fast exit limits first.')
+            if approved is not None:
+                require(isinstance(approved,dict) and all(type(v) in (int,float) and 0<v<1000000
+                        for v in approved.values()),'Check approved exit prices.')
+            row.update(hc_depth=hc_depth,hc_ticks=ticks,hc_approved=approved)
+            if row.get('exit_reason'):
+                row=repo.save(row)
         if close and not row.get('exit_reason'):
             row=repo.save(dict(row,exit_reason='MANUAL'))
         if row['state']=='OPEN' and not row.get('exit_reason'):
@@ -328,6 +387,17 @@ class Coordinator:
             except Exception:
                 return repo.save(dict(row,state='RECONCILIATION_REQUIRED',note='Broker quantity or order mismatch.'))
             if not automatic:
+                if row['preview'].get('income'):
+                    from .income import observe
+                    from app_time import get_quote_age_seconds
+                    try:
+                        spot=self.broker.kite.quote([repo.desk.spot])[repo.desk.spot]
+                        age=get_quote_age_seconds(spot,self.clock())
+                        touched=age is not None and -1<=age<=15 and observe(row,spot['last_price'])
+                    except Exception:
+                        touched=False
+                    if touched:
+                        return repo.save(row)
                 return row
             self.permit.background()
             now=self.clock()
@@ -367,10 +437,40 @@ class Coordinator:
                     break
                 if any(l['status'] in ('CANCELLED','REJECTED') for l in row.get('exit_legs',[])) and not close:
                     break
-                prices=self.view(row)['prices']
-                submit_basket_exit(*args,self.check,prices,True,row['state']=='SHORT_CLOSED_HEDGE_OPEN')
+                validate=self.check
+                if row['preview'].get('hcredit'):
+                    # Price after order/position reconciliation and GTT checks, for each exit stage.
+                    prices={}
+                    def validate(current,stage):
+                        self.check(current,stage)
+                        view=self.view(current)
+                        fast=current.get('hc_depth')
+                        prices.update(view['fast'][str(current['hc_ticks'])] if fast and 'hc_ticks' in current
+                                      else view['prices'] if fast else view['hc_limits'])
+                        expected=current.get('hc_approved')
+                        require(prices,'Refresh exit quotes and reconcile remaining legs.')
+                        if expected is not None:
+                            for l in view['strikes']:
+                                s=l['symbol']
+                                require(s in prices and s in expected and (prices[s]>=expected[s] if l['qty']>0
+                                        else prices[s]<=expected[s]),'Closing limits moved. Review updated prices.')
+                else:
+                    prices=self.view(row)['prices']
+                submit_basket_exit(*args,validate,prices,True,row['state']=='SHORT_CLOSED_HEDGE_OPEN')
                 row=reconcile_basket(*args)
             return row
+        from .quick import expired, partial_funding
+        row=partial_funding(self,row)
+        if row['state']!='OPEN' and (row.get('entry_stop') or expired(row,self.clock())):
+            if (row['preview'].get('hcredit') or {}).get('smart') and row.get('serial_consent'):
+                from .wing import cancel_entries
+                row=repo.save(dict(row,serial_consent=False,serial_stopped=True,
+                                   entry_stop=row.get('entry_stop') or 'Entry expired · reconcile before closing'))
+                LOG.warning('HCREDIT_SERIAL_STOP basket=%s state=%s',key,row['state'])
+                if any(l['status']=='OPEN' for l in row['legs']):
+                    return cancel_entries(self,row,entry_only=True)
+                return row
+            return row if row.get('entry_stop') else repo.save(dict(row,entry_stop='ENTRY INCOMPLETE — ACTION REQUIRED'))
         if serial(row['preview']):
             if row.get('serial_stopped'):
                 return repo.save(dict(row,state='RECOVERY_READY'))
@@ -385,7 +485,14 @@ class Coordinator:
             return row
         if row['state'] in ('HEDGE_FILLED','SHORT_PENDING','SHORT_PARTIAL') and any(
                 l['status']=='NOT_SUBMITTED' for l in row['legs']):
-            confirm_basket_shorts(*args,self.check,True,one_at_a_time=True)
+            try:
+                confirm_basket_shorts(*args,self.check,True,one_at_a_time=True)
+            except ValueError as exc:
+                if not row.get('approval_v6') or 'Broker positions differ' in str(exc):
+                    raise
+                current=repo.owned(key)
+                message='PRICE QUALITY BLOCKED · MINIMUM CREDIT NOT ACHIEVABLE' if 'PRICE QUALITY' in str(exc) else 'ENTRY INCOMPLETE · Recheck margin, quotes and risk'
+                return repo.save(dict(current,entry_stop=message))
             row=reconcile_basket(*args)
         return row
 
@@ -404,6 +511,9 @@ class Coordinator:
             elif not get_nse_market_session(self.clock())['regular_session_open']:
                 result['reason']='Automatic exit waiting for a verified regular session.'
         result['serial']=serial(row['preview'])
+        result['entry_stop']=row.get('entry_stop')
+        result['approval']=row.get('approval_v6')
+        result['funding_update']=row.get('funding_update')
         if result['automatic'] and row.get('exit_reason') and row['state']!='CLOSED':
             if any(l['status'] in ('REJECTED','CANCELLED','SUBMISSION_UNKNOWN') for l in row.get('exit_legs',[])):
                 result['reason']='Exit needs operator review. Reconcile remaining quantities and orders in Kite.'
