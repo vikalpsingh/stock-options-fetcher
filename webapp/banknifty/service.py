@@ -61,7 +61,7 @@ def check_fresh(candidate,now):
 
 
 @traced
-def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=None,*,permit=None,owned=None,desk=BANK,hcredit=False):
+def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=None,*,permit=None,owned=None,desk=BANK,hcredit=False,hc_tick=False):
     if hcredit:
         require(desk==BANK and action in ('scan','preview','review','enter','countdown','cancel-countdown',
                 'monitor','close','history','modify','cancel-entry','mtm','test','chart-history'),'Invalid HCredit action.')
@@ -83,6 +83,25 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         if action=='monitor':
             from .live import LiveJournal
             store=LiveJournal(path,account) if body.get('mode')=='LIVE' else Journal(path,account)
+            if body.get('hc_status') is True:
+                from .journal import mark
+                snapshots=[]
+                for item in store.active():
+                    if item['preview'].get('hcredit'):
+                        view=mark(item,{},clock())
+                        view['protection'].update(degraded=True,warning='Broker monitoring unavailable. Verify Kite.')
+                        if view['protection']['status']=='SERVER MONITOR ACTIVE':
+                            view['protection']['status']='DEGRADED'
+                        snapshots.append(view)
+                return dict(active=snapshots)
+            if 'hc_authorize' in body:
+                from .hcredit_monitor import authorize
+                request=body['hc_authorize']
+                require(body.get('mode') in ('PAPER','LIVE') and isinstance(request,dict),'Choose PAPER or LIVE.')
+                if body['mode']=='PAPER' or request.get('enabled') is False:
+                    return dict(protection=authorize(store,request,clock(),body['mode']))
+            if 'hc_auto' in body:
+                raise ValueError('Reload HCredit and explicitly authorize server monitoring.')
             if not any(r['preview'].get('hcredit') for r in store.active()):
                 from app_time import get_quote_age_seconds
                 q=kite.quote([BANK.spot]).get(BANK.spot,{})
@@ -162,6 +181,9 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
             return dispatch(path,account,'preview',request,kite,listing,config,cache,clock,
                             permit=permit,owned=row,desk=desk,hcredit=bool(c.get('hcredit')))['selected']
         coord=Coordinator(path,account,kite,clock,permit,reprice,desk)
+        if hcredit and action=='monitor' and 'hc_authorize' in body:
+            from .hcredit_monitor import authorize
+            return dict(protection=authorize(coord.repo,body['hc_authorize'],clock(),'LIVE',coord))
         if desk==BANK and action in ('pair-review','pair-submit','pair-status'):
             from .status import manual_pair
             return manual_pair(path,account,action,body,kite,master,clock,coord)
@@ -197,8 +219,8 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
             if hcredit:
                 rows=[r for r in rows if r['preview'].get('hcredit')]
             if action=='monitor' and body.get('exits_only'):
-                rows=[r for r in rows if r.get('background_exit') and
-                      (r.get('exit_reason')=='MANUAL' or r.get('closing_wing'))]
+                from .hcredit_monitor import recovery_exit
+                rows=[r for r in rows if recovery_exit(r)]
             if action=='close':
                 require(body.get('ack') is True and body.get('wing') in (None,'PE','CE') and
                         any(r['id']==body['id'] for r in rows),'Confirm whole LIVE basket close.')
@@ -212,7 +234,7 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
                                           serial_id=body.get('serial_id') if action=='monitor' else None,
                                           hc_depth=hcredit and action=='close' and body.get('depth') is True,
                                           hc_close=body if hcredit and action=='close' else None,
-                                          hc_auto=body.get('hc_auto') if hcredit and action=='monitor' else None)
+                                          hc_tick=hc_tick)
                     output.append(coord.view(current))
                 except Exception as exc:
                     import logging
@@ -220,6 +242,11 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
                     logging.getLogger(__name__).warning('BANKNIFTY_RECOVERY basket=%s type=%s',row['id'],type(exc).__name__)
                     current=coord.repo.owned(row['id'])
                     item=mark(current,{},clock())
+                    if item.get('protection',{}).get('enabled'):
+                        state=item['protection']
+                        state.update(degraded=True,warning='Check worker, broker order status and executable depth.')
+                        if state['status']=='SERVER MONITOR ACTIVE':
+                            state['status']='DEGRADED'
                     item['serial']=current['preview']['policy'].get('serial') is True
                     if hcredit and str(exc)=='Closing limits moved. Review updated prices.':
                         raise
@@ -245,7 +272,7 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         if action=='close':
             require(body.get('ack') is True and body.get('id'),'Confirm close of the entire PAPER basket.')
         return dict(active=monitor(repo,kite,clock,body.get('id') if action=='close' else None,body.get('wing'),
-                                   hc_auto=body.get('hc_auto') if hcredit and action=='monitor' else None))
+                                   hc_tick=hc_tick))
     require(action in ('scan','preview','review','enter','advisor'),'Unknown BANKNIFTY action')
     expiry=body.get('expiry')
     symbols=body.get('symbols')

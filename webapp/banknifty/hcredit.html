@@ -91,8 +91,12 @@ button,input,select{padding:8px;border:1px solid #abcace;border-radius:6px;font:
 <section><h2>Active positions and live profit monitoring</h2><div class="row" id="positionTools"><label>Expiry · owned basket<select id="positionChoice" disabled></select></label><button id="closePosition" class="danger" disabled>CLOSE POSITION AT CMP</button><small>Whole selected basket · shorts first</small></div><div class="row" id="autoTools"><b>Auto-close at CMP</b>
 <label><input type="checkbox" id="autoProfit"> Profit <span id="profitAt"></span></label>
 <label><input type="checkbox" id="autoLoss"> Loss <span id="lossAt"></span></label>
-<button id="armExit">Enable auto-close</button><strong id="autoStatus">Off</strong></div>
-<small>Selected basket only. Checks on each refresh while this tab is visible and review is closed. Reloading or switching baskets disarms this tab. Disabling stops future checks. An in-flight close can still submit and LIMIT orders can remain pending.</small><br><small id="asof"></small><div id="latency"></div><div id="active"></div><div id="proposal"></div></section>
+<label><input type="checkbox" id="autoTime"> Time <span id="timeAt"></span></label>
+<button id="armExit">Enable server auto-close</button><strong id="autoStatus">DISARMED</strong></div>
+<div id="watchWarning" class="riskFlag" role="alert"></div><small id="watchSummary"></small>
+<details><summary>Server monitoring details</summary>
+<p>Each authorization stays with its basket after a reload, tab change or browser close. DISARM stops future triggers only. A triggered exit continues through recovery. LIMIT orders may remain pending and the stop price is not guaranteed.</p>
+<div id="watchList"></div></details><small id="asof"></small><div id="latency"></div><div id="active"></div><div id="proposal"></div></section>
 <section><h2>Closed performance</h2><div id="closed"></div><small>P&amp;L includes estimated costs. Broker settlement may differ.</small></section>
 <dialog id="alert"><h2 id="alertTitle"></h2><div id="alertBody"></div><p>Estimated liquidation P&amp;L can change before the order fills.</p><div class="row"><button id="exitAlert" class="danger">Close complete basket</button><button id="watch">Monitor</button><button id="hide">Dismiss</button></div></dialog>
 <dialog id="review"><h2 id="title"></h2><div id="summary"></div><p id="clock"></p><div class="row"><button id="confirm" class="primary"></button><button id="cancel">Cancel</button></div></dialog>
@@ -103,7 +107,7 @@ const $=id=>document.getElementById(id),esc=x=>String(x??'—').replaceAll('&','
  pct=x=>Number.isFinite(x)?n(x)+'%':'—',mode=()=>$('mode').value,notice=x=>$('notice').textContent=x,
  metrics=obj=>'<div class="metrics">'+Object.entries(obj).map(([k,v])=>'<div>'+esc(k)+'<b>'+esc(v)+'</b></div>').join('')+'</div>',
  table=(cols,rows,sel=-1)=>'<div class="scroll"><table><thead><tr>'+cols.map(k=>'<th>'+k+'</th>').join('')+'</tr></thead><tbody>'+rows.map((r,i)=>'<tr class="'+(i===sel?'pick':'')+'">'+r.map(x=>'<td>'+x+'</td>').join('')+'</tr>').join('')+'</tbody></table></div>';
-let armed=null;
+let exitSelection=null;
 let data,chosen=7,centre=0,busy=false,entry,timer,closing,rows=[],pending,lastProposal=0,ignored='',next=0,historyDue=true;
 const fields={horizon:['Target DTE',20,[15,20,25,30]],calendar:['Basis',0,['Sessions','Calendar']],minimum:['Minimum days',20],width:['Hedge distance',600,[500,600,700,800,900,1000,200,300,400]],offset:['Short offset',300,[100,200,300,400,500,600]],lots:['Lots',1,[1,2,3,4]],credit:['Min net ₹ / lot',7000],loss:['Loss ₹ / lot',10000],pe:['PE loss ₹',15000],ce:['CE loss ₹',15000],allocation:['Available funds %',50],ratio:['Min reward/risk',.75],target:['Capture %',25,[15,25,35,50,65]],stop:['Loss trigger %',30],days:['Hold sessions',10,[5,7,10,15]],excellent:['Excellent %',3],good:['Good %',5],acceptable:['Approximate %',10],tolerance:['Parity tolerance',50]};
 $('cfg').innerHTML=Object.entries(fields).map(([k,[name,v,list]])=>'<label>'+name+(list?'<select id="'+k+'">'+list.map((a,i)=>'<option value="'+(k==='calendar'?i:a)+'" '+(a===v?'selected':'')+'>'+a+'</option>').join('')+'</select>':'<input type="number" step="any" id="'+k+'" value="'+v+'">')+'</label>').join('');
@@ -194,7 +198,7 @@ $('paperPick').onclick=()=>run(async()=>{
  dynamicReview=true;entry=result.review;closing=null;
  dialog('PAPER · '+c.strategy_type+' · '+c.expiry+' · '+c.lots+' lot(s)',legs(c)+
  metrics({'Net credit':rs(c.profit),'Maximum loss':rs(c.loss),'Peak risk':rs(c.stage_loss),'Peak funding':rs(c.margin),'Target':rs(c.target),'Stop':rs(c.stop)})+
- '<p>'+esc((c.sequence?.symbols||c.symbols).join(' → '))+' · Hedge fills precede shorts. PAPER only. On monitored refresh, intraday time exit starts 20 minutes before close.</p>','Start 10-second PAPER countdown')
+ '<p>'+esc((c.sequence?.symbols||c.symbols).join(' → '))+' · Hedge fills precede shorts. PAPER only. Time exits require separate server authorization.</p>','Start 10-second PAPER countdown')
 });
 
 function settings(){return {smart:smartChoice,timeout:+$('smartTimeout').value,...Object.fromEntries(Object.keys(fields).map(k=>[k,+$(k).value])),calendar:!!+$('calendar').value,method:chosen,hourly:chosen===4&&$("sellStrategy").value==="hourly",centre}}
@@ -571,7 +575,7 @@ $('setup').onchange=e=>{
  if(['offset','width','expiry'].includes(e.target.id))smartChoice=false;
  if(e.target.id==='sellStrategy'&&e.target.value==='auto'){manual=false;smartChoice=false;chosen=7;centre=0;run(scan);return}
  if(e.target.id==='sellStrategy'){manual=true;smartChoice=false;centre=0;chosen=e.target.value==='hourly'?4:+e.target.value}
- if(e.target.id==='interval'){if(!+$('interval').value)disarm();next=0;lock();return}
+ if(e.target.id==='interval'){next=0;lock();return}
  if(e.target.id==='expiry')centre=0;
  run(scan)
 };
@@ -703,33 +707,51 @@ function closingOrders(r,limits=r.hc_limits){
   '<details><summary>Entry fills and outstanding orders</summary>'+orders(r)+'</details>'
 }
 function selectedPosition(){return rows.find(r=>r.id===$('positionChoice').value)}
-function disarm(){
- armed=null;
- $('autoProfit').checked=$('autoLoss').checked=false
+function resetExitInputs(){
+ exitSelection=null;
+ for(const id of ['autoProfit','autoLoss','autoTime'])$(id).checked=false
 }
 function autoControls(disabled){
- const r=selectedPosition();
- if(armed&&(!r||r.id!==armed.id||r.state!=='OPEN'||r.exiting||mode()!==armed.mode))disarm();
- const ready=r?.state==='OPEN'&&!r.exiting&&!r.incomplete&&r.covered&&r.asof&&+$('interval').value>0;
+ const r=selectedPosition(),p=r?.protection,active=!!p?.enabled,t=p?.timing;
+ const selection=r?.id+'-'+p?.version;
+ if(selection!==exitSelection){
+  exitSelection=selection;
+  for(const [id,k] of [['autoProfit','profit'],['autoLoss','loss'],['autoTime','time']])$(id).checked=active&&p[k]
+ }
+ const ready=p&&r.state==='OPEN'&&!r.exiting&&!r.incomplete&&r.covered&&r.asof;
  $('profitAt').textContent=r?pct(r.hcredit.target)+' · '+rs(r.target_inr):'';
  $('lossAt').textContent=r?pct(r.hcredit.stop)+' · −'+rs(r.loss_trigger):'';
- $('autoProfit').disabled=disabled||!!armed||!ready||!r.target_inr;
- $('autoLoss').disabled=disabled||!!armed||!ready||!r.loss_trigger;
- $('armExit').disabled=!armed&&(disabled||!ready||!($('autoProfit').checked||$('autoLoss').checked));
- $('armExit').textContent=armed?'Disable auto-close':'Enable auto-close';
- $('autoStatus').textContent=armed?mode()+' · Armed for '+armed.id.slice(-8):'Off'+(!+$('interval').value?' · Turn on refresh':'')
+ $('timeAt').textContent=!t?'':t.holding==='INTRADAY'?t.minutes+' min before close':t.days+' DTE or '+t.hold_sessions+' sessions held';
+ $('autoProfit').disabled=disabled||active||!ready||!r.target_inr;
+ $('autoLoss').disabled=disabled||active||!ready||!r.loss_trigger;
+ $('autoTime').disabled=disabled||active||!ready;
+ $('armExit').disabled=disabled||!!p?.trigger||(!active&&(!ready||!['autoProfit','autoLoss','autoTime'].some(id=>$(id).checked)));
+ $('armExit').textContent=active?'DISARM':'Enable server auto-close';
+ $('autoStatus').textContent=p?.status||'DISARMED';
+ const watched=rows.filter(x=>x.protection?.enabled);
+ $('watchSummary').textContent=mode()+' · '+watched.length+' authorized · Last server heartbeat · '+(p?.heartbeat||'None for selection');
+ $('watchWarning').textContent=rows.map(x=>{
+  const a=x.protection;
+  if(!a)return '';
+  const fault=a.degraded||a.enabled&&lastGood&&Date.now()-lastGood>95000;
+  return fault||a.trigger||a.status==='RECONCILIATION REQUIRED'?x.id.slice(-8)+' · '+(fault?'AUTO EXIT DEGRADED · ':'')+a.status+' · '+(a.warning||a.trigger||'Verify worker, Kite session and orders'):''
+ }).filter(Boolean).join(' | ');
+ $('watchList').innerHTML=table(['Basket','Status','Authorization','Heartbeat','Trigger'],rows.map(x=>[esc(x.id.slice(-8)),esc(x.protection?.status),esc(x.protection?.authorized_at),esc(x.protection?.heartbeat),esc(x.protection?.trigger)]))
 }
-$('autoProfit').onchange=$('autoLoss').onchange=()=>lock();
-$('armExit').onclick=()=>{
- if(armed){disarm();lock();return}
- const r=selectedPosition(),profit=$('autoProfit').checked,loss=$('autoLoss').checked;
- if(!r||(!profit&&!loss))return;
- const conditions=[profit?'net MTM ≥ '+rs(r.target_inr):'',loss?'net MTM ≤ −'+rs(r.loss_trigger):''].filter(Boolean).join(' or ');
- if(!confirm(mode()+' · '+$('account').textContent+' · '+r.expiry+' · '+r.id+'\nMax loss '+rs(r.locked_loss)+'\nAutomatically close this whole basket at CMP limits when '+conditions+'? This can submit immediately without another confirmation.'))return;
- armed={id:r.id,expiry:r.expiry,mode:mode(),profit,loss,target:r.hcredit.target,stop:r.hcredit.stop,ack:true};
- next=0;lock()
-};
-$('positionChoice').onchange=()=>{disarm();clearProposal();lastProposal=0;renderPosition();intelligence(data);lock()};
+$('autoProfit').onchange=$('autoLoss').onchange=$('autoTime').onchange=()=>lock();
+$('armExit').onclick=()=>run(async()=>{
+ const r=selectedPosition(),p=r?.protection;
+ if(!p)return;
+ const enabled=!p.enabled,profit=$('autoProfit').checked,loss=$('autoLoss').checked,time=$('autoTime').checked;
+ const triggers=[profit?'Profit '+$('profitAt').textContent:'',loss?'Loss '+$('lossAt').textContent:'',time?'Time '+$('timeAt').textContent:''].filter(Boolean);
+ if(enabled&&!confirm([mode(),$('account').textContent,r.expiry,r.id,'Max loss '+rs(r.locked_loss),...triggers,
+ 'Authorize server-side whole-basket LIMIT exits, including when the browser is closed? This can trigger immediately. Execution price is not guaranteed.'].join('\n')))return;
+ const response=await api('monitor',{hc_authorize:{enabled,profit,loss,time,id:r.id,mode:mode(),expiry:r.expiry,
+  target:r.hcredit.target,stop:r.hcredit.stop,timing:p.timing,ack:true,version:p.version}});
+ r.protection=response.protection;lock();next=0;
+ await sync()
+});
+$('positionChoice').onchange=()=>{resetExitInputs();clearProposal();lastProposal=0;renderPosition();intelligence(data);lock()};
 $('closePosition').onclick=()=>{const r=selectedPosition();if(r)openClose(r.id)};
 function positions(active){
  lastGood=Date.now();$('active').classList.remove('stale');
@@ -806,8 +828,14 @@ async function propose(){
 }
 async function sync(){
  next=Date.now()+10000;
- const enabled=armed&&!document.hidden&&!$('review').open&&armed.id===selectedPosition()?.id&&armed.mode===mode()&&+$('interval').value>0;
- const r=await api('monitor',{...(enabled?{hc_auto:armed}:{}),...(!document.hidden&&serialKey?{serial_id:serialKey}:{})});positions(r.active);
+ let r;
+ try{r=await api('monitor',{...(!document.hidden&&serialKey?{serial_id:serialKey}:{})})}
+ catch(e){
+  $('watchWarning').textContent='AUTO EXIT DEGRADED · unable to verify broker monitoring.';
+  const local=await api('monitor',{hc_status:true});
+  positions(local.active);throw e
+ }
+ positions(r.active);
  const spot=rows[0]?.spot??r.spot;
  if(data&&Number.isFinite(spot)){
   data.spot=spot;$('stats').querySelector('b').textContent=n(spot);chart(data.candidates[chosen])
@@ -821,7 +849,7 @@ async function sync(){
 }
 $('sync').onclick=()=>run(sync);
 function start(){
- serialKey=null;smartChoice=false;disarm();
+ serialKey=null;smartChoice=false;resetExitInputs();
  const live=mode()==='LIVE';
  $('place').textContent=live?'PLACE KITE ORDER AT CMP':'PLACE PAPER ORDER AT CMP';
  $('place').classList.toggle('live',live);
@@ -837,6 +865,7 @@ setInterval(()=>{
  const left=Math.ceil((next-Date.now())/1000);
  $('due').textContent=Number.isFinite(left)?(left>0?'Refresh in '+left+'s':'Refreshing…'):'Auto refresh off';
  if(lastGood&&Date.now()-lastGood>Math.max(65000,+$('interval').value*1000+5000)){
+  if(rows.some(r=>r.protection?.enabled)&&Date.now()-lastGood>95000)$('watchWarning').textContent='AUTO EXIT DEGRADED · refresh to verify server heartbeat';
   $('active').classList.add('stale');$('asof').textContent='Stale snapshot · Refresh now'
  }
  if(document.hidden||busy||$('review').open)return;

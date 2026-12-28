@@ -10,7 +10,7 @@ from test_banknifty_live import SDK,MonthlyRiskRepository,authorization,LiveJour
 def hc(m,monkeypatch,tmp_path):
     db=tmp_path/'isolated.db'
     for k,v in dict(BANKNIFTY_KITE_USER_ID='synthetic',BANKNIFTY_PROFILE='demo',BANKNIFTY_LIVE='YES',
-                    BANKNIFTY_APPROVAL_DATE=NOW.date().isoformat(),TRADING_APP_DB_PATH=str(db)).items():
+                    BANKNIFTY_APPROVAL_DATE=NOW.date().isoformat(),BANKNIFTY_RECOVERY_WORKER='YES',TRADING_APP_DB_PATH=str(db)).items():
         monkeypatch.setenv(k,v)
     monkeypatch.setattr('banknifty.market.classify',lambda *_:'SIDEWAYS')
     monkeypatch.setattr('banknifty.hcredit.sessions',lambda start,end,*_:0 if str(start)==end else 20)
@@ -31,10 +31,10 @@ def hc(m,monkeypatch,tmp_path):
                             instrument_token=1003,bid=49999))
     config=income_v2_config(dict(live_enabled=True))
     permit=authorization('demo',kite,dict(KITE_CONFIRM_LIVE_ORDER='YES',BANKNIFTY_LIVE_ENABLED=True),config,lambda:NOW,'NORMAL')
-    def call(action,mode='LIVE',**kw):
+    def call(action,mode='LIVE',*,worker=False,**kw):
         kw.setdefault('settings',dict(width=300,method=4,stop=70))
         return dispatch(db,'demo',action,dict(mode=mode,**kw),kite,kite.master,config,
-                        lambda k,f,t:f(),lambda:NOW,permit=permit,hcredit=True)
+                        lambda k,f,t:f(),lambda:NOW,permit=permit,hcredit=not worker,hc_tick=worker)
     return call,kite,LiveJournal(db,'demo')
 
 
@@ -442,18 +442,19 @@ def test_hcredit_auto_close(hc,bid,reason):
     for change in (dict(asof=None),dict(covered=False),dict(incomplete=True),dict(hc_limits={})):
         assert auto_close_reason(row,dict(v,**change),consent,'LIVE') is None
     assert len(kite.sent)==4
-    call('monitor',hc_auto=consent)
+    call('monitor',hc_authorize=dict(consent,enabled=True,version=0,timing=v['protection']['timing']))
+    call('monitor',worker=True)
     assert repo.owned(key)['exit_reason']==reason
     assert [o['transaction_type'] for o in kite.sent[4:]]==['BUY','BUY']
     kite.fill(4)
-    call('monitor',hc_auto=consent)
+    call('monitor')
     assert len(kite.sent)==6
     kite.fill(5)
-    call('monitor',hc_auto=consent)
+    call('monitor')
     assert [o['transaction_type'] for o in kite.sent[6:]]==['SELL','SELL']
     kite.fill(6)
     kite.fill(7)
-    call('monitor',hc_auto=consent)
+    call('monitor')
     assert len(kite.sent)==8 and repo.owned(key)['state']=='CLOSED'
 
 
@@ -471,7 +472,9 @@ def test_hcredit_paper_auto_close(hc,tmp_path):
         leg['bid']=130
     consent=dict(id=key,expiry=c['expiry'],mode='PAPER',ack=True,profit=True,loss=False,target=25,stop=70)
     assert call('monitor',mode='PAPER')['active'][0]['state']=='OPEN'
-    call('monitor',mode='PAPER',hc_auto=consent)
+    timing=call('monitor',mode='PAPER')['active'][0]['protection']['timing']
+    call('monitor',mode='PAPER',hc_authorize=dict(consent,enabled=True,version=0,timing=timing))
+    call('monitor',mode='PAPER')
     assert repo.get(repo.owner,key)['state']=='CLOSED'
     assert not kite.sent
 

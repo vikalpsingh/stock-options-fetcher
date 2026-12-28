@@ -333,31 +333,35 @@ class Coordinator:
         submit_basket_hedges(self.repo,self.repo.owner,key,self.broker,self.check,True,self.clock())
         return self.advance(key)
 
-    def advance(self,key,close=False,wing=None,background=False,serial_id=None,hc_depth=False,hc_close=None,hc_auto=None):
+    def advance(self,key,close=False,wing=None,background=False,serial_id=None,hc_depth=False,hc_close=None,hc_tick=False):
         repo=self.repo
         args=repo,repo.owner,key,self.broker
         row=repo.owned(key)
         require(row.get('binding')==self.identity,'Kite profile changed.')
         require(row['state']!='REVIEW' and row.get('basket_consent'),'No submitted basket.')
         automatic=self.repo.desk.symbol=='NIFTY' and row.get('auto_exit_consent') is True
+        require(not (wing and (row.get('hc_auth') or {}).get('enabled')),'Disarm whole-basket monitoring before a wing close.')
         require(not (automatic and wing),'Automatic exits manage the complete basket.')
         if row.get('amendment'):
             from .reprice import resolve
             row=resolve(self,row)
             if row.get('amendment'):
                 return reconcile_basket(repo,repo.owner,key,self.broker)
-        if (isinstance(hc_auto,dict) and hc_auto.get('id')==key and not close
-                and row['state']=='OPEN' and not row.get('exit_reason')
-                and get_nse_market_session(self.clock())['regular_session_open']):
-            from .hcredit_monitor import auto_close_reason
-            value=self.view(row)
-            reason=auto_close_reason(row,value,hc_auto,'LIVE')
-            if reason:
-                self.check(row,'EXIT')
-                # Commit once with the journal version before submitting any short buybacks.
-                row=repo.save(dict(row,exit_reason=reason,background_exit=True,hc_depth=False,
-                                   hc_approved=None,trigger_net=value['net'],trigger_at=self.clock().isoformat()))
-                LOG.info('HCREDIT_AUTO_CLOSE basket=%s reason=%s',key,reason)
+        if row.get('hc_auth') and not close and row['state']=='OPEN' and not row.get('exit_reason'):
+            from .hcredit_monitor import authorized,evaluate_exit
+            if authorized(row):
+                self.permit.background()
+                now=self.clock()
+                session=get_nse_market_session(now)
+                if session['regular_session_open']:
+                    try:
+                        verify_positions(row,self.broker.get_positions()['net'],self.broker.get_orders())
+                    except Exception:
+                        return repo.save(dict(row,state='RECONCILIATION_REQUIRED',note='Reconcile HCredit orders and positions.'))
+                row=evaluate_exit(repo,row,self.view(row),self.clock(),session,hc_tick)
+                if not row.get('exit_reason'):
+                    return row
+                LOG.info('HCREDIT_AUTO_CLOSE basket=%s reason=%s',key,row['exit_reason'])
         if close:
             require(get_nse_market_session(self.clock())['regular_session_open'],
                     'Submit a fresh close request during the regular session.')
@@ -444,6 +448,9 @@ class Coordinator:
                     def validate(current,stage):
                         self.check(current,stage)
                         view=self.view(current)
+                        if current.get('hc_trigger_version'):
+                            require(view['asof'] and view['covered'] and len(view['prices'])==len(view['strikes']),
+                                    'Reconcile remaining quantities and executable prices.')
                         fast=current.get('hc_depth')
                         prices.update(view['fast'][str(current['hc_ticks'])] if fast and 'hc_ticks' in current
                                       else view['prices'] if fast else view['hc_limits'])
@@ -458,6 +465,8 @@ class Coordinator:
                     prices=self.view(row)['prices']
                 submit_basket_exit(*args,validate,prices,True,row['state']=='SHORT_CLOSED_HEDGE_OPEN')
                 row=reconcile_basket(*args)
+            if hc_tick and row.get('hc_trigger_version') and row['state']!='CLOSED':
+                row=repo.save(dict(row,hc_tick=self.clock().isoformat(),hc_fault=None))
             return row
         from .quick import expired, partial_funding
         row=partial_funding(self,row)

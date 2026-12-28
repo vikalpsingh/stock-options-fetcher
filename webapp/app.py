@@ -20604,8 +20604,8 @@ def _recover_index_profile(account, exits_only, desk):
     from banknifty.service import dispatch
     active = LiveJournal(APP_DB_PATH, account, desk).active()
     if exits_only:
-        active = [r for r in active if r.get("background_exit") and
-                  (r.get("exit_reason") == "MANUAL" or r.get("closing_wing"))]
+        from banknifty.hcredit_monitor import recovery_exit
+        active = [r for r in active if recovery_exit(r)]
     if not active:
         return
     client, saved = income_cash_client(account)
@@ -20618,7 +20618,7 @@ def _recover_index_profile(account, exits_only, desk):
         return result
     permit = authorization(account, client, settings, cfg, clock,
                             load_app_settings().get("TRADE_ENVIRONMENT", os.getenv("TRADE_ENVIRONMENT", "NORMAL")))
-    dispatch(APP_DB_PATH, account, "monitor", {"mode": "LIVE", "exits_only": exits_only}, client, [], cfg, cached_value, clock, permit=permit, desk=desk)
+    dispatch(APP_DB_PATH, account, "monitor", {"mode": "LIVE", "exits_only": exits_only}, client, [], cfg, cached_value, clock, permit=permit, desk=desk, hc_tick=True)
 
 
 def banknifty_alert_loop(stop_event: threading.Event) -> None:
@@ -52162,6 +52162,15 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                     scheduler_master_state().get("enabled", True)))
                 return
             live = body.get("mode") == "LIVE"
+            if hcredit and action=="monitor" and (body.get("hc_status") is True or isinstance(body.get("hc_authorize"),dict)):
+                request=body.get("hc_authorize") or {}
+                if body.get("hc_status") is True or request.get("enabled") is False:
+                    # Withdrawing future consent must still work during a Kite outage.
+                    self.send_json(dispatch(APP_DB_PATH,account,action,body,None,[],{},cached_value,
+                                            lambda: datetime.now(INDIA_TIME_ZONE),hcredit=True))
+                    return
+                if not scheduler_master_state().get("enabled",True):
+                    raise ValueError("AUTO EXIT DEGRADED · scheduler paused.")
             client = None
             try:
                 client, saved = income_cash_client(account) if live or action != "history" else (None, {})

@@ -138,6 +138,8 @@ def mark(row,book,now):
     if c.get('hcredit'):
         from .hcredit import position
         hc=position(row,book,now,entry,complete,net,spot,prices)
+        from .hcredit_monitor import protection
+        hc['protection']=protection(row,now)
     return dict(**hc,income=c.get('income'),touches=row.get('observed_touches',[]),incomplete=not complete,
                 holding_minutes=minutes if minutes is not None and minutes>=0 else None,
                 execution_slippage=approved['initial_net']+c['costs']-entry if complete and 'initial_net' in approved else None,
@@ -270,7 +272,7 @@ def close_wing(repo,row,book,now,wing):
     return repo.save(row)
 
 
-def monitor(repo,kite,clock,manual=None,wing=None,hc_auto=None):
+def monitor(repo,kite,clock,manual=None,wing=None,*,hc_tick=False):
     active=repo.active()
     if manual:
         require(any(r['id']==manual for r in active),'PAPER basket unavailable.')
@@ -302,12 +304,12 @@ def monitor(repo,kite,clock,manual=None,wing=None,hc_auto=None):
             continue
         if key==manual:
             reason='MANUAL'
+        if row.get('hc_auth') and not reason and c.get('hcredit'):
+            from .hcredit_monitor import evaluate_exit,protection
+            row=evaluate_exit(repo,row,value,now,session,hc_tick)
+            value['protection']=protection(row,now)
+            reason=row.get('exit_reason')
         if row['state']=='OPEN' and session['regular_session_open']:
-            if hc_auto and not reason and c.get('hcredit'):
-                from .hcredit_monitor import auto_close_reason
-                reason=auto_close_reason(row,value,hc_auto,'PAPER')
-                if reason:
-                    row['hc_auto_cmp']=True
             auto=c['policy'].get('auto') is True
             if net is not None:
                 row['mae']=min(net,row.get('mae',net))
@@ -319,10 +321,7 @@ def monitor(repo,kite,clock,manual=None,wing=None,hc_auto=None):
                         reason=trigger
                     else:
                         value['reason']=trigger+' reached. Manual close required.'
-            # Dynamic PAPER consent includes the desk's time exit only.
-            # Target and stop automation still require separate authorisation.
-            timed=bool(row['mode']=='PAPER' and c['policy'].get('hc_dynamic'))
-            if (auto or timed) and not reason:
+            if auto and not reason:
                 from .strategy import exit_limits
                 minutes,days=exit_limits(c)
                 if c['policy'].get('holding')=='INTRADAY':
@@ -408,7 +407,7 @@ def run_once(path,client_factory,clock):
                             if owner.startswith(desk.paper) and json.loads(data)['state'] not in ('REVIEW','CLOSED'))
     for desk,account in accounts:
         try:
-            monitor(Journal(path,account,desk),client_factory(account),clock)
+            monitor(Journal(path,account,desk),client_factory(account),clock,hc_tick=True)
         except Exception as exc:
             LOG.warning('BANKNIFTY_PAPER_MONITOR_FAILED type=%s',type(exc).__name__)
 

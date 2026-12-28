@@ -140,17 +140,39 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
  await page.selectOption('#positionChoice',{index:0});
  assert.match(await page.innerText('#active'),/Live net MTM.*25% net target.*To target/s);
  assert.match(await page.innerText('#closePosition'),/CLOSE AT CMP/);
- assert.equal(await page.innerText('#autoStatus'),'Off');
+ assert.equal(await page.innerText('#autoStatus'),'DISARMED');
  assert(await page.isDisabled('#armExit'));
  await page.check('#autoProfit');
- const armedRefresh=page.waitForResponse(r=>r.url().endsWith('/monitor')&&r.request().postData().includes('hc_auto'));
+ const armedRefresh=page.waitForResponse(r=>r.url().endsWith('/monitor')&&r.request().postData().includes('hc_authorize'));
  page.once('dialog',d=>d.accept());
  await page.click('#armExit');
  await armedRefresh;
  await page.locator('#sync:enabled').waitFor();
- await page.locator('#autoStatus').filter({hasText:'Armed'}).waitFor();
+ await page.locator('#autoStatus').filter({hasText:'DEGRADED'}).waitFor();
+ assert.match(await page.innerText('#watchSummary'),/1 authorized/);
+ // Simulate another selected row without creating a second order or enabling
+ // a second live basket in this deliberately single-basket fixture.
+ const changes=[];
+ page.on('request',r=>{if(r.postData()?.includes('hc_authorize'))changes.push(r.url())});
+ await page.evaluate(()=>{
+   const a=rows[0],b={...a,id:'comparison-only',protection:{...a.protection,enabled:false,version:0,status:'DISARMED'}};
+   positions([a,b]);
+   const select=document.querySelector('#positionChoice');
+   select.value=b.id;select.dispatchEvent(new Event('change'));
+   Object.defineProperty(document,'hidden',{configurable:true,value:true});
+   document.dispatchEvent(new Event('visibilitychange'))
+ });
+ assert.equal(await page.innerText('#autoStatus'),'DISARMED');
+ assert.match(await page.innerText('#watchSummary'),/1 authorized/);
+ assert.deepEqual(changes,[]);
+ await page.reload();
+ await page.selectOption('#mode','LIVE');
+ await page.locator('#armExit').filter({hasText:'DISARM'}).waitFor();
+ if(await page.isVisible('#hide'))await page.click('#hide');
+ assert(await page.isChecked('#autoProfit'));
  await page.click('#armExit');
- assert.equal(await page.innerText('#autoStatus'),'Off');
+ await page.locator('#sync:enabled').waitFor();
+ assert.equal(await page.innerText('#autoStatus'),'DISARMED');
  await page.click('#closePosition');
  if(process.env.HC_SCREEN) await page.locator('#review').screenshot({path:process.argv[3].replace('.png','-cmp.png')});
  assert.equal(await page.isChecked('#depth'),false);
