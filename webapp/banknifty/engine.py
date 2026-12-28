@@ -263,7 +263,7 @@ def evaluate(m, symbols, policy):
         kind=short['option_type']
         sign=1 if kind=='CE' else -1
         width=sign*(hedge['strike']-short['strike'])
-        require(kind==hedge['option_type'] and kind not in kinds and width in (desk.gaps if desk==PLUS else WIDTHS+GAPS+((1000,) if m.get('hcredit') else ())), 'Invalid hedge direction or width')
+        require(kind==hedge['option_type'] and kind not in kinds and width in (desk.gaps if desk==PLUS else WIDTHS+GAPS+((1000,1200) if m.get('hcredit') else ())), 'Invalid hedge direction or width')
         # Only the dedicated server-validated far-month fly/condor permits ATM shorts.
         if not m.get('hcredit'):
             require(sign*(short['strike']-m['spot'])>0,'Short must be OTM')

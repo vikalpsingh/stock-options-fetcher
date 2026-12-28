@@ -114,14 +114,14 @@ def stress_path(m,c,state,shock,plan):
     return stages
 
 
-def screen(m,r,state,p,hc,policy,info,lots):
+def screen(m,r,state,p,hc,policy,info,lots,*,capture=None,diagnostic=False):
     require(len(r['symbols'])==len(r['strikes']),'Missing listed contracts')
     require(all(usable(m['chain'][s]) and m['chain'][s]['age']<=5 for s in r['symbols']),
             'Stale quote or missing depth')
     require(all((x['strike']-m['spot'])*(1 if x['kind']=='CE' else -1)>0
                 for x in r['strikes'] if x['side']=='SELL'),'Short is no longer OTM')
     both=r['side']=='BOTH'
-    target=25 if p['holding']=='INTRADAY' else p['capture']
+    target=capture if capture is not None else (25 if p['holding']=='INTRADAY' else p['capture'])
     params=dict(hc,width=r['width'],lots=lots,target=target,offset=r['offset'],smart=True)
     # smart selects executable depth. Only four-leg entries use the serial journal.
     proposal=dict(policy,hcredit=params,serial=both,lots=lots,holding=p['holding'],value=target)
@@ -143,7 +143,7 @@ def screen(m,r,state,p,hc,policy,info,lots):
     for side,b in c['budget']['sides'].items():
         if b['loss']>hc[side.lower()]:
             r['blocks'].append(side+' page loss limit exceeded')
-    if all(l.get('iv') for l in c['legs']):
+    if not diagnostic and all(l.get('iv') for l in c['legs']):
         r['steps']=stress_path(m,c,state,info['config']['shock'],plan)
         if any(min(x['gap90'],x['gap95'])<-cap for x in r['steps']):
             r['blocks'].append('Intermediate gap stress exceeds allowance')

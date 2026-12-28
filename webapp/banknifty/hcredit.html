@@ -40,11 +40,37 @@ button,input,select{padding:8px;border:1px solid #abcace;border-radius:6px;font:
 .chosenDynamic{border:2px solid #00766c;background:#eefaf6;border-radius:10px;padding:10px}
 #regSummary article{padding:10px;margin:6px 0}#regStatus{display:block;padding:8px 0}
 #regControls input[type=number]{width:80px}#edgeReport{max-height:250px;overflow:auto}
+#expectancy{border-top:3px solid #08776d;scroll-margin-top:116px}#exPrimary,#exBasis{display:inline-flex;margin-right:15px}#expectancy .row{margin:9px 0}
+#expectancy input[type=number]{width:92px}#expectancy td:first-child{font-weight:bold}
+#exCharts{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,355px),1fr));gap:8px}
+#exCharts figure{margin:0;padding:9px;border:1px solid #c6dfe1;border-radius:8px;background:#f9fcfc}
+#exCharts svg{width:100%;display:block}#exTable details[open]{width:230px;white-space:normal}#exTable summary{white-space:nowrap}
+#exTable .pick{background:#def7ef}#exTable details{white-space:normal}#exTable td{vertical-align:top}
 </style>
 <nav aria-label="Income Desk">@NAV@</nav>
 <header><h1 class="grow">BNF-HCredit</h1><b id="account">@ACCOUNT@</b><select aria-label="Execution" id="mode"><option>PAPER</option><option>LIVE</option></select><button id="refresh">Refresh market</button><button id="sync">Refresh now</button><small id="due"></small><div role="status" id="notice">Loading…</div></header>
+<section id="expectancy">
+<div class="row"><h2 class="grow">Five strategies · Net expectancy</h2><b id="exStatus" role="status">Awaiting analysis</b></div>
+<small>Manual PAPER review only · 2–3% monthly benchmark for monitoring · No trade required</small>
+<div class="row" id="exPrimary"></div><div class="row" id="exBasis"></div>
+<details><summary>Delta bands, capital limits and historical filters</summary>
+<div class="row" id="exSettings"></div><div class="row" id="exBands"></div>
+<details><summary>Priorities by regime</summary><div id="exRules"></div></details>
+<p>6–10 lots are research only. Existing execution limits still apply. Fixed intraday exits are backtest only.</p>
+<button id="exSave">Save comparison settings</button> <small id="exSaved"></small></details>
+<div class="row"><button class="primary" id="exRun">ANALYSE ALL 5 STRATEGIES</button>
+<button id="exRefresh">REFRESH LIVE CANDIDATES</button><button id="exReview">LOAD PREFERRED BASKET</button>
+<button id="exAI">GET AI MARKET REVIEW</button></div>
+<div id="exSnapshot"></div><div id="exTable"></div>
+<div class="row"><label>Inspect strategy<select id="exInspect"></select></label>
+<button id="exDetails">VIEW EXPECTANCY DETAILS</button><button id="exRisk">VIEW RISK SCENARIOS</button></div>
+<div id="exCharts"></div><div id="exReport"></div>
+<details><summary>Historical backtest · frozen option depth</summary>
+<p>Choose a dated JSON archive with sessions, schedules and samples. Replay uses the current settings and entry time. See docs/BNF_HCREDIT_EXPECTANCY.md.</p>
+<input type="file" accept=".json" id="exFile"><button id="exTest">RUN HISTORICAL BACKTEST</button>
+<button id="exExport" hidden>Download trade ledger</button><div id="exCoverage"></div></details></section>
 <section><b id="regStatus" role="status">Evaluating market conditions…</b>
-<details id="regPanel" open><summary>Market Regime &amp; Strategy Recommendation</summary>
+<details id="regPanel" open><summary>Existing offset strategy · Market regime and event controls</summary>
 <div id="regControls"><div class="row">
 <label>Holding<select id="holding"><option>INTRADAY</option><option>POSITIONAL</option></select></label>
 <label>RBI / macro events today · manual check<select id="eventRisk"><option value="UNKNOWN">Not checked</option><option value="MAJOR">Major event</option><option value="CLEAR">Checked · clear</option></select></label>
@@ -222,12 +248,13 @@ async function api(action,extra={}){
 }
 function lock(){
  const disabled=busy||$('review').open;
- for(const x of document.querySelectorAll('header button,header select,#gapSettings select,#lots,#setup button,#setup select,section button, #regControls input,#regControls select,#smart select,#smart input,#cfg input,#cfg select'))x.disabled=disabled;
+ for(const x of document.querySelectorAll('header button,header select,#gapSettings select,#lots,#setup button,#setup select,section button, #regControls input,#regControls select,#expectancy select,#expectancy input,#smart select,#smart input,#cfg input,#cfg select'))x.disabled=disabled;
  $('exitAlert').disabled=busy||!alarm||!rows.some(r=>r.id===alarm&&alertText(r));
  $('positionChoice').disabled=disabled||!rows.length;
  $('closePosition').disabled=disabled||!selectedPosition();
  autoControls(disabled);
  $('paperPick').disabled=disabled||mode()!=='PAPER'||manual||!!rows.length||!currentPick();
+ $('exReview').disabled=disabled||!exResult?.execution_enabled||mode()!=='PAPER'||!!rows.length;
  $('place').disabled=disabled||!manual||$('eventRisk').value==='MAJOR'||rows.length>0||!data?.candidates[chosen]?.eligible;
  $('test').disabled=disabled||!data?.candidates[chosen]?.symbols;
 }
@@ -897,7 +924,9 @@ async function sync(){
  if(!paused&&Date.now()-lastProposal>=10000)await propose()
 }
 $('sync').onclick=()=>run(sync);
+/* expectancy */
 function start(){
+ resetComparison();
  restoreLimits();
  serialKey=null;smartChoice=false;resetExitInputs();
  const live=mode()==='LIVE';

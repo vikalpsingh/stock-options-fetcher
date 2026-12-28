@@ -622,6 +622,10 @@ def render(navigation,account,desk,**kwargs):
     page = Path(__file__).with_suffix('.html').read_text(encoding='utf8')
     page = page.replace('@LOSS_MAX@', str(MAX_LOSS_PER_LOT))
     page = page.replace('/* candle range */', candle_script())
+    import json
+    from .hcredit_expectancy import DEFAULT as comparison_defaults
+    comparison = Path(__file__).with_name('hcredit_expectancy.js').read_text(encoding='utf8')
+    page = page.replace('/* expectancy */', comparison.replace('/* comparison defaults */null', json.dumps(comparison_defaults)))
     return page.replace('/* session refresh */', refresh_script()).replace('@NAV@', navigation_links(navigation, 'bnf-hcredit')).replace('@ACCOUNT@', escape(account)).encode()
 
 

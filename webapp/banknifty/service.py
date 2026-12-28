@@ -70,7 +70,7 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
             from .hcredit import simulate
             return simulate(path,account,body,kite,master,config,cache,clock)
         if action in ('scan','preview','review') and not owned:
-            body={k:body[k] for k in ('mode','expiry','symbols','settings','gap_settings','smart_grid','dynamic','selection','edge_archive') if k in body}
+            body={k:body[k] for k in ('mode','expiry','symbols','settings','gap_settings','smart_grid','dynamic','selection','edge_archive','expectancy','expectancy_archive','expectancy_ai') if k in body}
         if action in ('enter','countdown','cancel-countdown','close','modify','cancel-entry') or (action=='mtm' and body.get('id')):
             from .live import LiveJournal
             db=LiveJournal(path,account) if body.get('mode')=='LIVE' else Journal(path,account)
@@ -602,6 +602,18 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
     if hc:
         from .hcredit import discover,PremiumBalanceStrikeEngine,qualify
         if action=='scan':
+            if body.get('expectancy') is not None:
+                from .hcredit_expectancy import compare, ai_review
+                from .strategy_action_recommendation_service import assess
+                try:
+                    info=assess(m,None,hc,body.get('gap_settings'),kite,book,cache,clock(),active)
+                except (ValueError,TypeError,KeyError,ArithmeticError):
+                    info=None
+                comparison,_=compare(repo,m,info,hc,policy,price,body['expectancy'],body.get('dynamic',{}),
+                                     clock,mode,body.get('expectancy_archive'))
+                if body.get('expectancy_ai') is True:
+                    comparison['commentary']=ai_review(comparison,advisor,clock)
+                return dict(expectancy=comparison)
             report=discover(m,hc,policy,price,book,master,options,margin_source)
             try:
                 from .strategy_action_recommendation_service import assess
@@ -645,8 +657,14 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
             require(dynamic.get('symbols')==symbols and dynamic.get('lots') in range(1,hc['lots']+1),
                     'Refresh the recommended basket.')
             info=assess(m,None,hc,dynamic['gap'],kite,book,cache,clock(),[])
-            result,c=evaluate_desk(m,info,hc,policy,price,dynamic['options'],clock,
-                                   archive_cache(repo,None,clock(),hc)['scores'],dynamic)
+            if 'expectancy' in dynamic:
+                from .hcredit_expectancy import compare
+                require(isinstance(dynamic['expectancy'],dict) and dynamic['expectancy'].get('lots',1)==dynamic['lots'],'Recheck comparison lots.')
+                result,c=compare(repo,m,info,hc,policy,price,dynamic['expectancy'],dynamic['options'],
+                                 clock,mode,selected=dynamic)
+            else:
+                result,c=evaluate_desk(m,info,hc,policy,price,dynamic['options'],clock,
+                                       archive_cache(repo,None,clock(),hc)['scores'],dynamic)
             require(c and c['eligible'],'Dynamic selection blocked. Refresh strategy and review.')
             if action=='review':
                 return dict(selected=c,review=repo.review(c))
