@@ -1554,6 +1554,7 @@ PROFILE_TAB_OPTIONS: tuple[tuple[str, str, str], ...] = (
     ("nifty-income", "Nifty Income Legacy", "Strategy"),
     ("nifty-2", "NIFTY", "Strategy"),
     ("banknifty", "BANKNIFTY", "Strategy"),
+    ("bnf-hcredit", "BNF-HCredit", "Strategy"),
     ("nifty3", "NIFTY 3.0", "Strategy"),
     ("agentic-dhan", "AgenticDhan", "Strategy"),
     ("nifty-grow", "NIFTY+", "Strategy"),
@@ -1572,6 +1573,7 @@ DEFAULT_PROFILE_VISIBLE_TABS: tuple[str, ...] = (
     "place",
     "order-management",
     "banknifty",
+    "bnf-hcredit",
     "nifty3",
 )
 ALWAYS_VISIBLE_PROFILE_TABS: tuple[str, ...] = ("home", "kite-setup")
@@ -36445,6 +36447,7 @@ def render_page(state: PageState) -> bytes:
             tab_button("research", "Research", research_tab_class),
             tab_button("chart", "Chart", ""),
             tab_button("banknifty", "BANKNIFTY", ""),
+            tab_button("bnf-hcredit", "BNF-HCredit", ""),
             tab_button("nifty3", "NIFTY 3.0", ""),
             tab_button("trade", "TRADE", trade_tab_class, "primary-action"),
             tab_button("agentic-dhan", "AgenticDhan", ""),
@@ -44545,6 +44548,7 @@ def render_page(state: PageState) -> bytes:
           'agentic-dhan': '/agentic-dhan',
           'chart': '/chart',
           'banknifty': '/banknifty',
+          'bnf-hcredit': '/bnf-hcredit',
           'nifty3': '/nifty3',
           'nifty-grow': '/nifty-plus',
           investing: '/investing',
@@ -52070,8 +52074,10 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         from banknifty.ui import render
         account = selected_kite_profile_name()
         visible = kite_profile_visible_tabs(account)
-        if not (kite_profile_nifty_grow_enabled(account) if plus else "banknifty" in visible):
-            self.send_json({"error": f"Enable {desk.title} in Kite Setup for this profile."})
+        tab = "bnf-hcredit" if hcredit else "banknifty"
+        if not (kite_profile_nifty_grow_enabled(account) if plus else tab in visible):
+            title = "BNF-HCredit" if hcredit else desk.title
+            self.send_json({"error": f"Enable {title} in Kite Setup for this profile."})
             return
         if action is None:
             from banknifty import nse_reference

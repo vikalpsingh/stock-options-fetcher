@@ -75,3 +75,70 @@ def test_shanti_migration_and_rollback():
     assert ns["load_kite_profiles"]()["Shanti"]["VISIBLE_TABS"]==original
     ns["save_kite_profile"]("Shanti",{"VISIBLE_TABS":original})
     assert ns["load_kite_profiles"]()["Shanti"]["VISIBLE_TABS"]==original
+
+
+def test_hcredit_profile_checkbox_and_navigation():
+    import html
+    from banknifty.hcredit import render
+    from banknifty.ui import navigation_links
+    from banknifty.index_spec import BANK
+    start = SOURCE.index("def render_profile_tab_configuration(")
+    ns = dict(scope, html=html)
+    exec(SOURCE[start:SOURCE.index("\ndef ", start + 1)], ns)
+    for selected in ([], ["banknifty"], ["bnf-hcredit"], ["banknifty", "bnf-hcredit"]):
+        tabs = visible("A", {"A": {"VISIBLE_TABS": selected}})
+        enabled = "bnf-hcredit" in selected
+        configuration = ns["render_profile_tab_configuration"](tabs)
+        assert configuration.count('value="bnf-hcredit"') == 1
+        assert ('value="bnf-hcredit" checked' in configuration) == enabled
+        navigation = scope["profile_navigation"]("A", tabs)
+        for route in ("banknifty", "nifty-plus"):
+            assert navigation_links(navigation, route).count('href="/bnf-hcredit"') == int(enabled)
+        if enabled:
+            page = render(navigation, "A", BANK).decode()
+            assert 'href="/bnf-hcredit" aria-current="page"' in page
+            assert ('href="/banknifty"' in page) == ("banknifty" in selected)
+            assert 'href="/kite-setup"' in page
+    assert 'tab_button("bnf-hcredit", "BNF-HCredit"' in SOURCE
+    assert "'bnf-hcredit': '/bnf-hcredit'" in SOURCE
+
+
+def test_hcredit_route_has_independent_page_and_action_access(monkeypatch):
+    import textwrap
+    from types import SimpleNamespace
+    from banknifty import nse_reference
+    start = SOURCE.index("    def send_banknifty(")
+    ns = dict(selected_kite_profile_name=lambda: "A",
+              kite_profile_visible_tabs=lambda account: {"bnf-hcredit"},
+              profile_navigation=scope["profile_navigation"])
+    exec(textwrap.dedent(SOURCE[start:SOURCE.index("\n    def ", start + 1)]), ns)
+    monkeypatch.setattr(nse_reference, "refresh", lambda *args, **kwargs: None)
+    ns.update(datetime=SimpleNamespace(now=lambda tz: None), INDIA_TIME_ZONE=None)
+    errors, pages = [], []
+    handler = SimpleNamespace(send_json=errors.append, send_response=lambda *_: None,
+                              send_header=lambda *_: None, end_headers=lambda: None,
+                              wfile=SimpleNamespace(write=pages.append))
+    ns["send_banknifty"](handler, hcredit=True)
+    assert len(pages) == 1 and not errors
+    ns["send_banknifty"](handler)
+    assert "BANKNIFTY" in errors.pop()["error"]
+    ns["kite_profile_visible_tabs"] = lambda account: {"banknifty"}
+    for action in (None, "monitor"):
+        ns["send_banknifty"](handler, action, hcredit=True)
+        assert "BNF-HCredit" in errors.pop()["error"]
+
+
+def test_hcredit_render_with_preloaded_strategy():
+    """A long-running desk may have imported strategy before HCredit was opened."""
+    import subprocess
+    import sys
+    subprocess.run([sys.executable, "-c", """
+import banknifty.strategy as strategy
+for name in ('HC_EXECUTION_MAX', 'hcredit_limits'):
+    vars(strategy).pop(name, None)
+from banknifty import hcredit
+page = hcredit.render([('bnf-hcredit', 'BNF-HCredit')], 'mock', None).decode()
+assert 'BNF-HCredit' in page
+assert "Number('50000')" in page
+assert hcredit.settings({})['stage'] == 50000
+"""], check=True)

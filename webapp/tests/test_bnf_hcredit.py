@@ -134,6 +134,10 @@ def test_browser(hc,tmp_path,monkeypatch):
     from http.server import BaseHTTPRequestHandler,HTTPServer
     from urllib.parse import parse_qs
     from banknifty.hcredit import render
+    from banknifty import ui
+    session_script=ui.refresh_script(NOW)
+    monkeypatch.setattr(ui,'refresh_script',lambda:session_script)
+    monkeypatch.setenv('HC_TEST_TIME',NOW.isoformat())
     node=shutil.which('node')
     modules=Path.home()/".cache/codex-runtimes/codex-primary-runtime/dependencies/node/node_modules"
     if modules.exists():
@@ -648,7 +652,7 @@ def test_nearest_63400_same_strike_live_and_indicative(hc):
 def test_futures_atm_high_ratio_cannot_override_stage_or_wing(hc):
     from banknifty.hcredit import historical_fly
     call,kite,repo=hc
-    cfg=dict(method=4,hourly=False,width=600,stop=30)
+    cfg=dict(method=4,hourly=False,width=600,stop=30,stage=10000,pe=10000,ce=10000)
     c=call('scan',mode='PAPER',settings=cfg)['candidates'][4]
     m=dict(session=dict(last_trading_date=NOW.date().isoformat()),future_fly=c['future_fly'],
            hcredit=True,research=True,blocks=[],quality='HISTORICAL',spot=63400,iv=10,
@@ -667,16 +671,29 @@ def test_futures_atm_high_ratio_cannot_override_stage_or_wing(hc):
     assert not kite.sent and not repo.active()
 
 
-@pytest.mark.parametrize('moved',[False,True])
-def test_mock_live_futures_condor_countdown(hc,moved):
+@pytest.mark.parametrize('moved,high_debit',[(False,False),(True,False),(False,True)])
+def test_mock_live_futures_condor_countdown(hc,moved,high_debit,monkeypatch):
+    monkeypatch.delenv('BN_PARTIAL_RISK_INR', raising=False)
     call,kite,repo=hc
     for leg in kite.master:
         if leg['strike'] in (49700,50300):
-            leg['bid']=318
+            leg['bid']=875 if high_debit else 318
         if leg['strike'] in (49100,50900):
-            leg['bid']=15
+            leg['bid']=650 if high_debit else 15
     kite.master[-1]['bid']=50012
     c=call('scan',settings={})['candidates'][7]
+    if high_debit:
+        assert 25000<c['stage_loss']<=c['stage_cap']==50000
+        assert all(10000<w['loss']<=w['limit']==15000 for w in c['budget']['sides'].values())
+        assert c['budget']['basket_limit']==10000
+        for field in ('stage','pe','ce'):
+            blocked=call('preview',settings={field:10000},expiry=c['expiry'],symbols=c['symbols'])['selected']
+            assert not blocked['eligible']
+        monkeypatch.setenv('BN_PARTIAL_RISK_INR','25000')
+        restricted=call('preview',settings={},expiry=c['expiry'],symbols=c['symbols'])['selected']
+        assert restricted['stage_cap']==25000 and not restricted['eligible']
+        monkeypatch.delenv('BN_PARTIAL_RISK_INR')
+        assert not kite.sent
     assert c['eligible'],c['blocks']
     assert c['future_fly']['strike']==50000
     key=call('review',settings={},expiry=c['expiry'],symbols=c['symbols'])['review']
@@ -719,6 +736,7 @@ def test_futures_condor_63400_and_stage(hc):
     assert PremiumBalanceStrikeEngine(m,settings({})).legs(settings({}))==expected
     past=historical_fly(m,c['hcredit'],c['policy'],rows)
     assert past['stage']==pytest.approx(42824)
-    assert past['readiness']['stage_cap']==10000
-    assert len(past['readiness']['excess'])==3
+    assert past['readiness']['stage_cap']==50000
+    assert past['readiness']['side_caps']==dict(PE=15000,CE=15000)
+    assert not past['readiness']['excess']
     assert not kite.sent and not repo.active()

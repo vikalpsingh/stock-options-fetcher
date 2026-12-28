@@ -3,6 +3,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
  const browser=await chromium.launch(process.platform==='win32'?{channel:'chrome'}:{});
  try{
  const page=await browser.newPage({viewport:{width:1420,height:1040}});
+ if(process.env.HC_TEST_TIME)await page.clock.install({time:new Date(process.env.HC_TEST_TIME)});
  const base='http://127.0.0.1:'+Number(process.argv[2]);
  await page.route('**/*',r=>new URL(r.request().url()).origin===base?r.continue():r.abort());
  page.on('pageerror',e=>console.error(e.message));
@@ -21,7 +22,8 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
  await page.click('#flyCards [data-fly="7"]');
  await page.waitForSelector('#flyCards .selected');
  assert.equal(await page.inputValue('#width'),'600');
- assert.equal(await page.inputValue('#gap_refresh'),'60');
+ const refreshDefault='60';
+ assert.equal(await page.inputValue('#gap_refresh'),refreshDefault);
  assert.match(await page.innerText('#gapPanel'),/Gap & Market Risk Intelligence/);
  assert.equal(await page.locator('#gapMetrics .metrics > div').count(),5);
  assert.equal(await page.inputValue('#range'),'1d');
@@ -110,7 +112,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
    await page.waitForFunction(q=>document.querySelector('#orderStats').innerText.includes(q+' × 600')&&!document.querySelector('#lots').disabled,String(30*Number(lots)));
    assert.match(await page.innerText('#orderStats'),/25% net profit target/);
  }
- assert.equal(await page.inputValue('#interval'),'60');
+ assert.equal(await page.inputValue('#interval'),refreshDefault);
  await page.selectOption('#mode','LIVE');
 
  await page.selectOption('#width','300');

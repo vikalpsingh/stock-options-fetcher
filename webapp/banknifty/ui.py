@@ -5,12 +5,35 @@ from pathlib import Path
 
 from .index_spec import BANK, PLUS
 
+def navigation_links(navigation, active_route):
+    routes={'nifty-grow':'nifty-plus','place':'','order-management':'orders','nifty-income':'nifty-income/legacy'}
+    nav=''.join(f'<a href="/{escape(routes.get(k,k))}"'+(' aria-current="page"' if routes.get(k,k)==active_route else '')+'>'+escape(v)+'</a>' for k,v in navigation)
+    return nav
+
+
+def candle_script():
+    return Path(__file__).with_name('candle_range.js').read_text(encoding='utf8')
+
+
+def refresh_script(now=None):
+    from datetime import datetime, timedelta
+    import json
+    from nifty_options_engine.market_session import IST, get_nse_market_session
+    today = now or datetime.now(IST)
+    windows = []
+    for offset in range(8):
+        session = get_nse_market_session(today + timedelta(days=offset))
+        if session['open_time'] and session['close_time']:
+            windows.append([int(datetime.fromisoformat(session['session_date']+'T'+session[key])
+                                .replace(tzinfo=IST).timestamp()*1000)
+                            for key in ('open_time', 'close_time')])
+    script = Path(__file__).with_name('session_refresh.js').read_text(encoding='utf8')
+    return script.replace('/* session windows */[]', json.dumps(windows))
+
+
 def render(navigation,account,desk=BANK,*,setup_test=False):
     from chart_ui import trading_panel
-    routes={'nifty-grow':'nifty-plus','place':'','order-management':'orders','nifty-income':'nifty-income/legacy'}
-    nav=''.join(f'<a href="/{escape(routes.get(k,k))}"'+(' aria-current="page"' if routes.get(k,k)==desk.route else '')+'>'+escape(v)+'</a>' for k,v in navigation)
-    if desk==BANK:
-        nav+='<a href="/bnf-hcredit">BNF-HCredit</a>'
+    nav = navigation_links(navigation, desk.route)
     gaps=''.join(f'<option value="{gap}"{" selected" if gap==desk.gap else ""}>{gap} points</option>' for gap in desk.gaps)
     page=PAGE.replace('@GAPS@',gaps).replace('BANKNIFTY',desk.title)
     if desk in (BANK,PLUS):
@@ -148,6 +171,11 @@ def render(navigation,account,desk=BANK,*,setup_test=False):
             page=page.replace('<div id="active">','<div id="testPortfolio" hidden></div><div id="active">')
             page=page.replace('</style>','#testBasket,#testPortfolio{border:2px solid #b97812;background:#fffaf0;padding:12px} #testBasket [hidden],#testPortfolio[hidden]{display:none}</style>',1)
     panel=trading_panel().replace('BANKNIFTY',desk.title)
+    if desk == BANK:
+        panel = panel.replace('/* candle range */', candle_script())
+        page = page.replace('@APP@', '@APP@\n'+candle_script())
+        page = page.replace('<button id="refresh">', '<label>Auto refresh<select id="pageRefresh"></select></label><button id="refresh">', 1)
+        page = page.replace('@APP@', '@APP@\n'+refresh_script()+'\n'+Path(__file__).with_name('bank_refresh.js').read_text(encoding='utf8'))
     return (page.replace('@NAV@',nav).replace('@PANEL@',escape(panel,quote=True)).replace('@PROFILE@',escape(account))
             .replace('@APP@',Path(__file__).with_name('desk.js').read_text(encoding='utf-8-sig')
                      .replace('/banknifty/', '/'+desk.route+'/').replace('BANKNIFTY',desk.title)

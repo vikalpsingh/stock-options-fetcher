@@ -42,10 +42,12 @@ def outcome(sample,p,engine):
     net=sum(entry)-fees
     width=p['width']*qty
     loss=width-net
+    from .hcredit_limits import hcredit_limits
+    limits=hcredit_limits(p,p['lots'])
     cap=min(sample['remaining'],p['loss']*p['lots'],25000)
     peak=-entry[0]-entry[2]+fees+max(0,width-entry[1],width-entry[3])
-    require(0<loss<=cap and peak<=cap and net>=max(p['credit']*p['lots'],loss*p['stop']*p['ratio']/p['target'])
-            and all(width-sum(entry[i:i+2])+fees/2<=min(cap,p[k]) for i,k in ((0,'pe'),(2,'ce'))),
+    require(0<loss<=cap and peak<=min(sample['remaining'],limits['stage']) and net>=max(p['credit']*p['lots'],loss*p['stop']*p['ratio']/p['target'])
+            and all(width-sum(entry[i:i+2])+fees/2<=min(sample['remaining'],limits[k]) for i,k in ((0,'pe'),(2,'ce'))),
             'Risk or target failed.')
     if p['method']==3:
         require(sample.get('prior_joint',0)>=70 and timestamp(sample['prior_asof'])<=timestamp(sample['decision']),

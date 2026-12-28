@@ -10,6 +10,9 @@ async function api(){
  if(!feed.analysis)throw Error('Direction unavailable for this snapshot');
  return feed.analysis;
 }
+/* candle range */
+const scaleToCandles=typeof candleRange==='function';
+const studyScale=original=>scaleToCandles&&$('candleFocus').dataset.on==='1'?null:original();
 /* shared tools */
 configureTools();
 {
@@ -20,6 +23,7 @@ configureTools();
  focus.onclick=()=>{
   focus.dataset.on=focus.dataset.on==='1'?'0':'1';
   focus.textContent=focus.dataset.on==='1'?'Fit strikes':'Focus candles';
+  if(scaleToCandles)chart?.priceScale('right').applyOptions({autoScale:true});
   drawBasketLines();
  };
  focus.id='candleFocus';
@@ -53,6 +57,7 @@ function applyStudies(){
   if(!data.length)return;
   const s=chart.addSeries(LightweightCharts.LineSeries,{title:name,color,lineWidth:1,
     priceLineVisible:false,lastValueVisible:!!pane},pane);
+  if(scaleToCandles&&!pane)s.applyOptions({autoscaleInfoProvider:studyScale});
   s.setData(data);optional.push(s);
  };
  if(checked(3))series('Hull 55','#4bdeb8',bars.map(b=>b.hma55));
@@ -109,6 +114,28 @@ function applyStudies(){
   series('ADX14','#ecb456',Array(13).fill(null).concat(wilder(dx.slice(13))),1);
  }
 }
+function trackExtremes(bars){
+ const owner=chart,series=candles;
+ const guides=[];
+ let previous='';
+ function update(visible){
+  if(owner!==chart)return;
+  const range=visible&&candleRange(bars,visible);
+  const key=range?range.high+'|'+range.low:'';
+  if(key===previous)return;
+  previous=key;
+  while(guides.length)series.removePriceLine(guides.pop());
+  if(!range)return;
+  const {high,low}=range;
+  for(const [price,title,color] of high===low?[[high,'HIGH / LOW','#9fbbd2']]:
+      [[high,'HIGH','#31bd9b'],[low,'LOW','#ed7878']]){
+   guides.push(series.createPriceLine({price,title,color,lineWidth:2,lineStyle:2,axisLabelVisible:true}));
+  }
+ }
+ const scale=owner.timeScale();
+ scale.subscribeVisibleTimeRangeChange(update);
+ requestAnimationFrame(()=>{if(owner===chart)update(scale.getVisibleRange())});
+}
 function drawBasketLines(){
  if(!candles)return;
  for(const p of plotted)candles.removePriceLine(p);
@@ -150,6 +177,11 @@ function paint(series){
  {
   chart.timeScale().applyOptions({tickMarkFormatter:t=>new Date(t*1000).toLocaleString('en-GB',
     {timeZone:'Asia/Kolkata',...(['week','day'].includes($('frame').value)?{day:'numeric',month:'short'}:{hour:'2-digit',minute:'2-digit'})})});
+  if(scaleToCandles){
+   for(const s of trends)s.applyOptions({autoscaleInfoProvider:studyScale});
+   chart.priceScale('right').applyOptions({autoScale:true,scaleMargins:{top:.09,bottom:.09}});
+   trackExtremes(data.candles);
+  }
   optional=[];applyStudies();shade();drawBasketLines();
   const caption=$('chartCaption'),baseText=caption.textContent;
   chart.subscribeCrosshairMove(event=>{
@@ -159,7 +191,14 @@ function paint(series){
  }
  requestAnimationFrame(resize);
 }
+let scaleInterval='';
 function load(){
+ const interval=[$('frame').value,$('period').value,$('weekly').checked].join('/');
+ if(scaleToCandles&&interval!==scaleInterval){
+  $('candleFocus').dataset.on='1';
+  $('candleFocus').textContent='Fit strikes';
+  scaleInterval=interval;
+ }
  request++;plotted=[];
  if(chart){chart.remove();chart=null;}
  resetTools();

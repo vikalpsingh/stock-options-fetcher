@@ -737,20 +737,25 @@ function chart(){
  }
  const keys=['e20','e50','e200'],colors=['#ca7300','#2563eb','#8e41aa'];
  const values=bars.flatMap(b=>[b.low,b.high,...keys.map(k=>b[k])]).concat(levels.map(l=>l[0])).filter(Number.isFinite);
- const lo=Math.min(...values),hi=Math.max(...values),y=p=>268-235*(p-lo)/(hi-lo||1),w=920/bars.length,x=i=>w*(i+.5);
+ const bounds=plusDesk?null:candleRange(bars);
+ const lo=bounds?.lo??Math.min(...values),hi=bounds?.hi??Math.max(...values),y=p=>268-235*(p-lo)/(hi-lo||1),w=920/bars.length,x=i=>w*(i+.5);
  let out='';
  bars.forEach((b,i)=>{
   const c=b.close>=b.open?'#00846e':'#bb3649';
   out+='<g><title>'+esc(stamp(b.time*1000)+' · O '+b.open+' H '+b.high+' L '+b.low+' C '+b.close)+'</title>'+line(x(i),y(b.low),x(i),y(b.high),c)+'<rect x="'+(x(i)-w*.33)+'" y="'+y(Math.max(b.open,b.close))+'" width="'+w*.66+'" height="'+Math.max(1,Math.abs(y(b.open)-y(b.close)))+'" fill="'+c+'"/></g>';
   if(i%Math.ceil(bars.length/5)===0)out+=label(x(i),299,stamp(b.time*1000).replace(' IST',''));
  });
- keys.forEach((k,i)=>{out+=label(10+i*90,15,'EMA '+k.slice(1),colors[i])+path(bars.map((b,j)=>[x(j),y(b[k])]).filter((_,j)=>Number.isFinite(bars[j][k])),colors[i]);});
+ keys.forEach((k,i)=>{out+=label(10+i*90,15,'EMA '+k.slice(1),colors[i]);});
+ if(bounds)out+='<svg width="920" height="235" y="33" viewBox="0 33 920 235" overflow="hidden">';
+ keys.forEach((k,i)=>{out+=path(bars.map((b,j)=>[x(j),y(b[k])]).filter((_,j)=>Number.isFinite(bars[j][k])),colors[i]);});
+ if(bounds)out+='</svg>';
  let last=12;
- const shown=levels.filter(l=>Number.isFinite(l[0])).sort((a,b)=>b[0]-a[0]);
+ const shown=levels.filter(l=>Number.isFinite(l[0])&&(!bounds||(l[0]>=lo&&l[0]<=hi))).sort((a,b)=>b[0]-a[0]);
  shown.forEach(([p,t,c],i)=>{
   last=Math.min(285-(shown.length-i-1)*15,Math.max(last+15,y(p)));
   out+=line(0,y(p),903,y(p),c,'5 4')+line(903,y(p),920,last-4,c)+label(923,last,t+' '+n(p,0),c);
  });
+ if(bounds)out+=rangeMarks(bounds,y,0,920);
  el('chart').innerHTML=svg(out);
  bankLayers(levels);
 }
@@ -856,5 +861,5 @@ el('checkLive').onclick=activation;
 /* checks */
 activation();startDesk();monitor(true);
 refreshChecks();
-setInterval(()=>{if(!document.hidden)refreshChecks();},30000);
+if(plusDesk)setInterval(()=>{if(!document.hidden)refreshChecks();},30000);
 setInterval(()=>{if(!document.hidden&&(tracking||el('active').querySelector('[data-close]')))monitor();},5000);

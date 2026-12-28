@@ -74,12 +74,14 @@ def historical_trade(sample,hc,now):
     offsets=[]
     costs=sample['charges']+sample['slippage']
     require(width in WIDTHS and sample['charges']>0 and sample['slippage']>=0,'Invalid costs')
+    from .hcredit_limits import hcredit_limits
+    limits=hcredit_limits(hc,sample['lots'])
     budget=min(10000,hc['loss']*sample['lots'])
     for a,b in zip(legs[::2],legs[1::2]):
         kind=b['option_type']
         sign=1 if kind=='CE' else -1
         require(kind in ('PE','CE') and a['option_type']==kind and sign*(a['strike']-b['strike'])==width
-                and 0<width*qty-(b['price']-a['price'])*qty+costs*2/len(legs)<=min(budget,hc[kind.lower()]),
+                and 0<width*qty-(b['price']-a['price'])*qty+costs*2/len(legs)<=limits[kind.lower()],
                 'Invalid spread')
         offsets.append(sign*(b['strike']-centre))
     offset=min(offsets)
@@ -97,7 +99,7 @@ def historical_trade(sample,hc,now):
         peak=max(loss,sum(l['price']*qty for l in legs[::2])+costs)
     margin=sample['margin']
     capture=25 if holding=='INTRADAY' else sample['capture']
-    require(0<loss<=budget and peak<=budget and 0<margin<=sample['funds']*hc['allocation']/100
+    require(0<loss<=budget and peak<=limits['stage'] and 0<margin<=sample['funds']*hc['allocation']/100
             and (holding=='INTRADAY' or capture in (50,55,60)) and net>=max(hc['credit']*sample['lots'],
             loss*hc['stop']*hc['ratio']/capture,7000*sample['lots'] if side=='BOTH' and offset else 0),
             'Not comparable at current risk budget')
@@ -140,7 +142,7 @@ def split(rows):
 
 def archive_cache(repo,samples,now,hc):
     """Account/config-scoped aggregate cache. No raw option snapshots or identifiers stored."""
-    key=json.dumps([hc[k] for k in ('credit','loss','allocation','ratio','stop','days','pe','ce')])
+    key=json.dumps([hc.get('stage',50000)]+[hc[k] for k in ('credit','loss','allocation','ratio','stop','days','pe','ce')])
     if samples is None:
         with repo.connect() as db:
             if db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='hc_walks'").fetchone():

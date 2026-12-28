@@ -77,7 +77,7 @@ def test_stage_cap(m,monkeypatch):
     m['chain'][row['symbols'][0]]['strike']=49200
     for i,s in enumerate(row['symbols']):
         m['chain'][s].update(bid=400 if i%2==0 else 540,ask=401 if i%2==0 else 541)
-    screen(m,row,dict(expected=500,gap95=100,regime='RANGE_BOUND'),config({}),settings({}),{},dict(config=dict(shock=2)),1)
+    screen(m,row,dict(expected=500,gap95=100,regime='RANGE_BOUND'),config({}),settings(dict(stage=10000)),{},dict(config=dict(shock=2)),1)
     assert row['peak']>10000 and any('Peak' in b for b in row['blocks'])
     assert len(row['plan']['paths'])==6
 

@@ -95,7 +95,7 @@ def preferences(repo,save=None):
     return dict(revision=revision,settings=settings)
 
 
-def budgets(m,legs,lots,cfg,loss,profit):
+def budgets(m,legs,lots,cfg,loss,profit,*,hc_limits=None):
     """Equal fee allocation per wing. Each leg contributes its own slippage."""
     allowance=m.get('remaining')
     hard=min(cfg['per_lot'],10000)*lots
@@ -117,6 +117,9 @@ def budgets(m,legs,lots,cfg,loss,profit):
         require(modeled>0,kind+' spread prices inconsistent with width.')
         requested=cfg[kind.lower()]
         limit=min(requested,basket)
+        if hc_limits:
+            requested=hc_limits[kind.lower()]
+            limit=min(requested,allowance) if allowance is not None else requested
         excess=max(0,modeled-limit)
         if excess>1e-7:
             blocks.append(f'{kind} RISK LIMIT EXCEEDED by ₹{excess:,.2f} (effective ₹{limit:,.2f})')

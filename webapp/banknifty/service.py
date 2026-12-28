@@ -399,7 +399,9 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         import os
         from nifty3.capital import finite
         deterioration=finite(os.getenv('BN_MAX_CREDIT_DROP_INR','0'))
-        partial=finite(os.getenv('BN_PARTIAL_RISK_INR','25000'))
+        from .hcredit_limits import HC_EXECUTION_MAX
+        # Explicit server restrictions continue to apply on every desk.
+        partial=finite(os.getenv('BN_PARTIAL_RISK_INR',str(HC_EXECUTION_MAX) if hc else '25000'))
         require(deterioration is not None and deterioration>=0 and partial and partial>0,'Invalid BANKNIFTY execution limits')
         m.update(quick=True,max_drop=deterioration,partial_cap=partial,entry_seconds=max(1,min(90,int(os.getenv('BN_ENTRY_SECONDS','75')))),
                  hedge_seconds=max(1,min(90,int(os.getenv('BN_HEDGE_SECONDS','60')))))
@@ -437,6 +439,10 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         from .hcredit import attach_future
         attach_future(m,master,book,clock(),hourly=hc['hourly'])
         m['hcredit']=True
+        if stored:
+            # Existing approvals must never gain new headroom after an upgrade.
+            m['hc_approved_caps']={'stage':stored['stage_cap'],**{
+                side.lower():wing['limit'] for side,wing in stored['budget']['sides'].items()}}
         if hc['smart'] and not live:
             m['entry_seconds']=hc['timeout']
     if not hc and action in ('scan','preview','review') and not owned:

@@ -143,7 +143,83 @@ def test_fields_distinguish_page_and_account_limits():
     def checks(**changes):
         p=settings(changes)
         report=risk_summary(c,p,8000,9000,11000,dict(PE=12000,CE=8000),60000,100000)
+        assert report['stage_cap']==10000
+        assert any(i['reason'].startswith('Stage ') and not i['fields'] for i in report['issues'])
         return {key for issue in report['issues'] for key in issue['fields']}
-    assert checks()=={'loss','target','stop','ratio'}
-    assert checks(target=50,credit=9000,ce=7000,allocation=30)=={'credit','loss','ce','allocation'}
+    assert settings({})['loss']==50000
+    assert settings(dict(loss=50000))['loss']==50000
+    with pytest.raises(ValueError):
+        settings(dict(loss=50001))
+    assert checks()=={'target','stop','ratio'}
+    assert checks(loss=10000)=={'loss','target','stop','ratio'}
+    assert checks(loss=10000,target=50,credit=9000,ce=7000,allocation=30)=={'credit','loss','ce','allocation'}
     assert checks(target=50,lots=2,credit=4000)==set()
+
+
+@pytest.mark.parametrize("remaining,funds,reason,missing", [
+    (None, 75000, "capacity unverified", True),
+    (0, 75000, "capacity exhausted", False),
+    (60000, None, "funds unverified", True),
+    (60000, 0, "funds exhausted", False),
+])
+def test_stage_capacity_diagnosis(remaining, funds, reason, missing):
+    from banknifty.hcredit import risk_summary, settings
+    c = dict(stage_cap=0, configured_stage_cap=10000, budget=dict(
+        basket_limit=10000, sides=dict(PE=dict(limit=10000), CE=dict(limit=10000))))
+    report = risk_summary(c, settings({}), 8000, 9000, 43737.50,
+                          dict(PE=12445, CE=11360.50), remaining, funds, live=True)
+    assert report["stage_unavailable"] is missing
+    assert reason in report["guidance"][0]
+    assert "10,000.00" in report["guidance"][1]
+    assert ("Worst stage" in report["excess"][0]) == (not missing)
+    assert "2,445.00" in report["excess"][-2]
+    assert "1,360.50" in report["excess"][-1]
+
+
+def test_saved_hcredit_limits_only_tighten_account_caps():
+    from banknifty.hcredit import risk_summary, settings
+    c = dict(stage_cap=10000, budget=dict(basket_limit=10000,
+             sides=dict(PE=dict(limit=10000), CE=dict(limit=10000))))
+    def report(**values):
+        return risk_summary(c, settings(values), 12000, 6000, 40668.50,
+                            dict(PE=11627.50, CE=10457.50))
+    high = report(stage=45000, pe=14000, ce=13000)
+    assert high['stage_cap'] == 10000
+    assert high['side_caps'] == dict(PE=10000, CE=10000)
+    assert len(high['excess']) == 3
+    low = report(stage=8000, pe=6000, ce=7000)
+    assert low['stage_cap'] == 8000
+    assert low['side_caps'] == dict(PE=6000, CE=7000)
+    assert {k for i in low['issues'] for k in i['fields']} == {'stage','pe','ce'}
+    for stage in (0, -1, 50001, True):
+        with pytest.raises(ValueError):
+            settings(dict(stage=stage))
+
+
+def test_hcredit_execution_limit_isolation_and_capacity(m):
+    from banknifty.hcredit import settings
+    from banknifty.engine import evaluate
+    from banknifty.hcredit_limits import hcredit_limits
+    p = settings(dict(stage=50000, pe=50000, ce=50000))
+    assert hcredit_limits(p, 4) == dict(stage=50000, pe=50000, ce=50000)
+    for field in ('stage', 'pe', 'ce'):
+        with pytest.raises(ValueError):
+            settings({field:50001})
+    def check(**market):
+        return evaluate(dict(m, **market),list(m['chain']),dict(hcredit=p,lots=1))
+    ordinary = check()
+    assert ordinary['stage_cap'] == 10000
+    assert ordinary['budget']['sides']['CE']['limit'] == 10000
+    hc = check(hcredit=True,live_entry=True)
+    assert hc['stage_cap'] == 50000
+    assert hc['budget']['basket_limit'] == 10000
+    assert all(w['limit']==50000 for w in hc['budget']['sides'].values())
+    prior = check(hcredit=True, hc_approved_caps=dict(stage=9500,pe=9500,ce=9000))
+    assert prior['stage_cap']==9500 and prior['budget']['sides']['CE']['limit']==9000
+    for key in ('remaining','funds'):
+        for value in (None,0,3000):
+            c=check(hcredit=True,live_entry=True,**{key:value})
+            assert c['stage_cap']==(value or 0)
+            assert 'Intermediate hedge or single-wing risk exceeds LIVE allowance' in c['blocks']
+            if key=='remaining' and value==3000:
+                assert all(w['limit']==3000 for w in c['budget']['sides'].values())

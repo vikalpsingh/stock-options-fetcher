@@ -126,7 +126,7 @@ def screen(m,r,state,p,hc,policy,info,lots):
     # smart selects executable depth. Only four-leg entries use the serial journal.
     proposal=dict(policy,hcredit=params,serial=both,lots=lots,holding=p['holding'],value=target)
     c=evaluate(m,r['symbols'],proposal)
-    cap=min(10000,c['stage_cap'],hc['loss']*lots,m.get('remaining') or 0,m.get('partial_cap',10000))
+    cap=min(c['stage_cap'],m.get('remaining') or 0)
     net,loss=c['profit'],c['loss']
     floor=max(hc['credit']*lots,(7000*lots if both else 0),loss*hc['stop']*hc['ratio']/target)
     plan=optimize(c['legs'],c['costs'],breakdown=True) if both else dict(

@@ -13,6 +13,7 @@ from .market import require
 STRATEGIES={'PE':'BULL_PUT_CREDIT_SPREAD','CE':'BEAR_CALL_CREDIT_SPREAD','BOTH':'IRON_CONDOR'}
 from .index_spec import spec, PLUS
 from .strategy import GAPS, validate, budgets
+from .hcredit_limits import hcredit_limits
 WIDTHS=(100,200,300,400,500)
 INDEXES={'NIFTY','BANKNIFTY','FINNIFTY','MIDCPNIFTY','NIFTYNXT50'}
 
@@ -288,10 +289,17 @@ def evaluate(m, symbols, policy):
         plan['standard_peak']=staged
         if policy.get('serial') is True:
             staged=max(loss,plan['peak'])
-    # Keep the per-lot bound at every stage and cap the entire basket.
-    budget=budgets(m,legs,lots,cfg,loss,profit)
+    # Only the server-selected HCredit desk can use its own stage/wing policy.
+    hc=policy.get('hcredit') if desk.symbol=='BANKNIFTY' and m.get('hcredit') else None
+    limits=hcredit_limits(hc,lots) if hc and 'stage' in hc else None
+    if limits:
+        for name,prior in m.get('hc_approved_caps',{}).items():
+            limits[name]=min(limits[name],prior)
+    budget=budgets(m,legs,lots,cfg,loss,profit,hc_limits=limits)
     blocks.extend(budget['blocks'])
     stage_cap=min(10000*lots,25000,cfg['per_lot']*lots,cfg['basket'])
+    if limits:
+        stage_cap=min(limits['stage'],m.get('partial_cap',limits['stage']))
     if m.get('live_entry') and staged>min(stage_cap,m['remaining'] or 0,m.get('funds') or 0):
         blocks.append('Intermediate hedge or single-wing risk exceeds LIVE allowance')
     if policy.get('basis')=='INR_PER_LOT':

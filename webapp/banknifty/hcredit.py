@@ -5,14 +5,16 @@ from statistics import median
 from .market import universe, require, RATE
 from .condor import sessions
 from .engine import evaluate
+from .hcredit_limits import HC_EXECUTION_MAX
 
 METHODS=('ATM fast credit','Premium equilibrium iron fly','Premium balance iron condor','OTM high credit')
 FUTURE_FLY=4
 EQUILIBRIUM_CONDOR,SPOT_CONDOR,FUTURE_CONDOR=5,6,7
 OFFSET_CONDORS=(EQUILIBRIUM_CONDOR,SPOT_CONDOR,FUTURE_CONDOR)
 LIVE_METHODS=METHODS+('Futures ATM iron fly','Equilibrium Iron Condor','Strict Spot OTM Iron Condor','Futures Iron Condor')
+MAX_LOSS_PER_LOT = HC_EXECUTION_MAX
 DEFAULT=dict(method=FUTURE_CONDOR,smart=False,timeout=10,hourly=True,width=600,offset=300,lots=1,horizon=20,calendar=False,minimum=20,
-             target=25,stop=30,days=10,credit=7000,loss=10000,pe=15000,ce=15000,
+             target=25,stop=30,days=10,credit=7000,loss=MAX_LOSS_PER_LOT,stage=50000,pe=15000,ce=15000,
              allocation=50,ratio=.75,excellent=3,good=5,acceptable=10,tolerance=50,centre=0)
 
 
@@ -32,7 +34,7 @@ def settings(raw):
         require(not p['centre'] and 100<=p['offset']<=600 and p['width']>=500,
                 'Offset condors require automatic centre, 100–600 offset and 500–1000 hedges.')
     require(20<=p['minimum'] and 0<p['stop']<=100 and 0<p['allocation']<=50 and p['ratio']>=.75
-            and 0<p['credit'] and 0<p['loss']<=10000 and 0<min(p['pe'],p['ce'])
+            and 0<p['credit'] and 0<p['loss']<=MAX_LOSS_PER_LOT and all(0<p[k]<=HC_EXECUTION_MAX for k in ('stage','pe','ce'))
             and 0<p['excellent']<p['good']<p['acceptable'],'Check risk limits or balance bands.')
     return p
 
@@ -293,7 +295,7 @@ def qualify(c,m,p):
         stage=max(c['sequence']['peak'],risk)
         if metrics['pop'] is None:
             blocks.append('Model POP unavailable')
-    if stage>min(c['stage_cap'],p['loss']*p['lots'],m.get('remaining') or 0):
+    if stage>min(p.get('stage',50000),c['stage_cap'],p['loss']*p['lots'],m.get('remaining') or 0):
         blocks.append('Staged debit or single-wing exposure exceeds allowance')
     if risk>min(p['loss']*p['lots'],c['budget']['basket_limit'],m.get('remaining') or 0):
         blocks.append('Conservative maximum loss exceeds allowance')
@@ -322,7 +324,8 @@ def qualify(c,m,p):
     touch=coverage(c.get('entry_sessions'),legs[1]['strike'],legs[3]['strike'])
     if p['method']==3 and (touch is None or touch<70):
         blocks.append('OTM High Credit requires verified 70% joint no-touch')
-    metrics['readiness']=risk_summary(c,p,net,risk,stage,sides,m.get('remaining'),m.get('funds'))
+    metrics['readiness']=risk_summary(c,p,net,risk,stage,sides,m.get('remaining'),m.get('funds'),
+                                      live=m.get('live_entry',False))
     c.update(pop=metrics['pop'],joint=touch,be_coverage=coverage(10,metrics['lower'],metrics['upper']),
              pop_model=dict(forward=model[0],iv=m['iv'],days=m['dte']) if model else None)
     c.update(hcredit=p,strategy_type=LIVE_METHODS[p['method']],stop=c['loss']*p['stop']/100,
@@ -333,12 +336,25 @@ def qualify(c,m,p):
     return c
 
 
-def risk_summary(c,p,net,loss,stage,sides,remaining=None,funds=None):
+def risk_summary(c,p,net,loss,stage,sides,remaining=None,funds=None,*,live=False):
     """Display only. A good ratio cannot authorize a trade or replace live checks."""
-    cap=min(c['stage_cap'],p['loss']*p['lots'])
+    cap=min(p.get('stage',50000),c['stage_cap'],p['loss']*p['lots'])
     if remaining is not None:
         cap=min(cap,max(0,remaining))
-    checks=[('Worst stage',stage,cap)]
+    guidance=[]
+    unavailable=False
+    if live:
+        for label,value,action in (
+            ('Portfolio / monthly risk capacity',remaining,'Reconcile positions and pending orders and check monthly limits.'),
+            ('Usable Kite funds',funds,'Refresh Kite funds and margin.')):
+            if value is None or value<=0:
+                unavailable |= value is None
+                status='unverified' if value is None else 'exhausted'
+                guidance.append(f'{label} {status}. {action}')
+        configured=c.get('configured_stage_cap',c['stage_cap'])
+        if configured>cap or unavailable:
+            guidance.append(f'Stage ceiling before account checks ₹{configured:,.2f}.')
+    checks=[] if unavailable else [('Worst stage',stage,cap)]
     for side in ('PE','CE'):
         limit=min(p[side.lower()],c['budget']['sides'][side]['limit'])
         checks.append((side+' standalone',sides[side],limit))
@@ -363,20 +379,25 @@ def risk_summary(c,p,net,loss,stage,sides,remaining=None,funds=None):
         issue(['ratio','target','stop'],f'Target ₹{net*p["target"]/100:,.2f} / stop ₹{loss*p["stop"]/100:,.2f} = {ratio:.3f} · minimum {p["ratio"]:g} · requires net ₹{required:,.2f}')
     for name,value in [('Worst stage',stage),('Expiry loss',loss)]:
         maximum('loss',name,value,p['loss']*lots)
+    maximum('stage','Worst stage',stage,p.get('stage',50000))
     for side,value in sides.items():
         maximum(side.lower(),side+' standalone',value,p[side.lower()])
     if c.get('margin') and funds is not None:
         maximum('allocation',f'Peak funding vs {p["allocation"]:g}% of ₹{funds:,.2f}',c['margin'],funds*p['allocation']/100)
     if c.get('equilibrium') and c['equilibrium']['imbalance']>p['acceptable']:
         issue(['acceptable'],f'Premium imbalance {c["equilibrium"]["imbalance"]:.2f}% exceeds {p["acceptable"]:g}%')
-    limits=[('Stage',stage,c['stage_cap']),('Expiry',loss,c['budget']['basket_limit'])]
+    limits=[('Stage',stage,configured if unavailable else c['stage_cap']),('Expiry',loss,c['budget']['basket_limit'])]
     limits.extend((side,sides[side],c['budget']['sides'][side]['limit']) for side in sides)
     for name,value,limit in limits:
         if value>limit:
             issue([],f'{name} ₹{value:,.2f} exceeds effective account or hard limit ₹{limit:,.2f}')
     if remaining is not None and stage>remaining and remaining<c['stage_cap']:
         issue([],f'Stage ₹{stage:,.2f} exceeds remaining portfolio capacity ₹{remaining:,.2f}')
+    if any(value>limit for _,value,limit in checks[:-1]) or stage>cap:
+        guidance.append('Use Smart Optimize to compare lower-risk baskets. Both wings and every execution stage must pass.')
     return dict(issues=issues,ratio=ratio,minimum=p['ratio'],stage_cap=cap,
+                side_caps={k:min(p[k.lower()],v['limit']) for k,v in c['budget']['sides'].items()},
+                stage_unavailable=unavailable,guidance=guidance,
                 excess=[f'{name} ₹{value:,.2f} exceeds ₹{limit:,.2f} by ₹{value-limit:,.2f}'
                         for name,value,limit in checks if value>limit+1e-7])
 
@@ -597,7 +618,11 @@ def position(row,book,now,entry,complete,net,spot,prices):
 def render(navigation,account,desk,**kwargs):
     from html import escape
     from pathlib import Path
-    return Path(__file__).with_suffix('.html').read_text(encoding='utf8').replace('@ACCOUNT@',escape(account)).encode()
+    from .ui import navigation_links, refresh_script, candle_script
+    page = Path(__file__).with_suffix('.html').read_text(encoding='utf8')
+    page = page.replace('@LOSS_MAX@', str(MAX_LOSS_PER_LOT))
+    page = page.replace('/* candle range */', candle_script())
+    return page.replace('/* session refresh */', refresh_script()).replace('@NAV@', navigation_links(navigation, 'bnf-hcredit')).replace('@ACCOUNT@', escape(account)).encode()
 
 
 
