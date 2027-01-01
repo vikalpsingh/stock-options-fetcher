@@ -37,7 +37,7 @@ def historical(kite, token, start, end, interval):
 def load_directional_context(kite, account, now, instruments, spot_quote, config, cache=None, mmi=None, market_session=None):
     cfg, now = settings(config), timestamp(now)
     if not cfg['enabled']:
-        result = unavailable(now, 'DTV disabled in NIFTY 2.0 configuration.')
+        result = unavailable(now, 'DTV disabled in NIFTY-Positions configuration.')
         result.update(ce_status='ALLOW', pe_status='ALLOW', market_regime='DISABLED')
         return result
     # Only a digest enters cache keys. Failed/expired sessions cannot reuse another session's data.

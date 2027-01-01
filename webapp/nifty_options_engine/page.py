@@ -59,7 +59,7 @@ def execute_action(path, form, account, db_path, config, context_loader, broker_
     if record.get('intraday_manual') and path in {'/nifty-2/start','/nifty-2/confirm-sell'}:
         raise PermissionError('Use the Intraday Basket Manager to confirm or resume this registered basket.')
     if record.get('kind') != 'BASKET':
-        raise PermissionError('This execution does not belong to NIFTY 2.0.')
+        raise PermissionError('This execution does not belong to NIFTY-Positions.')
     require_test_safe_execution(record['mode'], test_mode)
     tick = path == '/nifty-2/reconcile' and get('balance_tick') == 'yes'
     if tick and not record.get('balance_auto_until'):

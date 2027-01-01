@@ -5,10 +5,7 @@ from pathlib import Path
 
 from .index_spec import BANK, PLUS
 
-def navigation_links(navigation, active_route):
-    routes={'nifty-grow':'nifty-plus','place':'','order-management':'orders','nifty-income':'nifty-income/legacy'}
-    nav=''.join(f'<a href="/{escape(routes.get(k,k))}"'+(' aria-current="page"' if routes.get(k,k)==active_route else '')+'>'+escape(v)+'</a>' for k,v in navigation)
-    return nav
+from desk_theme import STYLE as DESK_STYLE, masthead, navigation_links
 
 
 def candle_script():
@@ -124,6 +121,15 @@ def render(navigation,account,desk=BANK,*,setup_test=False):
           <small>Auto compares PE and CE widths independently for maximum net premium. Separate wing settings lock that side.</small>
           <button id="generateCondor">''')
     if desk==PLUS:
+        from nifty_options_engine.payoff_chart import STYLE
+        anchor='<h3 id="modeHeading">'
+        page=page.replace('</head>',STYLE+'</head>').replace(anchor,"""
+        <div class="row"><h3>All Kite NIFTY options · Expiry payoff</h3>
+        <label>Position expiry<select id="kiteExpiry" disabled></select></label></div>
+        <small>Real account positions including manual trades, even in PAPER mode · Options only · Before fees · Refreshes every 30 seconds</small>
+        <div id="kiteAsOf" role="status"></div><div id="kiteCurve"></div>
+        """+anchor)
+        page=page.replace('@APP@','@APP@\n'+Path(__file__).with_name('plus_positions.js').read_text(encoding='utf8'))
         page=page.replace('<option value="5">5 sessions', '<option value="3">3 sessions</option><option value="5">5 sessions')
         page=page.replace('<option value="5" selected>5%</option>','<option value="5">5%</option>').replace('<option value="4">4%</option>','<option value="4" selected>4%</option>')
         page=page.replace('id="target" type="number" value="35"','id="target" type="number" value="55"')
@@ -176,6 +182,8 @@ def render(navigation,account,desk=BANK,*,setup_test=False):
         page = page.replace('@APP@', '@APP@\n'+candle_script())
         page = page.replace('<button id="refresh">', '<label>Auto refresh<select id="pageRefresh"></select></label><button id="refresh">', 1)
         page = page.replace('@APP@', '@APP@\n'+refresh_script()+'\n'+Path(__file__).with_name('bank_refresh.js').read_text(encoding='utf8'))
+    page = page.replace('</head><body><main ', DESK_STYLE + '</head><body>' + masthead(account) + '<main id="desk-content" ')
+    page = page.replace('<nav>@NAV@', '<nav id="desk-navigation" aria-label="Income Desk tabs">@NAV@')
     return (page.replace('@NAV@',nav).replace('@PANEL@',escape(panel,quote=True)).replace('@PROFILE@',escape(account))
             .replace('@APP@',Path(__file__).with_name('desk.js').read_text(encoding='utf-8-sig')
                      .replace('/banknifty/', '/'+desk.route+'/').replace('BANKNIFTY',desk.title)

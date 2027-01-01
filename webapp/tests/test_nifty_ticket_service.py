@@ -145,3 +145,44 @@ def test_skip_strategy_choice_is_explicit_and_scoped(market):
     from nifty_options_engine.ui import quick_pair_review_form
     html=quick_pair_review_form(selection)
     assert 'value="PE"' in html and 'value="CE"' in html and 'directional advice only' in html
+
+
+def test_nifty3_expired_trend_does_not_replace_account_or_spot_checks(market):
+    from nifty3.domain import execution_risk_config
+    selection, context, config = market
+    now = context['now']
+    context['market_session'] = dict(new_entries_allowed=True)
+    context['monthly'].update(loss_used=0, max_monthly_loss=10000, data_status='OK')
+    context['quotes']['NSE:NIFTY 50'] = dict(timestamp=now, last_price=context['spot'])
+    context['dtv']['valid_until'] = (now-timedelta(seconds=1)).isoformat()
+    assert not build_ticket(selection, context, config)['eligible']
+    policy = execution_risk_config(config, dict(execution_mode='LIVE'))
+    assert policy['nifty3_entry_age'] == 30
+    assert execution_risk_config(dict(config, max_quote_age_seconds=10), {})['nifty3_entry_age'] == 10
+    assert build_ticket(selection, context, policy)['eligible']
+    context['monthly']['loss_used'] = 10000
+    assert not build_ticket(selection, context, policy)['eligible']
+    context['monthly']['loss_used'] = 0
+    context['quotes']['NSE:NIFTY 50']['timestamp'] = now-timedelta(seconds=16)
+    assert not build_ticket(selection, context, policy)['eligible']
+    context['quotes']['NSE:NIFTY 50']['timestamp'] = now
+    context['dtv'].update(valid_until=now.isoformat(), pe_status='BLOCK')
+    assert not build_ticket(selection, context, policy)['eligible']
+
+
+def test_fixed_nifty3_limits_bound_unfilled_risk(tmp_path,market):
+    selection,context,config=market
+    ticket=build_ticket(selection,context,config)
+    for payload in ticket['order_payloads']:
+        payload['order_type']='LIMIT'
+    record=persist_review(tmp_path/'limits.db','A',ticket)
+    record.update(origin='NIFTY3',fixed_entry_limits=True)
+    context['quotes']['NFO:'+selection['hedge_pe']]['depth']['sell'][0]['price']+=1
+    assert approve_entry(record,context,config)['risk_status']=='PASS'
+    record['fixed_entry_limits']=False
+    with pytest.raises(PermissionError,match='Actual hedge cost'):
+        approve_entry(record,context,config)
+    record['fixed_entry_limits']=True
+    record['legs'][0].update(filled=65,average=35)
+    with pytest.raises(PermissionError,match='Actual hedge cost'):
+        approve_entry(record,context,config)

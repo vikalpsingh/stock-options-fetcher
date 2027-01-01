@@ -60,13 +60,34 @@ def funding(kite,pending,details=None):
         raw=kite.basket_order_margins(pending[:i])
         for k in ('initial','final'):
             value=finite(raw[k]['total'])
+            # Some hedge-only previews return a negative portfolio delta. For NHC
+            # require independent broker evidence and never spend the implied release.
+            if (k=='final' and value is not None and value<0 and i<len(pending)
+                    and details and details.get('policy',{}).get('nhc')
+                    and all(o['transaction_type']=='BUY' for o in pending[:i])):
+                standalone=kite.basket_order_margins(pending[:i],consider_positions=False)
+                amounts=[finite(standalone[t]['total']) for t in ('initial','final')]
+                require(all(v is not None and v>0 for v in amounts),'Unverified standalone hedge funding')
+                value=max(*amounts,sum(o['quantity']*o['price'] for o in pending[:i]))
+                details['standalone_hedge_check']=True
             require(value is not None and value>0,'Invalid staged margin')
-            if details is not None and i==len(pending) and k=="initial" and details.get('policy',{}).get('hcredit'):
+            if details is not None and i==len(pending) and k=="initial" and (details.get('policy',{}).get('hcredit') or details.get('policy',{}).get('nhc')):
                 details["initial_margin"]=value
             if details is not None and i==len(pending) and k=="final":
                 details["final_margin"]=value
             peak=max(peak,value)
     return peak
+
+
+def nhc_capacity(net,debits):
+    # Kite net already excludes utilised margin. Never add collateral again.
+    net,used=finite(net),finite(debits)
+    total=finite(net+used) if net is not None and used is not None else None
+    if total is None or total<=0:
+        return dict(used=used,total=total,cap=None,headroom=None)
+    used=max(0,used)
+    cap=total*.5
+    return dict(used=used,total=total,cap=cap,headroom=max(0,min(net,cap-used)))
 
 
 def gates(m,c):
@@ -82,18 +103,27 @@ def gates(m,c):
     configured=floor
     floor=max(configured,c['profit']-m['max_drop'])
     cash=m.get('cash')
+    capacity=(nhc_capacity(m['margin'],m.get('debits'))['headroom'] if 'nhc_limits' in m
+              else min(m['funds'] or 0,(m['margin'] or 0)*.5))
     peak=c.get('margin')
     remaining=m.get('remaining')
     def verdict(known,ok):
         return 'UNAVAILABLE' if not known else 'PASS' if ok else 'FAIL'
     checks=dict(otm=verdict(m['quality']=='LIVE',m.get('hcredit') or all(r['minimum']-1e-8<=r['actual']<=8+1e-8 for r in ranges.values())),
                 profit=verdict(target is not None,c['credit']>0 and (target or 0)>0 and floor>0 and c['profit']>=floor),
-                margin=verdict(all(v is not None for v in (peak,cash,m['margin'],m['funds'])),
-                               bool(peak and peak<=min(m['funds'] or 0,(m['margin'] or 0)*.5) and need<=(cash or 0))),
+                margin=verdict(all(v is not None for v in (peak,cash,m['margin'],m['funds'],capacity)),
+                               bool(peak and 0<peak<=(capacity or 0) and need<=(cash or 0))),
                 loss=verdict(remaining is not None,not c['budget']['blocks'] and
                              max(c['stage_loss'],c['loss'])<=min(c['stage_cap'],remaining or 0,m['partial_cap'])))
     for key,message in zip(checks,('Short outside configured OTM range','TARGET NOT FEASIBLE',
                                    'Peak margin or protective cash insufficient','Stage, wing or account loss limit exceeded')):
+        if key=='margin' and 'nhc_limits' in m and checks[key]=='FAIL':
+            # margin_check already reports the account-wide cap separately.
+            if need>cash:
+                c['blocks'].append('Insufficient protective cash for hedge premiums')
+            if peak and peak>m['margin']:
+                c['blocks'].append('Peak exceeds Kite available margin')
+            continue
         if checks[key]!='PASS':
             c['blocks'].append(message if checks[key]=='FAIL' else key.upper()+' unavailable')
     c['quick']=dict(version=6,configured_floor=configured,initial_net=c['profit'],partial_cap=m['partial_cap'],
@@ -179,8 +209,13 @@ def partial_funding(coord,row):
         snapshot.update(peak=funding(kite,orders),cash=finite(available.get('cash')),
                         usable=finite(available.get('live_balance')),collateral=finite(available.get('collateral')),
                         debits=finite((equity.get('utilised') or {}).get('debits')))
+        if row['preview'].get('policy',{}).get('nhc'):
+            snapshot.update(nhc_capacity(equity['net'],snapshot['debits']))
+            capacity=snapshot['headroom']
+        else:
+            capacity=min(snapshot['usable'],finite(equity['net'])*.5)
         require(equity['enabled'] is True and snapshot['peak']>0 and
-                snapshot['peak']<=min(snapshot['usable'],finite(equity['net'])*.5,row['approval_v6']['peak'])
+                snapshot['peak']<=min(capacity,row['approval_v6']['peak'])
                 and premium<=min(snapshot['cash'],snapshot['usable']),'Funding unavailable')
     except Exception:
         row['entry_stop']='ENTRY INCOMPLETE · Partial-fill funding unavailable or exceeded'

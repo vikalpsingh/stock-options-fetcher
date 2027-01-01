@@ -72,6 +72,9 @@ def frames(kite,token,now,cache,bank=False,week_chart=False):
             stats=indicators(raw,now,minutes if frame!='day' else 960)['values']
             for r,a,b,c in zip(bars,ema(closes,20),ema(closes,50),ema(closes,200)):
                 r.update(e20=a,e50=b,e200=c)
+            if week_chart:
+                for bar,value in zip(bars,ema(closes,10)):
+                    bar['e10']=value
             stats.update(series['indicators'],EMA50=bars[-1]['e50'],ER5=efficiency(closes,len(closes)-1,5))
             gap=(stats.get('plus_di') or 0)-(stats.get('minus_di') or 0)
             bias='BULL' if gap>0 and closes[-1]>bars[-1]['e20'] else 'BEAR' if gap<0 and closes[-1]<bars[-1]['e20'] else 'MIXED'
@@ -137,7 +140,7 @@ def test_basket_marks(kite, master, symbols, desk, clock):
     return dict(marks=marks,checked=now.isoformat(),regular=regular)
 
 
-def market(kite,master,expiry,cache,clock,desk=BANK,weight_source=None,*,include_long=False,week_chart=False):
+def market(kite,master,expiry,cache,clock,desk=BANK,weight_source=None,*,include_long=False,week_chart=False,refresh_safe=False,deep_buy=False):
     now=clock()
     dates,expiry,options,futures=universe(master,now.date(),expiry,desk)
     anchor=kite.quote([desk.spot]).get(desk.spot,{})
@@ -180,6 +183,35 @@ def market(kite,master,expiry,cache,clock,desk=BANK,weight_source=None,*,include
     if positions:
         keys.extend('NFO:'+r['tradingsymbol'] for r in master if r.get('name') in ('NIFTY','BANKNIFTY') and r.get('instrument_type')=='FUT')
     book=quotes(kite,keys)
+    repeated={}
+    if refresh_safe and desk==BANK:
+        from .hcredit import safe_condor_keys
+        spot=finite((book.get(desk.spot) or {}).get('last_price'))
+        if spot and spot>0:
+            targets=set(safe_condor_keys(spot))
+            retry=[]
+            at=clock()
+            for r in options:
+                if (r['strike'],r['instrument_type']) not in targets:
+                    continue
+                key='NFO:'+r['tradingsymbol']
+                raw=book.get(key) or {}
+                try:
+                    _,_,stamp,_=midpoint(raw,at,True)
+                    if -1<=(at-stamp).total_seconds()<=5 and (finite(raw.get('last_price')) or 0)>0:
+                        continue
+                except (KeyError,IndexError,TypeError,ValueError):
+                    pass
+                retry.append(key)
+            if retry:
+                # One read-only retry, without merging old depth into a new packet.
+                started=clock()
+                refreshed=quotes(kite,retry)
+                if deep_buy:
+                    for key in retry:
+                        if key in refreshed and key in book:
+                            repeated[key]=(book[key],started)
+                book.update(refreshed)
     now=clock()
     session=get_nse_market_session(now)
     live=session['regular_session_open']
@@ -223,9 +255,24 @@ def market(kite,master,expiry,cache,clock,desk=BANK,weight_source=None,*,include
             item['last_trade']=str(raw.get('last_trade_time') or raw.get('timestamp') or '')
         chain[symbol]=item
         try:
-            bid,ask,at,_=midpoint(raw,now,live)
+            key='NFO:'+symbol
+            delayed=False
+            if live and key in repeated and item['age'] is not None and item['age']>5 and (
+                    r['strike'],r['instrument_type']) in safe_condor_keys(spot)[::2]:
+                prior,started=repeated[key]
+                # Explicit SAFE BUY exception. Repeated reads do not prove
+                # liquidity. Preserve exchange time and cap the LIMIT at ask.
+                _,old_ask,old_at,_=midpoint(prior,now,False)
+                bid,ask,at,_=midpoint(raw,now,False)
+                delayed=(old_at.date()==at.date()==now.date() and old_at<=at and
+                         0<=(now-started).total_seconds()<=5 and old_ask==ask and
+                         all((finite(q['depth']['sell'][0]['quantity']) or 0)>1000 for q in (prior,raw)))
+                if delayed:
+                    item['deep_checked_at']=started.isoformat()
+            if not delayed:
+                bid,ask,at,_=midpoint(raw,now,live)
             item.update(bid=bid,ask=ask,bid_qty=raw['depth']['buy'][0]['quantity'],ask_qty=raw['depth']['sell'][0]['quantity'])
-            if forward and abs((at-timestamp(forward['asof'])).total_seconds())<=15:
+            if forward and abs(((now if delayed else at)-timestamp(forward['asof'])).total_seconds())<=15:
                 greeks=analytics(forward['price'],r['strike'],years,RATE,bid,ask,r['instrument_type'])
                 item.update(iv=greeks['iv_pct'],delta=greeks['forward_delta'])
                 item.update({k:greeks.get(k) for k in ('gamma','theta_per_day','vega_per_pp')})

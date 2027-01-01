@@ -8,10 +8,10 @@ const bars=[
  {time:3,open:106,low:100,high:109,close:107}
 ];
 const elements={};
-const $=id=>elements[id]??={selectedOptions:[{text:'5m'}],replaceChildren(){},insertAdjacentHTML(){}};
+const $=id=>elements[id]??={selectedOptions:[{text:'5m'}],replaceChildren(){},insertAdjacentHTML(){},setAttribute(){}};
 const data={bars,spot:105,future_fly:{},frames:{},balance:{atm:105}};
-const ctx={data,$,curve(){},n:String,rs:String,esc:String,chosen:7};
-vm.runInNewContext(bounds+hc.slice(hc.indexOf('function chart(c)'),hc.indexOf('function legs(c)')),ctx);
+const ctx={data,$,expanded:()=>false,curve(){},n:String,rs:String,esc:String,chosen:7};
+vm.runInNewContext(bounds+hc.slice(hc.indexOf('const emaColors='),hc.indexOf('const expanded='))+hc.slice(hc.indexOf('function chart(c)'),hc.indexOf('function legs(c)')),ctx);
 assert.equal(ctx.candleRange([]),null);
 const flat=ctx.candleRange([{low:100,high:100}]);
 assert(flat.lo<100&&flat.hi>100);

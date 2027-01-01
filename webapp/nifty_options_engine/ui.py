@@ -272,7 +272,7 @@ def active_positions_section(data):
                 dialogs += f'<a class="desk-tab" href="{e(url)}">{e(label)} — legacy review</a>'
             dialogs += '<a class="desk-tab" href="/positions">Close position — Position screen</a></div><p>These are actual broker positions, including when new-trade mode is PAPER. Legacy management requires its own LIVE review and confirmation.</p>'
         if not linked:
-            dialogs += '<p>No NIFTY 2.0 execution record is linked. Use the existing management screens above; no order is sent by opening them.</p>' 
+            dialogs += '<p>No NIFTY-Positions execution record is linked. Use the existing management screens above; no order is sent by opening them.</p>'
         dialogs += '<p>Opening-order proceeds are cash flow, not realised profit. Closing P&amp;L uses entry cost and confirmed exit fills.</p></article>'
     result += '</tbody></table></div><div id="payoff-details"></div>' + payoff_script
     if not positions:
@@ -342,10 +342,7 @@ def spread_comparison(side, rows, selection, context):
     return result+'</tbody></table></div>'+f'<button type="button" data-pair-toggle="pair-table-{e(side)}" aria-controls="pair-table-{e(side)}" aria-expanded="false">Show more · all {e(side)} options</button>'
 
 
-def desk_header(account, tabs, active_tab="nifty-2"):
-    routes = {'place':'/', 'order-management':'/orders', 'nifty-income':'/nifty-income/legacy'}
-    links = ''.join(f'<a class="desk-tab {"active" if key==active_tab else ""}" data-tab="{e(key)}" href="{e(routes.get(key,"/"+key))}"'+(' aria-current="page"' if key==active_tab else '')+f'>{e(label)}</a>' for key,label in tabs)
-    return ('<header class="desk-header"><div class="desk-header-inner"><div class="desk-brand"><div class="desk-mark">विकल्प</div><div><h1>Income Desk</h1><p>Wheel income, positions, ETF actions, and calm execution.</p><div class="desk-profile">Kite profile: <strong>'+e(account)+'</strong></div></div></div><div class="desk-blessing">ॐ | Jai Sri Ram | Jai Laxmi Mata</div><p class="desk-quote">&quot;Trade money for time, not time for money. You’re going to run out of time first.&quot; <strong>— Naval</strong></p></div></header><main><nav class="desk-tabs" aria-label="Income Desk tabs">'+links+'</nav>')
+from desk_theme import desk_header
 
 
 def render_page(data=None, error='', message='', review=None, test_mode=False, account_name='', navigation=None):
@@ -407,7 +404,7 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
         body += market_html
         body += active_positions_section(data)
         body += '<p class="nifty-section-hint">More tools &amp; analysis · expand a section when needed</p>'
-        body += '<details class="nifty-page-section"><summary>Current NIFTY 2.0 decision<span>Market outlook and suggested trades</span></summary>'+render_ai_advisor(selection)+'</details>'
+        body += '<details class="nifty-page-section"><summary>Current NIFTY-Positions decision<span>Market outlook and suggested trades</span></summary>'+render_ai_advisor(selection)+'</details>'
         if intraday_html:
             body += '<details class="nifty-page-section"><summary>Intraday Basket Manager<span>Basket registration and monitoring</span></summary>'+intraday_html+'</details>'
         body += '<details class="nifty-page-section"><summary>New protected trade<span>Contracts and pair reviews</span></summary><section><h2>New protected trade</h2><p><strong>NIFTY expiry: Tuesday (previous trading day on a holiday).</strong> New positions require at least 20 calendar days to the broker-listed expiry; next week is usually ineligible. Entries are available throughout the verified exchange session, subject to PE/CE permissions and risk checks.</p><p>Choose contracts, refresh the preview, then save a review. Changing a ticket requires a new review.</p><form method="post" action="/nifty-2/preview"><div class="fields">'
@@ -546,7 +543,7 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
             body += '</article>'
             if compact_spread:
                 body += '</details>'
-        body += '</section></details><details class="nifty-page-section"><summary>Monthly performance<span>Realised results and strategy history</span></summary><section><h2>Monthly performance</h2><p>Saved NIFTY 2.0 strategy ledger only; not the complete broker account. PAPER fees are simulated as zero. Unknown LIVE charges remain unknown. Incomplete-entry cleanup P&amp;L is included, but these attempts are excluded from completed-spread win rates and scaling samples.</p>'
+        body += '</section></details><details class="nifty-page-section"><summary>Monthly performance<span>Realised results and strategy history</span></summary><section><h2>Monthly performance</h2><p>Saved NIFTY-Positions strategy ledger only; not the complete broker account. PAPER fees are simulated as zero. Unknown LIVE charges remain unknown. Incomplete-entry cleanup P&amp;L is included, but these attempts are excluded from completed-spread win rates and scaling samples.</p>'
         body += f'<form method="get" action="/nifty-2"><label>Month<input type="month" name="month" value="{e(analytics["month"])}" required></label><input type="hidden" name="mode" value="{e(selection["mode"])}"><button>Show month</button></form><div class="metrics">'
         for label, key in [('Realised gross','realised_gross'),('Charges','fees'),('Realised net','realised_net'),('Current open MTM','open_mtm'),('Total net','total_net')]:
             body += card(label,money(analytics[key]))
@@ -560,7 +557,7 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
             body += f'<tr><td>{e(day["day"])}</td><td>{money(day["gross"])}</td><td>{money(day["known_fees"])}</td><td>{money(day["net"])}</td></tr>'
         body += '</table></section>'
         body += '</details><details class="nifty-page-section"><summary>LIVE permission<span>Entry permissions and acknowledgement</span></summary><section><h2>LIVE permission</h2><p>Default is disabled. Enable only to allow reviewed real LIMIT orders. Kite Setup live acknowledgement and all risk checks must also pass. Localhost TEST never sends LIVE orders.</p><form method="post" action="/nifty-2/live-settings">'
-        body += f'<label class="ack"><input type="checkbox" name="live_enabled" value="yes" {"checked" if data["config"]["live_enabled"] else ""}> Enable Nifty Income LIVE entries</label>'
+        body += f'<label class="ack"><input type="checkbox" name="live_enabled" value="yes" {"checked" if data["config"]["live_enabled"] else ""}> Enable NIFTY-Positions LIVE entries</label>'
         body += '<label class="ack"><input type="checkbox" name="settings_ack" value="yes" required> I confirm this permission change.</label><button>Save LIVE permission</button></form></section></details>'
     target = data.get('open_execution', '')
     popup_error = f'<p role="alert" class="error">{e(error)}</p>' if error else ''
@@ -573,7 +570,7 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
         blocked += quick_pair_review_form(data.get('selection') or {})
         blocked += nearer_liquidity_form(data)
     body += f'<dialog id="order-ticket" aria-labelledby="ticket-title" data-auto="{str(bool(data.get("open_ticket"))).lower()}" data-execution="{e(target)}"><header><h2 id="ticket-title">NIFTY Order Ticket</h2><button type="button" id="close-ticket" aria-label="Close ticket">×</button></header>{context_panel("NIFTY")}{popup_error}{blocked}<div id="ticket-content"></div><footer class="ticket-footer"><button type="button" id="ticket-cancel">Cancel</button><button type="button" id="ticket-refresh">Refresh details</button><button type="button" id="ticket-review">Review &amp; Start 10s</button><button type="button" id="ticket-go" disabled>GO</button></footer></dialog>'
-    return ('''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Nifty 2.0 · Income Desk</title><style>
+    return ('''<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>NIFTY-Positions · Income Desk</title><style>
 
 .nifty-section-hint{font-size:12px;font-weight:600;color:#526b78;margin:18px 0 8px}
 .nifty-page-section{margin:10px 0;border:1px solid #cddfe3;border-radius:12px;background:#fff;overflow:hidden}
@@ -663,7 +660,7 @@ def render_page(data=None, error='', message='', review=None, test_mode=False, a
 @media(max-width:540px){.nifty-discipline .execution-discipline{grid-template-columns:minmax(0,1fr)}}
 .nifty-discipline .discipline-card:first-child{outline:1px solid var(--edge)}@media(prefers-reduced-motion:no-preference){.nifty-discipline .discipline-card{animation:discipline-arrive .55s ease-out both}.nifty-discipline .discipline-card:nth-child(2){animation-delay:.08s}.nifty-discipline .discipline-card:nth-child(3){animation-delay:.16s}.nifty-discipline .discipline-card:nth-child(4){animation-delay:.24s}@keyframes discipline-arrive{from{opacity:.65;transform:translateY(4px)}to{opacity:1;transform:none}}}</style></head><body>'''
         + desk_header(account, navigation if navigation is not None else [('home','Home'),('trade','TRADE'),('nifty-2','NIFTY'),('kite-setup','Kite Setup')])
-        + f'<h1 class="page-title">Nifty Income</h1><p class="page-subtitle">Protected execution &amp; strategy analytics · Profile {e(account)}'+(' · localhost TEST' if test_mode else '')+'</p>'
+        + f'<h1 class="page-title">NIFTY-Positions</h1><p class="page-subtitle">Protected execution &amp; strategy analytics · Profile {e(account)}'+(' · localhost TEST' if test_mode else '')+'</p>'
         + (f'<div role="alert" class="error">{e(error)}</div>' if error else '')
         + (f'<p role="status">{e(message)}</p>' if message else '') + body
         + '''</main><script>

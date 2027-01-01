@@ -13,11 +13,24 @@ def dispatch(repo,account,action,body,now,kite_factory,master_loader,context_loa
     if action=='performance':
         from .performance import account_report
         return account_report(repo.path,account,repo.state(account)['config']['execution_mode'])
-    if action in {'config','generate','preview','place','close','disable','execution-status','execution-continue','test-rejection','review-start','review-prices'}:
+    if action in {'config','generate','preview','place','close','close-review','close-status','disable','stop-and-clean','execution-stop','release-empty','execution-status','execution-continue','test-rejection','review-start','review-prices'}:
         repo.authorize(account,body.get('csrf'))
+    if action=='stop-and-clean':
+        from .entry_stop import stop_all
+        if body.get('confirmation') is not True:
+            raise PermissionError('Confirm stopping all entries for this profile')
+        return stop_all(repo,account,now)
+    if action in {'execution-stop','release-empty'}:
+        from .entry_stop import stop,release_empty
+        if body.get('confirmation') is not True:
+            raise PermissionError('Confirm the basket action')
+        return stop(repo,account,body,now) if action=='execution-stop' else release_empty(repo,account,body,now,kite_factory)
     if action in {'review-start','review-prices'}:
-        from .review import dispatch_review
-        return dispatch_review(repo,account,action,body,now,master_loader,context_loader,risk_config,kite_factory)
+        from .review import dispatch_review, ReservationConflict
+        try:
+            return dispatch_review(repo,account,action,body,now,master_loader,context_loader,risk_config,kite_factory)
+        except ReservationConflict as exc:
+            return dict(started=False,conflict=exc.conflict)
     if action=='execution-continue':
         from trade_protected_execution import ProtectedExecutionRepository
         from .execution import owned,advance,status
@@ -30,6 +43,8 @@ def dispatch(repo,account,action,body,now,kite_factory,master_loader,context_loa
             raise PermissionError('Existing confirmed basket consent required')
         if record['mode']!='LIVE' or not record.get('strategy_id'):
             raise PermissionError('A registered LIVE execution is required')
+        if record.get('exit_legs') or record['state']=='CLOSED':
+            raise PermissionError('Exit already started. Use basket exit status.')
         master=master_loader()
         from .submission import validator_for
         validate=validator_for(repo,account,master,context_loader,risk_config,now,kite_factory())
@@ -61,6 +76,15 @@ def dispatch(repo,account,action,body,now,kite_factory,master_loader,context_loa
         record=owned(executions,account,str(body.get('execution_id') or ''))
         if record['mode']!='LIVE':
             raise PermissionError('PAPER fill simulator is not integrated')
+        if record['state']=='REVIEW':
+            from .execution import status
+            from .review import reserved_basket
+            result=status(record)
+            conflict=reserved_basket(repo,account,dict(legs=[dict(symbol=l['contract']) for l in result['legs']]))
+            result.update(can_continue=False,can_resume_hedges=False,conflict=conflict,
+                          note='No order submitted. '+(conflict['message'] if conflict else
+                               'Stop this review and generate a new basket.'))
+            return result
         # This endpoint only reads orders/trades; it cannot continue entry or modify.
         broker=KiteBrokerAdapter(kite_factory(),paper_trading=False,account_id=account)
         result=refresh_status(executions,account,record['id'],broker)
@@ -76,10 +100,11 @@ def dispatch(repo,account,action,body,now,kite_factory,master_loader,context_loa
         return place(repo,account,body,now,kite_factory,master_loader,context_loader,risk_config)
     if action=='disable':
         return dict(config=repo.save_config(account,{**repo.state(account)['config'],'entries_enabled':False}))
-    if action=='close':
-        raise PermissionError('NIFTY 3.0 execution is not activated. No order was submitted.')
+    if action in {'close','close-review','close-status'}:
+        from .manual_exit import close
+        return close(repo,account,action,body,kite_factory,master_loader,context_loader)
     if action=='expiries':return dict(expiries=expiries(master_loader(),now,repo.state(account)['config']['min_dte']))
-    if action not in {'generate','preview'}:raise ValueError('Unknown NIFTY 3.0 operation')
+    if action not in {'generate','preview'}:raise ValueError('Unknown NIFTY-Research operation')
     config=configuration(body.get('config') or repo.state(account)['config'],now)
     kite=kite_factory();master=master_loader()
     from .spot import fetch_spot

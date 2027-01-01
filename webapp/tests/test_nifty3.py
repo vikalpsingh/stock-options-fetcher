@@ -90,7 +90,9 @@ def test_strict_preview_enforces_depth_margin_and_net_loss(monkeypatch):
 
 def test_ui_has_no_enabled_execution_controls():
     from nifty3.ui import render
-    html=render([('nifty3','NIFTY 3.0')]).decode()
+    html=render([('nifty3','NIFTY-Research')]).decode()
+    assert '<title>NIFTY-Research</title>' in html
+    assert '<h1>NIFTY-Research · Basket execution</h1>' in html
     assert 'id="place-basket" disabled' in html and 'Start 10-second countdown' in html
     assert 'textContent' in html and 'csrf:state.csrf' in html
 
@@ -159,3 +161,16 @@ def test_preview_refresh_has_new_id_and_exact_30_second_lifetime(tmp_path,sessio
     with pytest.raises(ValueError,match='expired'):
         repo.get_preview('a',first['preview_id'],NOW+timedelta(seconds=30))
     assert repo.get_preview('a',fresh['preview_id'],NOW+timedelta(seconds=32))['preview_id']==fresh['preview_id']
+
+
+def test_nifty3_exchange_clock_skew(monkeypatch):
+    from nifty3.spot import receipt_time
+    from app_time import is_quote_fresh
+    times = iter([NOW, NOW+timedelta(milliseconds=35)])
+    waits = []
+    monkeypatch.setattr('time.sleep', waits.append)
+    quotes = {'leg': dict(timestamp=NOW+timedelta(milliseconds=28))}
+    actual = receipt_time(quotes, ['leg'], lambda: next(times))
+    assert len(waits)==1 and is_quote_fresh(quotes['leg'], 15, actual)
+    quotes['leg']['timestamp'] = NOW+timedelta(seconds=5)
+    assert receipt_time(quotes, ['leg'], lambda: NOW)==NOW and len(waits)==1

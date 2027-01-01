@@ -13,7 +13,7 @@ DEFAULTS=dict(min_dte=20,portfolio_loss_cap=60000.,min_net_credit=2000.,max_loss
 
 def configuration(raw=None, now=None):
     raw=raw or {}
-    if set(raw)-set(DEFAULTS):raise ValueError('Unknown NIFTY 3.0 setting')
+    if set(raw)-set(DEFAULTS):raise ValueError('Unknown NIFTY-Research setting')
     c={**DEFAULTS,**raw}
     if c['strike_selection'] not in {'FIXED_OTM','TREND_ADJUSTED','VOLATILITY_ADAPTIVE'}:raise ValueError('Invalid strike selection mode')
     if isinstance(c['adjustment_factor'],bool) or float(c['adjustment_factor']) not in {.05,.10,.15}:raise ValueError('Choose 5%, 10% or 15% adjustment factor')
@@ -113,11 +113,12 @@ def preview(basket,context,risk_config):
         if basket['config']['strike_selection']=='VOLATILITY_ADAPTIVE' and basket['config']['execution_mode']=='PAPER' else risk_config)
     reasons=[r['name']+': '+r['reason'] for r in ticket['checks'] if r['status']=='BLOCK']
     now=to_ist(context['now']);quotes=context['quotes'];credit=0.;legs=[]
+    age_limit=risk_config['nifty3_entry_age']
     closed=context.get('market_session',{}).get('status')=='MARKET_CLOSED'
     indicative=closed;prices_complete=True
     for leg in basket['legs']:
         q=quotes.get('NFO:'+leg['symbol'],{});depth=depth_limit(q,leg['side'],leg['quantity'])
-        if not closed and not is_quote_fresh(q,15,now):reasons.append(leg['symbol']+': quote older than 15 seconds or missing timestamp')
+        if not closed and not is_quote_fresh(q,age_limit,now):reasons.append(leg['symbol']+f': quote older than {age_limit} seconds or missing timestamp')
         if depth['shortfall'] or not depth['limit']:reasons.append(leg['symbol']+': insufficient executable depth')
         price=depth['limit']
         basis='QUOTED_DEPTH'
@@ -170,7 +171,10 @@ def preview(basket,context,risk_config):
         if all(p is not None for p in probabilities):pop=max(0,min(100,sum(probabilities)-(100 if len(probabilities)==2 else 0)))
     from .direction import suggestion
     direction=suggestion(context.get('dtv'), context.get('market_session'), context['now'])
-    return {**basket,'directional_guidance':direction,'legs':legs,'gross_credit':credit if prices_complete else None,'estimated_costs':costs,'net_credit':net,
+    from .cmp_entry import terms
+    cmp_terms=terms(basket['config'], legs, maximum, exposure, None if current is None else cap-float(current), basket['target'])
+    return {**basket,'cmp_terms':cmp_terms,'directional_guidance':direction,'entry_quote_seconds':age_limit,
+        'trend_advisory':any(r['name'].startswith('Directional Trend Veto ') and r['status']=='WARNING' for r in ticket['checks']),'legs':legs,'gross_credit':credit if prices_complete else None,'estimated_costs':costs,'net_credit':net,
         'maximum_profit':net,'pop_pct':pop,'breakevens':breakevens,
         'pop_basis':'Expiry-only lognormal estimate using India VIX as a constant volatility proxy, 6.5% rate, net-credit breakevens; not intraday target probability or historical win rate.',
         'valuation_status':'MARKET CLOSED — INDICATIVE LAST AVAILABLE PRICES' if indicative else 'CURRENT QUOTED DEPTH',
@@ -188,4 +192,7 @@ def execution_risk_config(base, settings):
     c=configuration(settings)
     return {**base,'max_total_nifty_defined_loss_inr':c['portfolio_loss_cap'],
             'nifty3_otm_points':c['otm_points'],'nifty3_otm_pct':c['min_otm_pct'],
-            'nifty3_min_dte':c['min_dte']}
+            'nifty3_min_dte':c['min_dte'],
+            # LIVE reloads the selected book before margin calculation. A wider
+            # window tolerates slower updates but can expose older resting depth.
+            'nifty3_entry_age':min(30 if c['execution_mode']=='LIVE' else 15,base.get('max_quote_age_seconds',120))}

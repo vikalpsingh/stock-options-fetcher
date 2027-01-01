@@ -19,3 +19,15 @@ def fetch_spot(kite,now,session):
     age=get_quote_age_seconds(quote,received)
     detail='missing or invalid broker timestamp' if age is None else f'quote age {age:.1f}s'
     raise ValueError('NIFTY spot requires a timestamp within 15 seconds after fresh Kite retry: '+detail+'. Check Kite market data and server IST clock; no order sent.')
+
+
+def receipt_time(quotes, keys, clock):
+    # Wait out subsecond exchange clock skew without rewriting broker timestamps.
+    from time import sleep
+    now = clock()
+    ages = [get_quote_age_seconds(quotes.get(key) or {}, now) for key in keys]
+    delay = max((-age for age in ages if age is not None and -MAX_FUTURE_SKEW_SECONDS <= age < 0), default=0)
+    if delay:
+        sleep(delay + .005)
+        now = clock()
+    return now

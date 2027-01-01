@@ -195,12 +195,12 @@ def active_assessment(row,book,m,now,points,shock):
     return dict(action=action,stress=test)
 
 
-def assess(m,report,p,raw,kite,book,cache,now,active):
+def assess(m,report,p,raw,kite,book,cache,now,active,*,spot_key=SPOT):
     cfg = settings(raw)
     session = m['session']
     live = bool(session['regular_session_open'] and m['quality']=='LIVE' and not m.get('research'))
     now = now.astimezone(IST)
-    q = book.get(SPOT,{})
+    q = book.get(spot_key,{})
     ohlc = q.get('ohlc') or {}
     close,op = ohlc.get('close'),ohlc.get('open')
     day = now.date()

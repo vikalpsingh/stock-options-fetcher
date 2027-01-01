@@ -123,7 +123,11 @@ def time_policy(row):
     from .strategy import exit_limits
     c=row['preview']
     minutes,days=exit_limits(c)
-    return dict(holding=c['policy']['holding'],minutes=minutes,days=days,hold_sessions=c['hcredit']['days'])
+    timing=dict(holding=c['policy']['holding'],minutes=minutes,days=days,hold_sessions=c['hcredit']['days'])
+    if c['policy'].get('nhc'):
+        # Never chase exit prices beyond visible depth without a fresh operator review.
+        timing.update(extra_ticks=0,retries=0,timeout=60)
+    return timing
 
 
 def authorized(row):
@@ -141,7 +145,7 @@ def authorize(repo,request,now,mode,coord=None):
     """Compare both consent revision and execution version. Never trust browser thresholds."""
     require(isinstance(request,dict) and request.get('ack') is True and request.get('mode')==mode
             and type(request.get('enabled')) is bool,'Confirm the selected basket and mode.')
-    row=repo.get(repo.owner,request.get('id'))
+    row=repo.owned(request.get('id')) if mode=='LIVE' and hasattr(repo,'owned') else repo.get(repo.owner,request.get('id'))
     require(row and row['mode']==mode and row['preview'].get('hcredit')
             and row['preview']['expiry']==request.get('expiry') and row['state'] not in ('REVIEW','CLOSED')
             and not row.get('exit_reason') and not row.get('exit_legs'),'Basket changed or exit already requested.')
@@ -203,10 +207,10 @@ def evaluate_exit(repo,row,value,now,session,server_tick):
         elif row.get('hc_fault'):
             updates['hc_fault']=None
         reason=auto_close_reason(row,value,a,row['mode'])
-        if a['time'] and cutoff(row,value,now,session):
+        if a['time'] and (fresh or not row['preview']['policy'].get('nhc')) and cutoff(row,value,now,session):
             reason=reason or 'TIME_EXIT'
         if reason:
-            updates.update(exit_reason=reason,background_exit=True,hc_auto_cmp=True,hc_depth=False,
+            updates.update(exit_reason=reason,background_exit=True,hc_auto_cmp=not bool(row['preview']['policy'].get('nhc')),hc_depth=False,
                            hc_approved=None,trigger_net=value['net'],trigger_at=now.isoformat(),
                            hc_trigger_version=a['version'])
     if not updates:

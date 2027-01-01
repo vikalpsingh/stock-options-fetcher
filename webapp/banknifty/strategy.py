@@ -98,7 +98,12 @@ def preferences(repo,save=None):
 def budgets(m,legs,lots,cfg,loss,profit,*,hc_limits=None):
     """Equal fee allocation per wing. Each leg contributes its own slippage."""
     allowance=m.get('remaining')
-    hard=min(cfg['per_lot'],10000)*lots
+    # Only server-selected NIFTY-HCredit can use a higher saved account cap.
+    # Standalone and intermediate losses may exceed final basket loss. Each
+    # stays bounded by the saved NIFTY limits, shared capital and 25k ceiling.
+    nh=m.get('nhc_limits') if m.get('underlying')=='NIFTY' and m.get('hcredit') else None
+    per_lot=min(cfg['per_lot'],nh['loss'] if nh else 10000)
+    hard=per_lot*lots
     basket=min(cfg['basket'],hard,25000)
     if allowance is not None:
         basket=min(basket,allowance)
@@ -117,6 +122,12 @@ def budgets(m,legs,lots,cfg,loss,profit,*,hc_limits=None):
         require(modeled>0,kind+' spread prices inconsistent with width.')
         requested=cfg[kind.lower()]
         limit=min(requested,basket)
+        if nh:
+            requested=min(requested,nh[kind.lower()]*lots)
+            limit=min(requested,cfg['per_lot']*lots,cfg['basket'],25000)
+            # Unknown capacity is blocked separately, never report a fictitious zero wing limit.
+            if allowance is not None:
+                limit=min(limit,allowance)
         if hc_limits:
             requested=hc_limits[kind.lower()]
             limit=min(requested,allowance) if allowance is not None else requested
@@ -129,7 +140,7 @@ def budgets(m,legs,lots,cfg,loss,profit,*,hc_limits=None):
     if loss>basket+1e-7:
         blocks.append(f'Basket RISK LIMIT EXCEEDED by ₹{loss-basket:,.2f} (effective ₹{basket:,.2f})')
     debit=cfg['exit_debit']
-    return dict(sides=sides,basket_limit=basket,requested=cfg,per_lot=min(cfg['per_lot'],10000),
+    return dict(sides=sides,basket_limit=basket,requested=cfg,per_lot=per_lot,
                 early_profit=None if debit is None else profit-debit*legs[0]['quantity'],
                 feasible_7000=profit>=7000,blocks=blocks)
 
@@ -233,6 +244,8 @@ def configured(m,policy,side,search=False,spreads_only=False,*,stream_premium=Fa
 
 
 def exit_limits(candidate):
+    if candidate.get("underlying")=="NIFTY" and candidate["policy"].get("nhc"):
+        return 20,8
     # Authorised exits can be scheduled earlier, never later than the existing cutoffs.
     if candidate.get('underlying')=='NIFTY' and candidate['policy'].get('positional'):
         cfg=candidate['policy']['risk']

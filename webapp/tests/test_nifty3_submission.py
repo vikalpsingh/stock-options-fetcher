@@ -15,7 +15,7 @@ def prepared(tmp_path,market,monkeypatch):
     repo=Repository(executions.path);repo.initialize('A')
     repo.save_config('A',{'execution_mode':'LIVE'})
     ticket=deepcopy(row['preview']);ticket.update(mode='LIVE',eligible=True)
-    legs=[dict(symbol=p['tradingsymbol'],side=p['transaction_type'],limit=p['price']) for p in ticket['order_payloads']]
+    legs=[dict(symbol=p['tradingsymbol'],side=p['transaction_type'],quantity=p['quantity'],limit=p['price']) for p in ticket['order_payloads']]
     saved=repo.save_preview('A',dict(config={'execution_mode':'LIVE'},selection={},legs=legs,
                         risk_eligible=True,maximum_loss=ticket['max_loss']),now-timedelta(seconds=11))
     monkeypatch.setattr(submission,'preview',lambda *a:dict(risk_eligible=True,legs=legs))
@@ -103,3 +103,31 @@ def test_status_route_syncs_reconciled_fills(tmp_path,market,monkeypatch):
     assert len(synced)==1
     assert any(l['filled']>0 and l['trades'] for l in synced[0]['legs'])
     assert not response['all_filled'] and len(broker.orders)==2
+
+
+def test_review_keeps_strikes_and_prices_when_market_moves(tmp_path,market,monkeypatch):
+    repo,_,broker,now,body,context=prepared(tmp_path,market,monkeypatch)
+    saved=repo.get_preview('A',body['preview_id'],now)
+    saved['dynamic_selection']={'decision':'REVIEW'}
+    saved['config'].update(strike_selection='TREND_ADJUSTED')
+    repo.update_preview('A',saved)
+    monkeypatch.setattr('nifty3.readiness.calculate',lambda *a:{'confirmed_regime':{'entry_allowed':True}})
+    monkeypatch.setattr('nifty3.selection_policy.apply_policy',lambda basket:basket)
+    moved=deepcopy(saved)
+    for leg in moved['legs']:
+        leg['limit']+=1 if leg['side']=='BUY' else -1
+    monkeypatch.setattr(submission,'preview',lambda *a:moved)
+    submission.place(repo,'A',body,now,lambda:object(),lambda:[],context,{})
+    assert len(broker.orders)==2
+    assert {o['tradingsymbol']:o['price'] for o in broker.orders}=={
+        leg['symbol']:leg['limit'] for leg in saved['legs'] if leg['side']=='BUY'}
+
+
+def test_changed_quantity_cannot_submit(tmp_path,market,monkeypatch):
+    repo,_,broker,now,body,context=prepared(tmp_path,market,monkeypatch)
+    saved=repo.get_preview('A',body['preview_id'],now)
+    saved['legs'][0]['quantity']+=1
+    repo.update_preview('A',saved)
+    with pytest.raises(PermissionError,match='quantity changed'):
+        submission.place(repo,'A',body,now,lambda:None,lambda:[],context,{})
+    assert not broker.orders

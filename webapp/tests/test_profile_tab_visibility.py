@@ -10,6 +10,24 @@ normalize = scope["normalize_profile_visible_tabs"]
 visible = scope["kite_profile_visible_tabs"]
 
 
+def test_nifty_tab_labels_keep_existing_profile_keys():
+    labels = {key: label for key, label, _ in scope["PROFILE_TAB_OPTIONS"]}
+    for key, name in (("nifty-2", "NIFTY-Positions"), ("nifty3", "NIFTY-Research")):
+        assert labels[key] == name
+        assert f'tab_button("{key}", "{name}",' in SOURCE
+        assert key in normalize([key])
+    assert labels["nifty-grow"] == "NIFTY+"
+
+
+def test_nifty_tabs_follow_position_in_both_header_orders():
+    for profile in ("Monika", "Shanti"):
+        for enabled in (["nifty-2", "nifty3", "nifty-grow", "nifty-hcredit", "banknifty", "bnf-hcredit"],
+                        ["nifty3", "nifty-grow", "banknifty"], ["nifty-2"], ["nifty3"], []):
+            tabs = {"home", "positions", "chart", "ce-income", *enabled}
+            keys = [key for key, _ in scope["profile_navigation"](profile, tabs)]
+            assert keys == ["home", "positions", *enabled, "chart", "ce-income"]
+
+
 def test_explicit_selection_overrides_feature_flags_and_is_profile_specific():
     profiles = {
         "A": {"VISIBLE_TABS": ["trade"], "NIFTY_INCOME_ENABLED": True,
@@ -42,7 +60,9 @@ def test_shanti_missing_and_saved_navigation():
     wanted = ["ce-income" if k=="place" else k for k in legacy if k!="income-growth"]
     assert len(wanted)==20
     assert list(scope["SHANTI_STOCK_TABS"])==wanted
-    assert [k for k,_ in scope["profile_navigation"]("Shanti",visible("Shanti",{"Shanti":{}}))]==wanted
+    header = [key for key in wanted if key != "nifty-grow"]
+    header.insert(header.index("positions")+1, "nifty-grow")
+    assert [k for k,_ in scope["profile_navigation"]("Shanti",visible("Shanti",{"Shanti":{}}))]==header
     for saved in (legacy, [], ["positions"], ["income","trade"]):
         assert visible("Shanti",{"Shanti":{"VISIBLE_TABS":saved}})==set(saved)|{"home","kite-setup"}
     assert visible("Other",{"Other":{}})==set(scope["DEFAULT_PROFILE_VISIBLE_TABS"])

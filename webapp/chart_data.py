@@ -92,7 +92,7 @@ def technical(raw,now,frame,scripts=None,*,limit=500):
     line=lambda values:[dict(time=c['time'],value=v) for c,v in zip(candles,values) if v is not None]
     from chart_overlays import overlays
     overlay=overlays(candles,atr[-1],rsi,scripts or {},limit=limit)
-    return dict(overlays=overlay,candles=candles[-limit:],ema50=line(ema(closes,50))[-limit:],ema20=line(fast)[-limit:],ema200=line(slow)[-limit:],
+    return dict(overlays=overlay,candles=candles[-limit:],ema10=line(ema(closes,10))[-limit:],ema50=line(ema(closes,50))[-limit:],ema20=line(fast)[-limit:],ema200=line(slow)[-limit:],
         volume=[dict(time=c['time'],value=b['volume']) for c,b in zip(candles,bars) if b['volume'] is not None][-limit:],
         status='READY' if len(bars)>=200 else 'INSUFFICIENT EMA200 WARM-UP',
         indicators=dict(EMA20=fast[-1],EMA200=slow[-1],RSI14=rsi,ATR14=atr[-1],

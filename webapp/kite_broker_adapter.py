@@ -23,6 +23,10 @@ class KiteBrokerError(RuntimeError):
     pass
 
 
+class KitePreflightError(KiteBrokerError):
+    """Failure before any call capable of submitting this order."""
+
+
 class KiteBrokerAdapter:
     def __init__(
         self,
@@ -87,6 +91,7 @@ class KiteBrokerAdapter:
         risk_context = broker_payload.pop("_risk_context", {})
         if not isinstance(risk_context, dict):
             risk_context = {}
+        submission_possible = False
         try:
             client = self._client()
             positions_response = client.positions()
@@ -135,6 +140,7 @@ class KiteBrokerAdapter:
                     f"Booked P&L {decision.booked_pnl:.2f}; "
                     f"remaining loss budget {decision.remaining_loss_budget:.2f}."
                 )
+            submission_possible = True
             if entry_check is not None or (self.reservation_path and
                     broker_payload.get("transaction_type")=="SELL" and broker_payload.get("exchange")=="NFO"
                     and broker_payload.get("tradingsymbol","").endswith(("CE","PE"))):
@@ -143,11 +149,13 @@ class KiteBrokerAdapter:
                                    validate=entry_check,expected=expected_account)
             else:
                 order_id = client.place_order(**broker_payload)
-        except KiteBrokerError:
-            raise
         except Exception as exc:
+            if not submission_possible:
+                raise KitePreflightError(self._friendly_error(str(exc))) from exc
+            if isinstance(exc, KiteBrokerError):
+                raise
             raise KiteBrokerError(self._friendly_error(str(exc))) from exc
-        return {"order_id": str(order_id), "status": "OPEN", "paper": False}
+        return {"order_id": str(order_id or ""), "status": "OPEN", "paper": False}
 
     def modify_order(self, variety: str, order_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         if self.paper_trading or self.dry_run:

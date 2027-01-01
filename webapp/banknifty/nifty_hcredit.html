@@ -1,0 +1,420 @@
+<!doctype html><html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NIFTY-HCredit · Income Desk</title>
+<style>
+*{box-sizing:border-box}body{font:14px/1.45 system-ui;color:#15374b;background:#eef5f5;margin:0 auto;padding:12px;max-width:1620px}
+section,nav,article,dialog{border:1px solid #c8dedf;background:white;border-radius:12px;padding:14px;margin-bottom:10px}
+nav,.row,form,.tiles{display:flex;gap:9px;align-items:center;flex-wrap:wrap}
+nav a,button,input,select{border:1px solid #aeced4;background:white;color:#164359;padding:8px;border-radius:6px;font:inherit}
+button,nav a{cursor:pointer;font-weight:600;text-decoration:none}button,nav [aria-current]{background:#086f69;color:white}button:disabled{opacity:.46;cursor:default}
+h1,h2,h3,p{margin:3px 0 10px}h1{font-size:21px}h2{font-size:17px}h3{font-size:15px}
+label,small,summary{font-size:12px;color:#426177}summary{cursor:pointer;margin:9px 0;font-weight:600}input[type=number]{width:100px}form input,form select{display:block}
+.tiles>div{background:#f1f7f8;flex:1;min-width:112px;padding:9px;border-radius:7px}.tiles b{display:block;font-size:16px}
+#cards{display:grid;gap:10px;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr))}
+article{border-top:3px solid #4984a0;margin:0;padding:10px}.chosen{outline:2px solid teal}.best{background:#e7f8ef}
+.bad,output{color:#ad322b}.ok{color:#006c51}.scroll{overflow:auto}table{border-collapse:collapse;white-space:nowrap;width:100%}td,th{text-align:left;padding:7px;border-bottom:1px solid #dcebee}th{background:#f0f6f8}
+svg{display:block;width:100%}dialog{margin:auto;width:min(800px,96vw);color:inherit}dialog::backdrop{background:#0b283c75}pre{overflow:auto}
+#notice{position:sticky;top:0;z-index:2;display:block;background:#fff4da}#notice:not(:empty){padding:8px}
+#approvals{border-left:5px solid #b88024}#approvals.pass{border-color:#08765f}#approvals.fail{border-color:#bd3832;background:#fff8f6}
+#approvals li{margin:6px 0}#approvals a{color:#07655e;font-weight:600}
+#risk input.stageBlocked,#capacitySettings input.stageBlocked{outline:2px solid #b45309;background:#fff7ed}
+#pay svg{min-width:900px}
+</style>
+</head><body>
+<nav id="desk-navigation" class="desk-tabs" aria-label="Income Desk tabs">@NAV@</nav>
+<div class="row"><h1>NIFTY-HCredit</h1><strong id="account">@ACCOUNT@</strong><label>Execution <select id="mode"><option>PAPER</option><option>LIVE</option></select></label><b id="modeNote">Simulated fills only</b></div>
+<section id="approvals" hidden aria-live="polite">
+<div class="row"><strong id="approvalTitle"></strong><button id="recheck">Recheck approvals</button><a href="/kite-setup">Open Kite Setup</a></div>
+<div id="approvalList"></div><small id="approvalTime"></small></section>
+<output id="notice" role="alert"></output>
+<section><h2>Strategy selection and configuration</h2><form id="config"></form>
+<details id="riskPanel" open><summary>Advanced risk settings · per lot</summary><form id="risk"></form>
+<form id="capacitySettings" class="row" onsubmit="return false">
+<label>NIFTY-HCredit portfolio cap ₹<input id="portfolioLimit" type="number" min="1" max="60000" step="any" value="60000"></label>
+<label id="plusLotLabel" hidden>NIFTY+ account ₹ / lot<input id="plusLot" type="number" min="1" max="25000" step="any"></label>
+<label id="plusBasketLabel" hidden>NIFTY+ account basket ₹<input id="plusBasket" type="number" min="1" max="25000" step="any"></label>
+</form><small id="sharedNote"></small>
+<div class="row"><button id="saveRisk">Save risk settings</button><button id="loadRisk">Reload saved values</button><span id="riskStatus" role="status"></span></div>
+<small>Saved for this profile across PAPER and LIVE. Higher limits allow greater losses. NIFTY account limits, ₹25,000 total risk and available portfolio capacity still apply.</small>
+<div id="riskCheck"></div></details>
+<div class="row"><button id="scan">Refresh baskets</button><label>Refresh <select id="refresh"><option value="60">60 seconds</option><option value="30">30 seconds</option><option value="0">Off</option></select></label><span id="stamp"></span></div></section>
+<section><h2>Gap &amp; Market Risk Intelligence</h2><div id="gap"></div></section>
+<section><h2>Market direction and premium equilibrium</h2><div id="direction"></div><small>Similar premiums do not imply a neutral market or zero basket delta.</small></section>
+<section><div class="row"><h2>NIFTY interactive chart</h2><select id="frame"><option value="5minute">5m</option><option value="15minute">15m</option><option value="30minute">30m</option><option value="60minute">1h</option><option value="day">Daily</option><option value="week">Weekly</option></select><select id="range"><option value="0">Latest</option></select></div>
+<div id="ind"></div><b id="hover"></b><div id="chart"></div></section>
+<section><h2>Four-leg comparison · Select manually for review</h2><p id="rec"></p><div id="cards"></div></section>
+<section id="basket"><h2>Selected basket · Risk review and order placement</h2><div id="details"></div>
+<div class="row"><button id="test" disabled>TEST · Preview payloads</button><button id="review" disabled>Review &amp; place PAPER order</button></div><pre id="log"></pre></section>
+<section><div class="row"><h2>Active positions and live profit monitoring</h2><button id="mtm">Refresh MTM</button></div><p>Exit at executable depth. Stops cannot guarantee a fill. Automatic exits require individual authorization.</p><div id="active"></div><div id="proposal"></div></section>
+<section><h2>Closed basket performance · <span id="ledgerMode">PAPER</span></h2><div class="row"><select id="period"><option>All</option><option>Today</option><option>This week</option><option>This month</option><option>Last month</option><option>Quarter</option><option>Year</option><option>Custom</option></select><input type="date" id="from"><input type="date" id="to"></div><div id="closed"></div></section>
+<section><details><summary>Research · Historical NIFTY option replay</summary>
+<p>Upload dated NIFTY chain and depth JSON. Compares 21–25, 26–30 and 31–35 DTE using supplied strategy and width samples, five targets and four holding periods. Sparse observations can miss earlier stops. Results never change order settings.</p>
+<input id="archive" type="file" accept=".json"><button id="replay">Run replay</button><div id="research"></div></details></section>
+<dialog id="confirm"><h2>Review NIFTY PAPER basket</h2><div id="summary"></div><button id="start">Start 10-second countdown</button> <button id="cancel">Cancel</button></dialog>
+<script>
+const mode=()=>document.getElementById("mode").value;
+const $=id=>document.getElementById(id),account=$('account').textContent,key='nhc.v1.'+account,
+ esc=x=>String(x??'—').replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;'),
+ num=x=>Number.isFinite(x)?x.toLocaleString('en-IN',{maximumFractionDigits:2}):'—',
+ money=x=>Number.isFinite(x)?'₹'+num(x):'—', tiles=obj=>'<div class="tiles">'+Object.entries(obj).map(([l,v])=>'<div><small>'+esc(l)+'</small><b>'+esc(v)+'</b></div>').join('')+'</div>',
+ table=(head,rows)=>'<div class="scroll"><table><tr>'+head.map(x=>'<th>'+esc(x)+'</th>').join('')+'</tr>'+rows.map(r=>'<tr>'+r.map(x=>'<td>'+esc(x)+'</td>').join('')+'</tr>').join('')+'</table></div>',
+ opt=(v,t=v)=>'<option value="'+esc(v)+'">'+esc(t)+'</option>';
+let saved=JSON.parse(localStorage.getItem(key)||'{}'),data,chosen,selection=saved.selection,busy=false,historyRows=[],timer,reviewId,chartVersion=0;
+const controls={method:['Strategy',['AUTO','Fly','Safe','Spot','Custom']],kind:['Expiry type',['Monthly','Weekly','Manual']],expiry:['Listed expiry',['']],basis:['DTE basis',['Calendar','Sessions']],horizon:['Target DTE',[21,25,30,35,40,45]],offset:['Short offset',[200,0,100,300,400,500,600]],width:['Hedge width',[300,200,400,500,600]],lots:['Lots',[1,2,3,4,6,8,10]],target:['Profit %',[25,15,35,50,65]],stop:['Loss trigger %',[30,20,25,40,50]],days:['Hold sessions',[10,5,7,15]],put:['Custom PE',0],call:['Custom CE',0],credit:['Minimum net ₹',7000],loss:['Final max loss ₹',10000],stage:['Stage max loss ₹',15000],pe:['PE risk ₹',15000],ce:['CE risk ₹',15000],ratio:['Min target / stop',.75]};
+const names={AUTO:'Auto · Market conditions',Fly:'Premium equilibrium iron fly',Safe:'SAFE iron condor',Wide:'Wide equilibrium condor',Spot:'Strict spot OTM',Custom:'Custom hedged basket',Monthly:'Far monthly'};
+if(saved.settings?.method==='Condor'){saved.settings.method='Safe';selection=null}
+if(selection?.name==='Condor')selection=null;
+// Keep stored strategy IDs unchanged, including pre-SAFE positions.
+const strategyName=value=>value==='Condor'?'Legacy equilibrium iron condor':Object.hasOwn(names,value)?names[value]:value;
+for(const [k,[label,v]] of Object.entries(controls)){
+ let l=document.createElement('label');l.innerHTML=label+(Array.isArray(v)?'<select id="'+k+'">'+v.map(x=>opt(x,strategyName(x)||'Auto')).join('')+'</select>':'<input type="number" min="0" step="any" id="'+k+'" value="'+v+'">');
+ $(Array.isArray(v)||['put','call'].includes(k)?'config':'risk').append(l);
+ if(saved.settings?.[k]!=null){if(k==='expiry'&&saved.settings[k])$(k).innerHTML+=opt(saved.settings[k]);$(k).value=saved.settings[k]}
+}
+for(const x of [1,3,6,12,24,36,60])$('range').innerHTML+=opt(x,x<12?x+'M':x/12+'Y');
+for(const x of ['frame','range','refresh'])if(saved[x]!=null)$(x).value=saved[x];
+const settings=()=>Object.fromEntries(Object.keys(controls).map(k=>[k,['method','kind','expiry','basis'].includes(k)?$(k).value:+$(k).value]));
+let riskVersion=null,dirty=false,plusVersion=0,sharedLimits=null;
+const riskValues=()=>Object.fromEntries([...$('risk').querySelectorAll('input')].map(i=>[i.id,+i.value]));
+async function syncRisk(write=false){
+ const payload=write?{save:true,revision:riskVersion,values:riskValues(),portfolio:+$('portfolioLimit').value,plus_revision:plusVersion}:{};
+ if(write&&sharedLimits){
+   const next={per_lot:+$('plusLot').value,basket:+$('plusBasket').value};
+   if(next.per_lot!==sharedLimits.per_lot||next.basket!==sharedLimits.basket){
+     if(!confirm('Change shared NIFTY+ limits for '+account+'? Per lot '+money(sharedLimits.per_lot)+' → '+money(next.per_lot)+', basket '+money(sharedLimits.basket)+' → '+money(next.basket)+'. Higher limits allow greater losses.'))throw Error('No changes saved.');
+     Object.assign(payload,{shared_limits:next,confirm_shared:true});
+   }
+ }
+ const r=await api('risk-settings',payload);
+ plusVersion=r.plus_revision||0;sharedLimits=r.account_limits||null;
+ $('portfolioLimit').value=r.portfolio??60000;
+ $('plusLotLabel').hidden=$('plusBasketLabel').hidden=!sharedLimits;
+ $('plusLot').value=sharedLimits?.per_lot??'';$('plusBasket').value=sharedLimits?.basket??'';
+ $('sharedNote').textContent=sharedLimits?'Account fields are shared with NIFTY+. Portfolio cap applies only to NIFTY-HCredit.':'No separate NIFTY+ limit saved. Save Stage and wing settings here to use the NIFTY-HCredit limits.';
+ riskVersion=r.revision;
+ for(const [k,v] of Object.entries(r.values))$(k).value=v;
+ dirty=false;
+ $('riskStatus').textContent=r.revision?'Saved for '+account+' · revision '+r.revision:'Browser defaults · save to sync across devices';
+ save()
+}
+$('risk').oninput=()=>{$('stage').classList.remove('stageBlocked');dirty=true;$('riskStatus').textContent='Unsaved changes · save to revalidate';$('riskCheck').textContent='';state()};
+$('capacitySettings').oninput=$('risk').oninput;
+$('saveRisk').onclick=()=>run(async()=>{await syncRisk(true);await scan()});
+$('loadRisk').onclick=()=>run(async()=>{await syncRisk();await scan()});
+function showChecks(r){
+ const el=$('riskCheck');el.replaceChildren();
+ $('stage').classList.remove('stageBlocked');
+ if(!r?.budget){el.textContent='Select a basket for effective limits and funding checks.';return}
+ const f=r.funding||{},b=r.budget;
+ const checks=[['PE standalone',b.sides.PE.loss,b.sides.PE.limit],['CE standalone',b.sides.CE.loss,b.sides.CE.limit],
+ ['Final basket',r.loss,b.basket_limit],['Stage setting × lots',r.stage_loss,r.policy.nhc.stage*r.lots],
+ ['Intermediate stage · '+(r.stage_source||'effective limit'),r.stage_loss,r.configured_stage_cap],
+ ['Peak / Kite available margin',r.margin,f.equity],
+ ['Current used / 50% of total margin',r.account_margin?.used,r.account_margin?.cap],
+ ['Used + peak / 50% of total margin',r.margin==null||r.account_margin?.used==null?null:r.account_margin.used+r.margin,r.account_margin?.cap],
+ ['Peak / remaining margin allowance',r.margin,r.account_margin?.headroom],
+ ['Stage / live funds',r.stage_loss,f.funds],
+ ['Protective premium / cash',f.premium,f.cash],['Stage / portfolio capacity',r.stage_loss,f.remaining]];
+ el.innerHTML='<h3>'+esc(strategyName(r.name))+' · '+r.lots+' lot(s)</h3>'+table(['Check','Required','Limit / available','Shortfall'],checks.map(([label,need,cap])=>[label,money(need),money(cap),need==null||cap==null?'Unavailable':need>cap?money(need-cap):'Pass']));
+ [...el.querySelectorAll('tr')].slice(1).forEach(tr=>tr.className=tr.lastChild.textContent==='Pass'?'ok':'bad');
+ const issues=[...r.blocks];
+ const guidance=[...(r.depth_issues||[])];
+ if(r.pinned)guidance.push('This selection no longer matches the current strikes. Select the newly calculated card and review its four legs.');
+ if(issues.includes('Target / stop ratio'))guidance.push('Target / stop '+(r.target/r.stop).toFixed(3)+' · minimum '+r.policy.nhc.ratio+'. Compare another basket or review Profit %, Loss trigger % and Min target / stop.');
+ if(r.stage_limits)el.insertAdjacentHTML('beforeend','<p>Stage limits · '+Object.entries(r.stage_limits).map(([k,v])=>esc(k)+' '+money(v)).join(' · ')+'</p>');
+ const stage=r.stage_loss, cap=r.configured_stage_cap;
+ const capacity=f.capacity;
+ if(capacity){
+   el.insertAdjacentHTML('beforeend','<p>Portfolio · desk cap '+money(capacity.desk)+' · account cap '+money(capacity.account)+' · risk in use '+money(capacity.used)+' · monthly remaining '+money(capacity.monthly)+'</p>');
+   if(f.remaining==null)guidance.push('Portfolio capacity is unverified. Reconcile orders and positions first.');
+   else if(stage>f.remaining){
+     const needed=capacity.used+stage;
+     if(needed>capacity.desk)guidance.push('Portfolio cap required at current exposure '+money(needed)+'.');
+     if(needed>capacity.account)guidance.push('Shared account capacity is insufficient. Reduce exposure or use a smaller basket.');
+     if(capacity.monthly!=null&&stage>capacity.monthly)guidance.push('Remaining monthly budget is below the stage risk.');
+   }
+ }
+ for(const [id,blocked] of [['plusLot',stage>b.requested.per_lot*r.lots],['plusBasket',stage>b.requested.basket],['portfolioLimit',capacity?.used!=null&&capacity.used+stage>capacity.desk]]){
+   $(id).classList.toggle('stageBlocked',blocked);
+ }
+ if(stage>cap&&cap!=null){
+   const required=Math.ceil(stage*100/r.lots)/100;
+   const requested=r.policy.nhc.stage*r.lots;
+   guidance.push('Intermediate exposure exceeds the effective limit by '+money(stage-cap)+'. The completed basket loss is a separate check.');
+   if(requested<stage){
+     $('stage').classList.add('stageBlocked');
+     guidance.push('This snapshot requires at least '+money(required)+' per lot during entry. Choose a lower-exposure basket or review the Stage field and Save risk settings. Raising the limit permits larger losses.');
+   }
+   if(cap<requested||stage>25000||r.policy.nhc_source==='NIFTY+ account'&&stage>Math.min(b.requested.per_lot*r.lots,b.requested.basket)){
+     guidance.push('The account or total risk ceiling also applies. Changing Stage alone cannot clear it. Review the account per-lot and basket fields above. The ₹25,000 total ceiling still applies.');
+   }
+ }
+ if(issues.some(x=>x.includes('Trend conflict'))){
+   guidance.push('Current NIFTY regime · '+(data.market.regime||'Unconfirmed')+'. Wait for confirmed direction and refresh baskets. SIDEWAYS aligns with a condor. A confirmed bull or bear trend can carry a countertrend warning.');
+ }
+ if(issues.some(x=>/stale|quote freshness|synchronized/i.test(x))){
+   guidance.push('Review requests new Kite prices. The server rechecks spot, trade times and depth before entry. If trades remain stale, wait for fresh activity.');
+ }
+ if(guidance.length){
+   $('riskPanel').open=true;
+   el.insertAdjacentHTML('beforeend','<div id="entryGuidance"><strong>Before order review</strong><ul>'+guidance.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul></div>');
+   if($('stage').classList.contains('stageBlocked')){
+     const edit=document.createElement('button');edit.textContent='Review stage limit';
+     edit.onclick=()=>{$('stage').focus();$('stage').select()};el.append(edit);
+   }
+ }
+ if(f.remaining==null)issues.push('Shared capacity unavailable. Reconcile pending orders and verify NIFTY and BANKNIFTY hedge allocations by expiry, side and quantity.');
+ if(r.standalone_hedge_check)el.insertAdjacentHTML('beforeend','<small>Included a standalone hedge margin preview. No margin release credited.</small>');
+ el.insertAdjacentHTML('beforeend','<small>'+esc(r.policy.nhc_source)+' · Final per lot '+money(b.per_lot)+' · Total ceiling '+money(b.requested.basket)+' · Quote age limit 15s</small>');
+ if(issues.some(x=>/funds|cash|margin/i.test(x)))issues.push('Check used margin in Kite. Existing usage plus peak must fit 50% of total margin. Protective buys require cash.');
+
+ if(!(stage>cap)&&issues.some(x=>/risk|limit|stage/i.test(x)))issues.push('Compare stage and wing limits above. If the account cap binds, choose a narrower spread or fewer lots.');
+ el.insertAdjacentHTML('beforeend','<ul class="bad">'+issues.map(x=>'<li>'+esc(x)+'</li>').join('')+'</ul>');
+}
+function save(){localStorage.setItem(key,JSON.stringify({settings:settings(),selection,frame:$('frame').value,range:$('range').value,refresh:$('refresh').value}))}
+async function api(action,extra={}){
+ const res=await fetch('/nifty-hcredit/'+action,{method:'POST',cache:'no-store',body:new URLSearchParams({payload:JSON.stringify({account,mode:mode(),...extra})})});
+ const r=await res.json();if(!res.ok||r.error)throw Error(r.error||'Request failed');return r
+}
+let approved=false;
+async function approvals(){
+ approved=false;
+ const live=mode()==='LIVE';
+ $('approvals').hidden=!live;
+ $('approvals').className='';
+ $('approvalList').replaceChildren();$('approvalTime').textContent='';
+ $('modeNote').textContent=live?'Checking LIVE approvals…':'Simulated fills only';
+ $('approvalTitle').textContent=account;
+ state();
+ if(!live)return;
+ try{
+  const r=await api('activation');
+  if(r.account!==account||!Array.isArray(r.checks)||!r.checks.length)throw Error('Profile or approval data changed. Reload this page.');
+  const failed=r.checks.filter(c=>c.ok!==true);
+  approved=r.ready===true&&!failed.length;
+  $('modeNote').textContent=approved?'LIVE READY · Approvals verified':'LIVE BLOCKED · '+failed.length+' failed';
+  $('modeNote').className=approved?'ok':'bad';
+  $('approvals').className=approved?'pass':'fail';
+  $('approvalTitle').textContent=account+' · '+(r.checks.length-failed.length)+' of '+r.checks.length+' checks passed';
+  $('approvalList').innerHTML=(failed.length?'<ul>'+failed.map(c=>'<li><b class="bad">'+esc(c.label)+'</b> · '+esc(c.fix)+'</li>').join('')+'</ul>':'')+
+   '<details><summary>All LIVE checks</summary>'+table(['Check','Status'],r.checks.map(c=>[c.label,c.ok?'PASS':'BLOCKED']))+'</details>';
+  $('approvalTime').textContent='Checked '+new Date(r.asof).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})+' IST · Basket prices, margin and risk are checked separately.';
+ }catch(e){
+  approved=false;$('modeNote').textContent='LIVE STATUS UNAVAILABLE';$('modeNote').className='bad';$('approvals').className='fail';
+  $('approvalList').textContent=e.message+' · Verify the selected profile and Kite session, then recheck.';
+ }
+}
+$('recheck').onclick=()=>run(approvals);
+function state(){
+ for(const k of ['put','call'])$(k).parentElement.hidden=$('method').value!=='Custom';
+ $('mode').disabled=busy||$('confirm').open;$('review').textContent=chosen?.refresh_review?'Refresh CMP & review · '+mode():mode()==='LIVE'?'Place Kite order at CMP':'Review & place PAPER order';
+ $('test').disabled=busy||!chosen?.legs||!chosen.order_payloads?.length;$('recheck').disabled=busy;$('saveRisk').disabled=busy||riskVersion===null;$('loadRisk').disabled=busy;$('review').disabled=busy||dirty||riskVersion===null||!(chosen?.eligible||chosen?.refresh_review)||(mode()==='LIVE'&&!approved);
+ for(const x of document.querySelectorAll('#proposal button,form input,form select,#scan,#cards button,#active button,#mtm'))x.disabled=busy;
+ for(const key of ['width','offset'])$(key).disabled=busy||$('method').value==='Safe';
+}
+async function run(fn){if(busy)return;busy=true;state();$('notice').textContent='';try{await fn()}catch(e){$('notice').textContent=e.message}finally{busy=false;state()}}
+function metrics(r){return tiles({'Net max':money(r.profit),'Max loss':money(r.loss),'POP %':num(r.conservative?.pop),'Peak margin':money(r.margin),'Initial margin':money(r.initial_margin),'Final margin':money(r.final_margin),'Target':money(r.target),'Stop':money(r.stop),'Target / stop':num(r.target/r.stop),'P90 worst':money(r.gap?.worst)})}
+function legs(r){return table(['Side','Contract','Qty','LTP','Bid','Ask','Limit / mark','Quote time'],r.legs.map(l=>[l.transaction_type,l.tradingsymbol,l.quantity,num(l.last_price),num(l.bid),num(l.ask),num(l.price),l.asof]))}
+function draw(){
+ const {market:m,equilibrium:e,expiry:d,rows,recommendation}=data;
+ $('stamp').textContent=[m.quality,m.asof,d.expiry,d.days+' calendar days',num(d.sessions)+' sessions'].join(' · ');
+ $('direction').innerHTML=tiles({'NIFTY':num(m.spot),Direction:m.regime,'Expiry futures':num(m.expiry_future),Basis:num(m.expiry_future?m.expiry_future-m.spot:null),VIX:num(m.vix),PCR:num(m.pcr),'Expected move':num(m.move),ATM:num(m.atm),'Implied forward':num(e?.implied),'ATM IV %':num(m.iv),'Advancing weight %':num(m.weights?.positive),'Declining weight %':num(m.weights?.negative),Equilibrium:num(e?.strike),PE:num(e?.pe),CE:num(e?.ce),Difference:num(e?.difference),'Balance %':num(e?.balance),'Imbalance %':num(e?.imbalance),'Premium source':e?.midpoint?'Midpoint':'Indicative'});
+ $('gap').innerHTML=tiles({'P90 gap %':num(data.p90),'P90 points':data.p90?num(data.p90*m.spot/100):'—','Prior gaps':num(data.gap_count),'Opening gap %':num(data.opening?.gap),'Gap percentile':num(data.opening?.rank),'Absorbed %':num(data.opening?.absorbed),'Opening range':data.opening?.status,'IV Δ 15m':num(data.iv?.m15),'Action':data.action});
+ $('rec').textContent='Advisory · '+strategyName(recommendation)+' · P90 uses prior daily opens. Stress includes a +2 IV point scenario. POP is modelled at expiry.';
+ for(const el of document.querySelectorAll('#active article')){
+  const stress=data.open_risk?.[el.dataset.basket];
+  el.querySelector('.stress')?.remove();
+  el.insertAdjacentHTML('beforeend','<p class="stress">P90 next session · '+money(stress?.stress?.worst)+' · '+esc(stress?.action)+'</p>')
+ }
+ $('cards').replaceChildren();chosen=null;
+ for(const r of rows){
+ const s={name:r.name,symbols:r.symbols,expiry:d.expiry},selected=r.symbols&&JSON.stringify(s)===JSON.stringify(selection);
+ if(selected&&r.legs)chosen=r;
+ let el=document.createElement('article');el.className=(selected?'chosen ':'')+(r.name===recommendation?'best':'');
+ el.innerHTML='<h3>'+(r.pinned?'Pinned · ':'')+esc(strategyName(r.name))+'</h3>'+(r.name==='Safe'?'<strong>SELL 3% OTM · BUY 4% OTM</strong><br><small>From NIFTY CMP · rounded outward to 50 points. Fixed offset and width do not apply. Losses remain possible.</small><br>':'')+'<small>'+esc(d.expiry)+'</small><br>Sell '+num(r.put)+' PE · '+num(r.call)+' CE'+(r.legs?'<br>Buy '+num(r.legs[0].strike)+' PE · '+num(r.legs[2].strike)+' CE':'')+metrics(r)+'<p class="'+(r.eligible?'ok':'bad')+'">'+esc(r.refresh_review?'Fresh CMP required at review':r.blocks.join(' · ')||'Ready for review')+'</p>';
+ if(r.legs&&!r.pinned){let b=document.createElement('button');b.textContent=selected?'Selected':rows.some(other=>other.pinned&&other.name===r.name)?'Select fresh strikes':'Select basket';b.onclick=()=>{selection=s;save();draw();$('basket').scrollIntoView()};el.append(b)}
+ $('cards').append(el)
+ }
+ showChecks(chosen);$('log').textContent='';
+ $('details').innerHTML=chosen?.legs?'<h3>'+esc(strategyName(chosen.name))+'</h3>'+metrics(chosen)+legs(chosen)+tiles({'Credit':money(chosen.credit),Costs:money(chosen.costs),'Breakevens':chosen.roots.map(num).join(' / '),'Stage risk':money(chosen.stage_loss),'Stage cap':money(chosen.configured_stage_cap),'PE / CE risk':['PE','CE'].map(x=>money(chosen.budget.sides[x].loss)).join(' / '),'Spot distances':chosen.spot_distance.map(num).join(' / '),'Equilibrium distances':chosen.eq_distance?.map(num).join(' / ')})+'<p class="bad">'+esc(chosen.blocks.join(' · '))+'</p><div id="pay"></div>':'Select a listed basket above. Changed strikes require a new selection.';
+ if(chosen?.legs){
+  payoff(chosen.curves,chosen.legs,m.spot);
+  $('details').insertAdjacentHTML('beforeend','<details><summary>Directional spreads · research only</summary>'+table(['Wing','Short','Hedge','Net after allocated costs','Max loss','Effective cap'],['PE','CE'].map(k=>{const w=chosen.budget.sides[k];return [k==='PE'?'Bull put':'Bear call',num(w.short),num(w.hedge),money(w.net),money(w.loss),money(w.limit)]}))+'</details><details><summary>P90 gap stress · estimated P&L</summary>'+table(['Spot','IV shock','Expiry','Next session','Risk used %'],(chosen.gap.rows||[]).map(g=>[num(g.spot),num(g.bump),money(g.expiry),money(g.mtm),num(g.consumed)]))+'</details>')
+ }
+ state();chart()
+}
+
+function plot(bars,levels,lines,height,axis=null){
+ const vals=bars.flatMap(b=>[b.low,b.high,...lines.map(([k])=>b[k])]).concat(levels.map(l=>l[0])).filter(Number.isFinite);
+ const lo=Math.min(...vals),hi=Math.max(...vals),x=i=>axis?axis.x(bars[i].s):15+i*980/Math.max(1,bars.length-1),y=v=>height-20-(v-lo)*(height-40)/(hi-lo||1);
+ let a='<svg viewBox="0 0 1150 '+(axis?axis.height:height)+'">'+(axis?.markup||'');
+ for(let i=0;i<=4;i++){let v=lo+(hi-lo)*i/4;a+='<path stroke="#dbe9ee" d="M0 '+y(v)+'h1000"/><text x="1006" y="'+y(v)+'">'+num(v)+'</text>'}
+ for(const [k,color] of lines)a+='<polyline fill="none" stroke="'+color+'" stroke-width="2" points="'+bars.map((b,i)=>Number.isFinite(b[k])?x(i)+','+y(b[k]):'').join(' ')+'"/>';
+ bars.forEach((b,i)=>{if(b.open!=null){let color=b.open>b.close?'#ca4549':'#008372';a+='<path stroke="'+color+'" d="M'+x(i)+' '+y(b.high)+'V'+y(b.low)+'"/><path stroke="'+color+'" stroke-width="'+Math.max(1,620/bars.length)+'" d="M'+x(i)+' '+y(b.open)+'V'+y(b.close)+'"/>'}});
+ let last=-10;
+ for(const [v,label,color] of levels.filter(l=>Number.isFinite(l[0])).sort((a,b)=>b[0]-a[0])){
+ last=Math.max(last+16,y(v));a+='<path stroke="'+color+'" stroke-dasharray="6 4" d="M0 '+y(v)+'h1000"/><text fill="'+color+'" x="6" y="'+last+'" style="stroke:white;stroke-width:3;paint-order:stroke">'+esc(label)+' '+num(v)+'</text>'}
+ return a+'</svg>'
+}
+function payoff(rows,legs,spot){
+ // The curve includes extra samples at strikes and spot, so space by price, not row index.
+ const start=rows[0][0],span=rows.at(-1)[0]-start;
+ const x=s=>15+980*(s-start)/(span||1);
+ const lanes=[];
+ let markup='<title>NIFTY payoff by index level</title><path stroke="#8ba5b3" d="M15 160H995"/>';
+ function tick(price,label,color,cmp=false){
+   const px=x(price),tx=Math.max(86,Math.min(924,px));
+   let lane=cmp?0:1;
+   while(lanes[lane]+172>tx)lane++;
+   lanes[lane]=tx;
+   const y=180+lane*23;
+   markup+='<g data-axis="'+(cmp?'cmp':'strike')+'" data-price="'+price+'">'+
+     '<path stroke="'+color+'" stroke-width="'+(cmp?2:1)+'" stroke-dasharray="4 4" opacity="'+(cmp?1:.55)+'" d="M'+px+' 12V160"/>'+
+     '<path stroke="'+color+'" fill="none" d="M'+px+' 160v5l'+(tx-px)+' 3"/>'+
+     '<text x="'+tx+'" y="'+y+'" text-anchor="middle" font-size="15" font-weight="700" fill="'+color+'">'+esc(label)+' '+num(price)+'</text></g>';
+ }
+ if(Number.isFinite(spot))tick(spot,'NIFTY CMP','#1d4ed8',true);
+ for(const l of [...legs].sort((a,b)=>a.strike-b.strike)){
+   tick(l.strike,l.transaction_type+' '+l.option_type,l.transaction_type==='BUY'?'#047857':'#b42318');
+ }
+ const axis={x,markup,height:193+23*(lanes.length-1)};
+ $('pay').innerHTML='<small>Expiry P&L in teal · Same-day model in blue</small><div style="overflow-x:auto">'+
+   plot(rows.map(([s,p,t])=>({s,p,t})),[[0,'₹','#777']],[['p','teal'],['t','#5177c6']],180,axis)+'</div>';
+}
+async function chart(){
+ let version=++chartVersion;if(!data)return;
+ const f=$('frame').value,m=data.market,months=+$('range').value;
+ $('range').disabled=!['day','week'].includes(f);
+ let frame=m.frames[f],bars=frame?.bars||[];
+ try{if(f==='week'||(f==='day'&&months)){
+ let reply=await api('chart-history',{interval:f,months:f==='week'?Math.max(months,6):months});
+ bars=reply.candles.map((b,i)=>({...b,e20:reply.ema20?.[i]?.value,e50:reply.ema50?.[i]?.value,e200:reply.ema200?.[i]?.value}));frame={values:reply.indicators};if(version!==chartVersion)return
+ }}catch(e){if(version===chartVersion)$('chart').textContent=e.message;return}
+ const v=frame?.values||{};
+ $('ind').textContent='RSI '+num(v.RSI14??v.rsi)+' · ADX '+num(v.adx14??v.adx)+' · +DI / −DI '+num(v.plus_di)+' / '+num(v.minus_di)+' · ATR '+num(v.ATR14??v.atr)+' · Futures VWAP '+num(m.futures_metrics?.vwap);
+ if(bars?.length>=20)$('ind').textContent+=' · Support / resistance '+num(Math.min(...bars.slice(-20).map(b=>b.low)))+' / '+num(Math.max(...bars.slice(-20).map(b=>b.high)));
+ $('hover').textContent='';if(!bars?.length){$('chart').textContent='No completed candles';return}
+ const levels=[[data.opening?.high,'OR high','#805418'],[data.opening?.low,'OR low','#805418'],[m.spot,'CMP','#3051ba'],[data.equilibrium?.strike,'EQ','#7644af'],[data.opening?.previous,'Prev','#777']];
+ if(chosen?.legs)levels.push(...chosen.legs.map(l=>[l.strike,l.transaction_type[0]+l.option_type,l.transaction_type==='BUY'?'teal':'#ba3434']),...chosen.roots.map(x=>[x,'BE','#9a621a']));
+ $('chart').innerHTML=plot(bars,levels,[['e20','#277bbd'],['e50','#d89010'],['e200','#774b99']],345);
+ function hover(i){let b=bars[i];$('hover').textContent=new Date(b.time*1000).toLocaleString('en-IN',{timeZone:'Asia/Kolkata'})+' · OHLC '+[b.open,b.high,b.low,b.close].map(num).join(' / ')+' · EMA 20 / 50 / 200 '+[b.e20,b.e50,b.e200].map(num).join(' / ')}
+ hover(bars.length-1);$('chart').onpointermove=e=>{let rect=$('chart').getBoundingClientRect();hover(Math.min(bars.length-1,Math.max(0,Math.round(((e.clientX-rect.left)*1150/rect.width-15)/980*(bars.length-1)))))}
+}
+async function scan(checked=false){
+ if(dirty)return;
+ $('riskCheck').replaceChildren();
+ if(!checked)await approvals();
+ chosen=null;data=null;$('cards').replaceChildren();$('details').textContent='Select after refresh';$('stamp').textContent='Refreshing…';
+ for(let k of ['rec','chart','direction','gap','hover','ind','log'])$(k).textContent='';
+ save();data=await api('scan',{settings:settings(),selection});
+ let current=$('expiry').value;$('expiry').innerHTML=opt('','Auto')+data.expiries.filter(x=>$('kind').value==='Manual'||x.monthly===($('kind').value==='Monthly')).map(x=>opt(x.expiry,x.expiry+' · '+x.days+'d / '+num(x.sessions)+'s')).join('');$('expiry').value=current;
+ draw()
+}
+$('risk').onsubmit=e=>e.preventDefault();
+for(let id of ['config']){
+ $(id).onsubmit=e=>e.preventDefault();
+ $(id).onchange=e=>{if(['kind','basis','horizon'].includes(e.target.id))$('expiry').value='';
+ selection=null;run(()=>scan())}
+}
+for(let id of ['frame','range','refresh'])$(id).onchange=()=>{save();chart();schedule()};
+$('scan').onclick=()=>run(scan);
+$('test').onclick=()=>run(async()=>{$('log').textContent='Zero broker writes · '+strategyName(selection.name)+' · Intended orders\n'+JSON.stringify(await api('test',{mode:'PAPER',settings:settings(),selection}),null,2)});
+$('review').onclick=()=>run(async()=>{let r=await api('review',{settings:settings(),selection});reviewId=r.id;
+ $('confirm').querySelector('h2').textContent=mode()+' · '+account+' · '+strategyName(selection.name)+' · '+r.selected.expiry;
+ $('summary').innerHTML=metrics(r.selected)+legs(r.selected)+tiles({'Credit':money(r.selected.credit),'Worst stage':money(r.selected.stage_loss),'Stage cap':money(r.selected.configured_stage_cap)})+'<p class="bad">'+esc(r.selected.warnings.join(' · '))+'</p>Tick-rounded option LTP limits. Fills are not guaranteed.';$('start').disabled=false;$('start').textContent='Start 10-second countdown';$('confirm').showModal()});
+$('cancel').onclick=()=>$('confirm').close();
+$('confirm').onclose=()=>{clearInterval(timer);const id=reviewId;reviewId=null;state();if(id)api('cancel-countdown',{id}).catch(e=>$('notice').textContent=e.message)};
+$('start').onclick=async()=>{const id=reviewId;$('start').disabled=true;
+ try{await api('countdown',{id,ack:true})}catch(e){$('notice').textContent=e.message;$('confirm').close();return}
+ if(!$('confirm').open||id!==reviewId)return;
+ let until=Date.now()+10000;$('start').disabled=true;$('start').textContent='10';timer=setInterval(()=>{
+ let n=Math.ceil((until-Date.now())/1000);$('start').textContent=n;if(n<=0){clearInterval(timer);if(!$('confirm').open||id!==reviewId)return;reviewId=null;$('confirm').close();run(async()=>{
+ let result=await api('enter',{id,ack:true});$('notice').textContent=mode()+' · '+result.state;await monitor();await scan()})}},200)};
+let watching=false,paused=false,pendingId=null,ignored='';
+async function proposalFor(id,manual){
+ const slot=$('proposal');slot.replaceChildren();
+ if(!id||document.hidden||mode()!=='LIVE')return;
+ const {proposal}=await api('modify',{id,ack:true});
+ if(document.hidden||pendingId!==id||!manual&&ignored===JSON.stringify(proposal))return;
+ slot.innerHTML='<h3>Update pending basket orders?</h3>'+table(['Contract','Side','Filled','Pending','Current','LTP','Bid','Ask','Proposed','Impact'],proposal.changes.map(c=>[c.symbol,c.side,c.filled,c.remaining,num(c.old),num(c.ltp),num(c.bid),num(c.ask),num(c.price),money(c.impact)]));
+ for(const c of proposal.changes)slot.insertAdjacentHTML('beforeend','<label><input type="checkbox" checked>'+esc(c.symbol)+'</label> ');
+ const approve=document.createElement('button'),keep=document.createElement('button');
+ approve.textContent='Modify selected LIVE orders';keep.textContent='Keep existing';
+ approve.onclick=()=>run(async()=>{
+  const ids=proposal.changes.filter((_,i)=>slot.querySelectorAll('input')[i].checked).map(c=>c.id);
+  if(!ids.length||id!==pendingId||mode()!=='LIVE')return;
+  slot.replaceChildren();const r=await api('modify',{id,ack:true,proposal,action_confirm:true,selected:ids});
+  $('notice').textContent=r.message||'Reconcile updated orders';await monitor()
+ });
+ keep.onclick=()=>{ignored=JSON.stringify(proposal);slot.replaceChildren()};slot.append(approve,keep)
+}
+document.addEventListener('visibilitychange',()=>{$('proposal').replaceChildren()});
+setInterval(()=>{if(!busy&&watching&&!document.hidden&&!$('confirm').open)run(async()=>{
+ await monitor();if(pendingId&&!paused&&!$('proposal').children.length)await proposalFor(pendingId,false)
+})},10000);
+async function monitor(){
+ const {active}=await api('monitor');$('active').textContent=active.length?'':'No active '+mode()+' baskets.';
+ watching=mode()==='LIVE'&&active.some(r=>!['OPEN','CLOSED','RECONCILIATION_REQUIRED'].includes(r.state));
+ const next=active.find(r=>r.orders.some(o=>o.status==='OPEN'))?.id;
+ if(next!==pendingId)$('proposal').replaceChildren();pendingId=next;
+ for(const r of active){
+ let a=document.createElement('article'),p=r.protection,h=r.hcredit;a.dataset.basket=r.id;
+ a.innerHTML='<h3>'+esc([strategyName(r.strategy),r.expiry,r.state,r.action].join(' · '))+'</h3>'+tiles({'Executable MTM':money(r.net),'LTP MTM':money(r.ltp_mtm),'Target':money(r.target_inr),'Loss trigger':money(r.loss_trigger),'Captured %':num(r.captured),'Held sessions':num(r.held),'Monitor':p.status})+
+ table(['Contract','Units','LTP','LIVE close limit'],r.strikes.map(l=>[l.symbol,l.qty,num(r.ltps[l.symbol]),num(r.hc_limits[l.symbol])]))+'<p class="bad">'+esc([p.warning,r.reason].filter(Boolean).join(' · '))+'</p><small>Heartbeat '+esc(p.heartbeat)+'</small><p></p>';
+ const flags=['profit','loss','time'];for(let k of flags)a.insertAdjacentHTML('beforeend','<label><input type="checkbox" class="'+k+'" '+(p.enabled?'disabled ':'')+(p[k]?'checked':'')+'>'+k+'</label> ');
+ let arm=document.createElement('button');arm.textContent=p.enabled?'Disarm':'Enable automatic '+mode()+' exits';
+ arm.onclick=()=>run(async()=>{const checks=Object.fromEntries(flags.map(k=>[k,a.querySelector('.'+k).checked]));
+ if(!p.enabled&&!Object.values(checks).some(Boolean))throw Error('Choose profit, loss or time.');
+ if(!confirm(arm.textContent+' · '+account+' · '+r.id+' · '+money(r.target_inr)+' target / '+money(r.loss_trigger)+' stop · 0 extra ticks · no automatic repricing · alert after 60s · '+strategyName(r.strategy)+' '+r.expiry+' · '+h.target+'% profit / '+h.stop+'% loss / '+h.days+' sessions or '+p.timing.days+' DTE for selected triggers?'))return;
+ await api('monitor',{hc_authorize:{id:r.id,expiry:r.expiry,mode:mode(),ack:true,version:p.version,enabled:!p.enabled,target:h.target,stop:h.stop,timing:p.timing,...checks}});await monitor()});
+ let close=document.createElement('button');close.textContent='Close entire '+mode()+' basket';close.style.background='#a13d35';
+ close.onclick=()=>run(async()=>{if(confirm(mode()+' · '+account+' · Close '+strategyName(r.strategy)+' '+r.expiry+ (mode()==='LIVE'?' at displayed LIMITs? MTM ':' at refreshed depth? MTM ')+money(r.net)+' · Shorts first, then hedges.')){
+ await api('close',{id:r.id,ack:true,limits:r.hc_limits});await monitor()}});
+ a.append(arm,' ',close);
+ a.insertAdjacentHTML('beforeend',table(['Side','Contract','Limit','Filled','Ordered','Status','Average'],r.orders.map(o=>[o.side,o.symbol,num(o.price),o.filled,o.quantity,o.status,num(o.average)])));
+ if(mode()==='LIVE'&&r.orders.some(o=>o.status==='OPEN')){
+ let update=document.createElement('button'),pause=document.createElement('button');
+ update.textContent='Review pending LIMITs';update.onclick=()=>run(()=>proposalFor(r.id,true));
+ pause.textContent=paused?'Resume price reviews':'Pause price reviews';
+ pause.onclick=()=>{paused=!paused;$('proposal').replaceChildren();pause.textContent=paused?'Resume price reviews':'Pause price reviews'};
+ a.append(update,pause);
+ if(!r.exiting){let stop=document.createElement('button');stop.textContent='Cancel pending entries';
+ stop.onclick=()=>run(async()=>{if(confirm('Cancel pending LIVE entries? Filled quantities remain open.')){await api('cancel-entry',{id:r.id,ack:true});await monitor()}});a.append(stop)}
+ }
+ $('active').append(a)
+ }
+ historyRows=(await api('history')).trades;performanceView()
+}
+function performanceView(){
+ const date=d=>new Date(d).toLocaleDateString('sv-SE',{timeZone:'Asia/Kolkata'}),today=date(Date.now()),month=today.slice(0,7),day=new Date(today),q=Math.floor(day.getUTCMonth()/3);
+ const rows=historyRows.filter(r=>{if(!r.closed)return false;let d=date(r.closed);
+ return ({Today:d===today,'This week':d>=date(+day-(day.getUTCDay()+6)%7*86400000),'This month':d.startsWith(month),'Last month':d.startsWith(date(+new Date(month+'-01')-86400000).slice(0,7)),Quarter:d.slice(0,4)===today.slice(0,4)&&Math.floor((+d.slice(5,7)-1)/3)===q,Year:d.slice(0,4)===today.slice(0,4),Custom:(!$('from').value||d>=$('from').value)&&(!$('to').value||d<=$('to').value)})[$('period').value]??true});
+ let win=0,loss=0,gain=0,cost=0,total=0,peak=0,dd=0,fees=0;
+ for(const r of rows){let x=r.net;if(x>0){win++;gain+=x}if(x<0){loss++;cost-=x}total+=x;fees+=r.fees||0;peak=Math.max(peak,total);dd=Math.max(dd,peak-total)}
+ const grouped=new Map();
+ for(const r of rows){
+ const h=r.hcredit||{}, exit=['TIME_EXIT','PROFIT_TARGET','STOP_LOSS'].includes(r.reason)?'Automatic':'Manual';
+ const name=[strategyName(r.strategy),r.strategy==='Safe'?'3% OTM':r.strategy==='Fly'?0:r.strategy==='Wide'?300:h.offset,r.strategy==='Safe'?'4% OTM':h.width,exit].join(' · ');
+ const g=grouped.get(name)||[name,0,0,0];g[1]++;g[2]+=r.net;g[3]+=r.margin||0;grouped.set(name,g)
+ }
+ $('closed').innerHTML=tiles({Trades:rows.length,Wins:win,Losses:loss,'Win %':num(100*win/rows.length),'Net P&L':money(total),'Estimated fees':money(fees),'Avg win':money(gain/win),'Avg loss':money(-cost/loss),'Profit factor':num(gain/cost),Drawdown:money(dd),'Gross wins':money(gain),'Gross losses':money(-cost),'Worst':money(rows.length?Math.min(...rows.map(r=>r.net)):null)})+
+ table(['Strategy · offset · hedge · exit','Count','Net','Net / total margin %'],[...grouped.values()].map(([k,n,v,margin])=>[k,n,money(v),num(100*v/margin)]))+
+ table(['Opened','Closed','Strategy','Expiry','Lots','Credit','Max profit','Max loss','Net','Captured %','Margin %','Est. costs','Slippage','Minutes','Reason'],rows.map(r=>[r.opened,r.closed,strategyName(r.strategy),r.expiry,r.lots,money(r.entry_credit),money(r.locked_profit),money(r.locked_loss),money(r.net),num(r.captured),num(r.margin_return_pct),money(r.fees),money(r.execution_slippage),num(r.holding_minutes),r.reason]))
+}
+for(let k of ['from','to','period'])$(k).onchange=performanceView;
+$('mtm').onclick=()=>run(monitor);
+let refreshTimer;
+function schedule(){clearInterval(refreshTimer);let s=+$('refresh').value;if(s)refreshTimer=setInterval(()=>{if(!document.hidden&&!$('confirm').open)run(refresh)},s*1000)}
+async function refresh(){await approvals();try{await monitor()}finally{await scan(true)}}
+$('mode').onchange=()=>{
+ if(mode()==='LIVE'&&!confirm('Switch to real-money Kite execution for '+account+'? Orders require separate approval.'))$('mode').value='PAPER';
+ watching=false;pendingId=null;$('proposal').replaceChildren();$('ledgerMode').textContent=mode();approved=false;
+ $('modeNote').className=mode()==='LIVE'?'bad':'ok';selection=null;$('active').replaceChildren();historyRows=[];performanceView();run(refresh)
+};
+$('replay').onclick=()=>run(async()=>{
+ const f=$('archive').files[0];if(!f||f.size>32000000)throw Error('Choose an option archive under 32 MB.');
+ $('research').textContent='';
+ const {groups}=await api('replay',{mode:'PAPER',archive:JSON.parse(await f.text()),settings:settings()});
+ $('research').innerHTML=groups.length?table(['Strategy','Width','DTE','Hold','Target %','Regime','Samples','Target first %','Net expectancy','Drawdown','Costs','Holdout N','Holdout net / trade'],groups.map(g=>[strategyName(g.key[0]),...g.key.slice(1),g.overall.count,num(g.hit),money(g.overall.expectancy),money(g.overall.drawdown),money(g.fees),g.evaluation.holdout?.count,money(g.evaluation.holdout?.expectancy)])):'No qualifying observations';
+});
+state();schedule();run(async()=>{await syncRisk();await refresh()})
+</script></main></body></html>

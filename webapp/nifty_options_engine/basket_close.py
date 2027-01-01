@@ -26,7 +26,7 @@ def close_basket(repo, account, execution_id, broker, validator, *, reason='MANU
     if record.get('kind') != 'BASKET' or not record.get('strategy_id'):
         raise PermissionError('A registered NIFTY basket is required.')
     if record.get('origin') == 'NIFTY3':
-        raise PermissionError('This coordinator is for NIFTY 2.0 baskets.')
+        raise PermissionError('This coordinator is for NIFTY-Positions baskets.')
     if record.get('mode') != 'LIVE':
         # Shared legacy PAPER reconciliation assumes fills at LIMIT. Do not
         # silently use that assumption for automatic basket liquidation.

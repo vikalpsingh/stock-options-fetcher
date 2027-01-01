@@ -8,7 +8,7 @@ from nifty_options_engine.reconciliation import reconcile_nifty_hedge_allocation
 from nifty_options_engine.ui import day_change_badge
 
 
-def add_payoffs(result):
+def add_payoffs(result, *, nifty=False):
     rows=result['rows']
     spot=result.get('spot')
     panels=result['payoffs']={}
@@ -46,7 +46,12 @@ def add_payoffs(result):
             if flat:
                 panel['plateau']=flat
                 level=flat[2]
-        panel['svg']=chart(data,matched,spot,profit_level=level).replace('NIFTY expiry settlement','BANKNIFTY expiry settlement')
+        panel['svg']=chart(data,matched,spot,profit_level=level,wide=nifty)
+        if nifty:
+            panel['mtm']=sum(r['mtm'] for r in group) if all(r['mtm'] is not None for r in group) else None
+            panel['count']=len(group)
+        else:
+            panel['svg']=panel['svg'].replace('NIFTY expiry settlement','BANKNIFTY expiry settlement')
         if spot:
             panel['scenarios']=[dict(move=move,settlement=spot*(1+move/100),
                 pnl=data['realised']+sum(contribution(l,spot*(1+move/100)) for l in matched))

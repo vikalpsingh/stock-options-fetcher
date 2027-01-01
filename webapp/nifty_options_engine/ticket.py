@@ -95,6 +95,10 @@ def build_ticket(selection, context, config, *, for_execution=True):
     selected_sides = [side for side in ("PE", "CE") if selection.get("include_" + side.lower())]
     from .directional_trend import entry_checks
     directional_checks = entry_checks(selection, context, config)
+    # Manual NIFTY3 entry only. Expired research cannot confirm direction.
+    # Preserve current vetoes and independently verify spot, session and ledger.
+    expired_trend = bool(config.get('nifty3_entry_age') and directional_checks and
+                         all(row['status']=='WARNING' for row in directional_checks))
     checks.extend(directional_checks)
     if selection.get('direct_trade'):
         from .direct_trade import allowed
@@ -210,8 +214,17 @@ def build_ticket(selection, context, config, *, for_execution=True):
     mode = selection.get("mode", "PAPER")
     check("Mode", mode in {"PAPER", "LIVE"}, "Explicit PAPER or LIVE mode required.")
     if mode == "LIVE":
+        if config.get('nifty3_entry_age'):
+            # Only matching contracts conflict. Independent portfolio and
+            # unhedged-risk checks still see other NIFTY option exposures.
+            selected = {p['tradingsymbol'] for p in payloads}
+            pending = sorted({o['tradingsymbol'] for o in context.get('orders', [])
+                              if o.get('tradingsymbol') in selected and o.get('exchange','NFO')=='NFO'
+                              and str(o.get('status','')).upper() not in ('COMPLETE','CANCELLED','REJECTED')})
+            check('Selected contract orders', not pending,
+                  'Reconcile Kite orders for '+', '.join(pending) if pending else 'No conflicting orders.')
         check("LIVE enabled", config["live_enabled"] and context.get("live_ack_enabled", False),
-              "Enable NIFTY 2.0 LIVE in settings and the existing broker live-order acknowledgement.")
+              "Enable NIFTY-Positions LIVE in settings and the existing broker live-order acknowledgement.")
         if for_execution:
             check("Market session", context.get("market_open", False), "Exchange is closed or current session data is unavailable. Refresh during the trading session before GO.")
         check("Broker account", bool(context.get("session_fingerprint")), "Verified broker session required.")
@@ -229,7 +242,9 @@ def build_ticket(selection, context, config, *, for_execution=True):
                 checks.append(dict(name='Strategy advisory',status='WARNING',
                     reason='Legacy scan advice differs from this manual ticket. Review selected contracts and risk.'))
             else:
-                check('NIFTY risk approval', False, 'Event or risk approval is unavailable or blocked. Refresh before entry.')
+                issues = guard.get('review_issues') if config.get('nifty3_entry_age') else None
+                check('NIFTY risk approval', False, '. '.join(issues) if issues else
+                      'Event or risk approval is unavailable or blocked. Refresh before entry.')
     margin = number(context.get("margin"))
     funds = number(context.get("funds"))
     # Explicit user policy: margin is informational for NIFTY tickets. Kite is
@@ -258,7 +273,7 @@ def build_ticket(selection, context, config, *, for_execution=True):
         check('DTV caution controls '+side, controlled,
               'CAUTION requires bounded payoff, fresh prices, full depth and the configured spread limit.')
     strategy = "IRON_CONDOR" if len(selected_sides) == 2 else "BULL_PUT_SPREAD" if selected_sides == ["PE"] else "BEAR_CALL_SPREAD"
-    check("NIFTY enabled", config.get("enabled") is True, "NIFTY 2.0 must be enabled in settings.")
+    check("NIFTY enabled", config.get("enabled") is True, "NIFTY-Positions must be enabled in settings.")
     check("Allowed strategy", strategy in config.get("allowed_strategies", []),
           "The selected strategy must be enabled in settings.")
     # Explicit quick-pair override: directional strategy advice is informational.
@@ -274,8 +289,18 @@ def build_ticket(selection, context, config, *, for_execution=True):
     # Exit and hedge-repair services use their own risk-reducing authorization.
     if context.get('market_session') is not None:
         from .readiness import entry_readiness
-        readiness, reason = entry_readiness(context, selected_sides)
-        check('Final trade readiness', readiness == 'READY FOR PREVIEW', reason)
+        if expired_trend:
+            from .readiness import monthly_view
+            ledger = monthly_view(context.get('monthly'))
+            check('Entry session', context['market_session'].get('new_entries_allowed'), 'Session does not allow entry.')
+            check('Monthly capacity', ledger['verified'] and ledger['display_state']!='HARD BLOCK',
+                  'Monthly ledger unavailable or locked.')
+            spot_quote = context['quotes'].get('NSE:NIFTY 50') or {}
+            check('NIFTY spot', (number(spot_quote.get('last_price')) or 0)>0 and
+                  is_quote_fresh(spot_quote,15,now), 'Refresh NIFTY spot before entry.')
+        else:
+            readiness, reason = entry_readiness(context, selected_sides)
+            check('Final trade readiness', readiness == 'READY FOR PREVIEW', reason)
     display_legs = []
     for side in ('PE', 'CE'):
         for action, field in (('BUY', 'hedge_'), ('SELL', 'short_')):

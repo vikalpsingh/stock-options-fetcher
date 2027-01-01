@@ -74,6 +74,13 @@ def replay(sample,p,hc,schedules,calendar,now,spread):
     stop=loss*p['stop']/100
     if intra and p['preset']:
         target,stop=p['fixed_profit'],p['fixed_stop']
+    return exit_path(sample,p,schedules,calendar,now,start,expiry,sid,r['symbols'],qty,margin,credit,
+                     loss,entry_fee,slip,target,stop,intra)
+
+
+def exit_path(sample,p,schedules,calendar,now,start,expiry,sid,symbols,qty,margin,credit,
+              loss,entry_fee,slip,target,stop,intra):
+    day=start.date()
     prev=start
     peak_margin=margin
     path=[]
@@ -83,7 +90,7 @@ def replay(sample,p,hc,schedules,calendar,now,spread):
                 (not intra or at.date()==day and at.time()<=time(14,40)),'Invalid monitoring time')
         prev=at
         closing_buy=closing_sell=0
-        for i,s in enumerate(r['symbols']):
+        for i,s in enumerate(symbols):
             q=obs['quotes'][s]
             require(0<=(at-timestamp(q['timestamp'])).total_seconds()<=5,'Future or stale exit depth')
             amount=liquidation(q,-qty if i%2 else qty,at)
@@ -93,7 +100,7 @@ def replay(sample,p,hc,schedules,calendar,now,spread):
             else:
                 closing_sell+=amount
         debit=closing_buy-closing_sell
-        fees=entry_fee+charge(schedules,at.date(),closing_buy,closing_sell,len(legs))
+        fees=entry_fee+charge(schedules,at.date(),closing_buy,closing_sell,len(symbols))
         net=round(credit-debit-fees-slip,2)
         require(number(net) and number(obs['margin']) and obs['margin']>=0,'Missing observation margin')
         path.append(net)
@@ -105,7 +112,7 @@ def replay(sample,p,hc,schedules,calendar,now,spread):
                 'TIME_EXIT' if not intra and sessions>=p['days'] else None)
         if reason:
             return dict(start=start,end=at,regime=sample['regime'],strategy=sid,expiry=sample['expiry'],
-                        symbols=r['symbols'],quantity=qty,lots=p['lots'],credit=credit,debit=debit,
+                        symbols=symbols,quantity=qty,lots=p['lots'],credit=credit,debit=debit,
                         entry_margin=margin,margin=peak_margin,budget=loss,net=net,gross=credit-debit,
                         fees=fees,slippage=slip,mae=min(0,min(path)),mfe=max(0,max(path)),exit_reason=reason,
                         days=max(1,sessions),entry_session=calendar[day],session=calendar[at.date()],

@@ -26,6 +26,24 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
  assert.equal(await page.inputValue('#gap_refresh'),refreshDefault);
  assert.match(await page.innerText('#gapPanel'),/Gap & Market Risk Intelligence/);
  assert.equal(await page.locator('#gapMetrics .metrics > div').count(),5);
+ assert.equal(await page.locator('#gapFocus strong').count(),5);
+ assert.match(await page.innerText('#ivxBanner'),/BANKNIFTY ATM IV.*2027-01-25.*TEST/s);
+ assert.equal(await page.locator('#ivxRows tbody tr').count(),11);
+ assert.match(await page.innerText('#flyCards [data-fly="7"] >> xpath=..'),/High-volatility setup/);
+ assert.equal(await page.locator('#spotRanges > div').count(),3);
+ assert.equal(await page.locator('#curve [data-axis="dma"]').count(),3);
+ assert.equal(await page.locator('#chart [data-ema]').count(),4);
+ assert.equal(new Set(await page.locator('#chart [data-ema]').evaluateAll(ls=>ls.map(l=>l.getAttribute('stroke')))).size,4);
+ assert(await page.locator('#chart [data-time]').count()>1);
+ await page.click('#expand');
+ await page.locator('#expand[aria-pressed="true"]').waitFor();
+ assert(await page.locator('#plot #fitLevels').isVisible());
+ await page.check('#fitLevels');
+ assert.equal(await page.locator('#chart [data-level="BUY"] path').count(),4);
+ assert.equal(await page.locator('#chart [data-level="SELL"] path').count(),4);
+ await page.uncheck('#fitLevels');
+ await page.click('#expand');
+ await page.locator('#expand[aria-pressed="false"]').waitFor();
  assert.equal(await page.inputValue('#range'),'1d');
  assert.equal(await page.inputValue('#frame'),'5minute');
  assert(await page.evaluate(()=>scanDue-Date.now()>40000&&scanDue-Date.now()<=60000));
@@ -87,10 +105,27 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
  await page.click('#optimize');
  await page.waitForFunction(()=>document.querySelectorAll('#smartResult table:first-of-type tbody tr').length>=16&&!document.querySelector('#sellStrategy').disabled);
  await page.click('#smart > summary');
- for(const [method,label] of [['5','Equilibrium Iron Condor'],['6','Strict Spot OTM Iron Condor'],['1','Premium equilibrium iron fly'],['hourly','Futures ATM iron fly'],['4','Futures ATM iron fly']]){
+ for(const [method,label] of [['5','SAFE iron condor'],['6','Strict Spot OTM Iron Condor'],['1','Premium equilibrium iron fly'],['hourly','Futures ATM iron fly'],['4','Futures ATM iron fly']]){
    if(['hourly','4'].includes(method))await page.selectOption('#sellStrategy',method);else await page.click('#flyCards [data-fly="'+method+'"]');
    await page.waitForFunction(label=>!document.querySelector('#sellStrategy').disabled&&document.querySelector('#strategy').innerText.includes(label),label);
    assert.equal(await page.inputValue('#sellStrategy'),method);
+   const ticks=await page.locator('#curve [data-axis] text').evaluateAll(nodes=>nodes.map(el=>[el.textContent,el.getAttribute('fill'),el.getAttribute('y')]));
+   assert(ticks.some(([label,color])=>label==='BANKNIFTY CMP 50,000'&&color==='#1d4ed8'));
+   for(const side of ['BUY','SELL'])for(const kind of ['PE','CE']){
+     assert(ticks.some(([label,color])=>label.startsWith(side+' '+kind+' ')&&color===(side==='BUY'?'#047857':'#b42318')));
+   }
+   if(method==='1')assert.equal(new Set(ticks.filter(([label])=>label.startsWith('SELL')).map(t=>t[2])).size,2);
+   if(method==='5'){
+     assert.equal(await page.textContent('#sellStrategy option[value="5"]'),label);
+     for(const selector of ['#basketLegend','#orderStats','#candidates','#flyCards']){
+       assert((await page.textContent(selector)).includes(label),selector);
+     }
+     assert.equal(await page.evaluate(()=>strategyName('Safe')),label);
+     assert.equal(await page.evaluate(()=>strategyName('Equilibrium Iron Condor · 300 + 600')),'Equilibrium Iron Condor · 300 + 600');
+     assert(await page.isDisabled('#offset')&&await page.isDisabled('#width'));
+     assert.match(await page.innerText('#flyCards'),/SELL 3% OTM · BUY 4% OTM/);
+     assert.equal(await page.locator('#widths').isVisible(),false);
+   }
    if(method==='1'){
      assert.match(await page.innerText('#basketLegend'),/Max profit point at expiry.*50,000/);
      assert.equal(await page.locator('#chart [data-zone="peak"]').count(),1);
@@ -99,7 +134,7 @@ const {chromium}=require('playwright'),assert=require('node:assert/strict');
    assert(await page.locator('#curve polyline').first().isVisible());
  }
  assert.match(await page.innerText('#signals'),/1h basket signal · Bullish/s);
- assert.match(await page.innerText('#readout'),/Close .*EMA 20 .* 50 .* 200/);
+ assert.match(await page.innerText('#readout'),/IST.*Close .*EMA 10 .*EMA 20 .*EMA 50 .*EMA 200/s);
  assert.equal(await page.innerText('#place'),'PLACE PAPER ORDER AT CMP');
  assert.match(await page.innerText('#orderStats'),/Max net profit[\s\S]*Max loss[\s\S]*Expiry POP/);
  assert(await page.isDisabled('#place'));

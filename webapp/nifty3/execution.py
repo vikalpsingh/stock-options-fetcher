@@ -15,7 +15,7 @@ from app_time import is_quote_fresh
 
 def owned(repo, account, eid):
     record=repo.get(account,eid)
-    if record.get('origin')!='NIFTY3':raise PermissionError('Not a NIFTY 3.0 execution')
+    if record.get('origin')!='NIFTY3':raise PermissionError('Not a NIFTY-Research execution')
     return record
 
 
@@ -28,20 +28,29 @@ def advance(repo,account,eid,broker,validator,now,*,confirmed=False):
     racing refresh requests from submitting the same short twice.
     """
     row=owned(repo,account,eid)
+    if row.get('entry_stopped_at'):
+        return row
     if row.get('exit_latched_at'):raise PermissionError('Exit latched; entry cannot continue')
     if row.get('modification',{}).get('status') in {'SUBMITTING','UNKNOWN','AWAITING_CONFIRMATION'}:
         return row  # Reconcile modification before placing any further leg.
     if row['state']=='REVIEW':
         if not confirmed:raise PermissionError('Explicit basket confirmation required')
         reviewed=datetime.fromisoformat(row['reviewed_at'])
-        if not 10<=(now-reviewed).total_seconds()<=30:
+        elapsed=(now-reviewed).total_seconds()
+        # Only a server-issued NIFTY3 review gets the extended confirmation window.
+        deadline=row.get('review_deadline') if row.get('origin')=='NIFTY3' else None
+        expired=(now>=datetime.fromisoformat(deadline) or elapsed>=40) if deadline else elapsed>30
+        if elapsed<10 or expired:
             raise PermissionError('Wait ten seconds; regenerate expired preview')
-        validator(row,'ENTRY')
+        # submit_basket_hedges performs the mandatory ENTRY validation immediately
+        # before its atomic claim. Do not repeat that full broker snapshot here.
         row['basket_consent']=dict(at=now.isoformat(),mode=row['mode'])
         row=repo.save(row)
         row=submit_basket_hedges(repo,account,eid,broker,validator,True,now=now)
     if not row.get('basket_consent'):raise PermissionError('Saved basket consent required')
     row=reconcile_basket(repo,account,eid,broker)
+    if row.get('entry_stopped_at'):
+        return row
     row=resume_unsent_hedges(repo,account,row,broker,validator)
     if row['state'] in {'HEDGE_FILLED','SHORT_PENDING','SHORT_PARTIAL'}:
         row=confirm_basket_shorts(repo,account,eid,broker,validator,True)
@@ -57,7 +66,7 @@ def resume_unsent_hedges(repo,account,row,broker,validator):
     """
     from trade_protected_execution import _basket_order
     if (row['state'] in {'REVIEW','RECONCILIATION_REQUIRED','CLOSED','RECOVERY_READY'}
-            or row.get('exit_legs') or not row.get('basket_consent')):
+            or row.get('entry_stopped_at') or row.get('exit_legs') or not row.get('basket_consent')):
         return row
     safe={'NOT_SUBMITTED','OPEN','PENDING','PARTIALLY_FILLED','COMPLETE'}
     if any(l['status'] not in safe for l in row['legs']):return row
@@ -71,7 +80,7 @@ def resume_unsent_hedges(repo,account,row,broker,validator):
         row=repo.save(row)  # CAS before the broker call prevents duplicate submissions.
         _basket_order(row,row['legs'][index],broker)
         row=repo.save(row)
-        if row['legs'][index]['status']=='SUBMISSION_UNKNOWN':break
+        if row['legs'][index]['status'] in ('SUBMISSION_UNKNOWN','REJECTED'):break
     return row
 
 
@@ -82,18 +91,27 @@ def status(record):
     buys=[l for l in record['legs'] if l['payload']['transaction_type']=='BUY']
     hedged=bool(buys) and all(l['status']=='COMPLETE' and l['filled']==l['payload']['quantity'] for l in buys)
     blocked=record['state']=='RECONCILIATION_REQUIRED' or any(l['status'] in {'REJECTED','CANCELLED','SUBMISSION_UNKNOWN'} for l in record['legs'])
+    exiting=bool(record.get('exit_legs')) or record['state']=='CLOSED'
     phase='COMPLETE' if complete else 'REVIEW_REQUIRED' if blocked else 'SELL_EXECUTION' if hedged else 'BUY_HEDGES'
     instruction={'COMPLETE':'All basket legs have confirmed fills.',
         'REVIEW_REQUIRED':'Execution needs review. No automatic retry; retain filled hedges.',
         'SELL_EXECUTION':'All selected hedges filled. Revalidate before submitting unsent SELL legs.',
         'BUY_HEDGES':'Waiting for every BUY hedge to fill. SELL legs remain withheld.'}[phase]
-    return dict(execution_id=record['id'],state=record['state'],all_filled=complete,
-        phase=phase,progress_message=instruction,hedges_filled=hedged,
-        can_continue=bool(record.get('basket_consent')) and not blocked and not complete,
-        can_resume_hedges=bool(record.get('basket_consent')) and not blocked
+    stopped=bool(record.get('entry_stopped_at'))
+    if stopped:
+        blocked=True
+        instruction='Entry stopped. Verify any pending orders and fills in Kite.'
+    return dict(execution_id=record['id'],entry_stopped=stopped,state=record['state'],all_filled=complete,
+        phase='EXIT' if exiting else phase,
+        progress_message=('Basket closed.' if record['state']=='CLOSED' else 'Use Active basket monitoring for exit fills.') if exiting else instruction,
+        hedges_filled=hedged,
+        can_continue=not exiting and bool(record.get('basket_consent')) and not blocked and not complete,
+        can_resume_hedges=not exiting and bool(record.get('basket_consent')) and not blocked
             and record['state'] not in {'REVIEW','CLOSED','RECOVERY_READY'}
             and any(l['status']=='NOT_SUBMITTED' for l in buys),
-        note=record.get('note',''),modification=record.get('modification'),
+        note=next((l['payload']['tradingsymbol']+' · '+l['submission_note'] for l in record['legs']
+                   if l.get('submission_note') and l['status'] in ('REJECTED','SUBMISSION_UNKNOWN')),
+                  'Kite receipt unknown. No automatic retry.' if record['state']=='RECONCILIATION_REQUIRED' else record.get('note','')),modification=record.get('modification'),
         legs=[dict(contract=l['payload']['tradingsymbol'],side=l['payload']['transaction_type'],
             quantity=l['payload']['quantity'],filled=l['filled'],average=l.get('average'),
             limit=l['payload']['price'],order_id=l.get('order_id'),status=l['status']) for l in record['legs']])

@@ -145,6 +145,7 @@ def test_browser(hc,tmp_path,monkeypatch):
     if not node or subprocess.run([node,'-e',"require.resolve('playwright')"],capture_output=True).returncode:
         pytest.skip('Playwright needed')
     call,kite,repo=hc
+    add_safe_contracts(kite)
     class Handler(BaseHTTPRequestHandler):
         def send(self,raw,kind):
             self.send_response(200)
@@ -518,25 +519,50 @@ def test_three_fly_choices_distinct_strikes(hc):
     assert not kite.sent
 
 
+def add_safe_contracts(kite):
+    for i,(strike,kind) in enumerate([(48000,'PE'),(48500,'PE'),(52000,'CE'),(51500,'CE')]):
+        kite.master.append(dict(kite.master[0],strike=strike,instrument_type=kind,instrument_token=1550+i,
+            bid=20 if i%2==0 else 220,tradingsymbol=f'BANKNIFTY27JAN{strike}{kind}'))
+
+
+def test_safe_scan(hc):
+    call,kite,_=hc
+    add_safe_contracts(kite)
+    report=call('scan',mode='PAPER',settings=dict(method=5,width=900,offset=500))
+    row=report['candidates'][5]
+    assert row['strategy_type'].startswith('SAFE iron condor')
+    assert [l['strike'] for l in row['legs']]==[48000,48500,52000,51500]
+    assert row['conservative']['width']==500 and not report['widths']
+    simulation=call('test',mode='TEST',settings=dict(method=5,width=900,offset=500),
+                    symbols=row['symbols'],expiry=row['expiry'])
+    assert simulation['simulated']==4
+    assert not kite.sent
+
+
 def test_offset_condor_reference():
     from banknifty.hcredit import basket_metrics
     p=settings(dict(method=5))
     assert (p['method'],p['offset'],p['width'],p['target'],p['stop'])==(5,300,600,25,30)
     chain={}
     for k,kind in [(63400,'PE'),(63400,'CE'),(62500,'PE'),(63100,'PE'),(63700,'CE'),
-                   (64300,'CE'),(63800,'CE'),(64400,'CE')]:
+                   (64300,'CE'),(63800,'CE'),(64400,'CE'),(60800,'PE'),(61500,'PE'),(66000,'CE'),(65400,'CE')]:
         s=str(k)+kind
         chain[s]=dict(strike=k,instrument_type=kind,expiry='2027-01-25',tradingsymbol=s,
                       last_price=100,bid=99,ask=101,bid_qty=30,ask_qty=30,age=0)
     engine=PremiumBalanceStrikeEngine(dict(spot=63410,expiry='2027-01-25',chain=chain,spread_limit=5,dte=30),p)
-    assert engine.legs(p)==['62500PE','63100PE','64300CE','63700CE']
+    assert engine.legs(p)==['60800PE','61500PE','66000CE','65400CE']
+    assert engine.legs(dict(p,offset=500,width=1000))==engine.legs(p)
+    engine.spot=63550
+    with pytest.raises(ValueError,match='Missing listed contract'):
+        engine.legs(p)
+    engine.spot=63410
     assert engine.legs(dict(p,method=6))==['62500PE','63100PE','64400CE','63800CE']
     legs=[dict(chain[s],option_type=s[-2:],transaction_type='BUY' if i%2==0 else 'SELL',quantity=30)
           for i,s in enumerate(engine.legs(p))]
     values=[30*x for x in (-750,940.05,-660.40,894.05)]
     a=basket_metrics(legs,values,500,p,None)
-    for key,v in dict(gross=12711,net=12211,risk=5789,lower=62692.9667,upper=64107.0333,
-                      target=3052.75,stop=1736.70).items():
+    for key,v in dict(gross=12711,net=12211,risk=8789,lower=61092.9667,upper=65807.0333,
+                      target=3052.75,stop=2636.70).items():
         assert a[key]==pytest.approx(v,abs=.0001)
     legs[2]['transaction_type']='SELL'
     with pytest.raises(ValueError):
@@ -546,7 +572,11 @@ def test_offset_condor_reference():
 def test_default_condor_preview(hc):
     call,kite,_=hc
     scan=call('scan',mode='PAPER',settings={})
-    for i in (5,6,7):
+    safe=scan['candidates'][5]
+    assert not safe['eligible'] and 'symbols' not in safe
+    assert [l['strike'] for l in safe['indicative']]==[48000,48500,52000,51500]
+    assert "Missing listed contract (48000, 'PE')" in safe['blocks']
+    for i in (6,7):
         c=scan['candidates'][i]
         assert c.get('legs'),c['blocks']
         a=c['conservative']
@@ -567,9 +597,10 @@ def test_matched_condor_replay():
         chain={}
         quotes={}
         for k,kind in [(50000,'PE'),(50000,'CE'),(49400,'PE'),(50600,'CE'),
-                       (49700,'PE'),(50300,'CE'),(49100,'PE'),(50900,'CE')]:
+                       (49700,'PE'),(50300,'CE'),(49100,'PE'),(50900,'CE'),
+                       (48000,'PE'),(48500,'PE'),(52000,'CE'),(51500,'CE')]:
             s=str(k)+kind
-            bid=325 if abs(k-50000)<=300 else 19
+            bid=325 if abs(k-50000)<=300 else 235 if abs(k-50000)==1500 else 19
             chain[s]=dict(tradingsymbol=s,strike=k,expiry=expiry,lot_size=30,instrument_type=kind,
                           bid=bid,ask=bid+1,bid_qty=60,ask_qty=60,last_price=bid,asof=at.isoformat(),iv=15)
             exit_bid=100 if bid==325 else 15
@@ -577,7 +608,7 @@ def test_matched_condor_replay():
                            depth=dict(buy=[dict(price=exit_bid,quantity=60)],sell=[dict(price=exit_bid+1,quantity=60)]))
         samples.append(dict(chain=chain,spot=50000,expiry=expiry,decision=at.isoformat(),spread_limit=10,
             sessions=20 if i%2==0 else 25,charges=500,slippage=0,remaining=10000,funds=500000,
-            margin=[100000]*7,forward=50000,p90_points=300,next_trading_date=end.date().isoformat(),
+            margin={'1':100000,'6':100000,'Safe':100000},safe_symbols=['48000PE','48500PE','52000CE','51500CE'],forward=50000,p90_points=300,next_trading_date=end.date().isoformat(),
             observations=[dict(asof=end.isoformat(),sessions=1,quotes=quotes)]))
     matrix=replay(samples,{})[-1]['matched_comparison']
     assert len(matrix)==12
@@ -740,3 +771,239 @@ def test_futures_condor_63400_and_stage(hc):
     assert past['readiness']['side_caps']==dict(PE=15000,CE=15000)
     assert not past['readiness']['excess']
     assert not kite.sent and not repo.active()
+
+
+@pytest.mark.parametrize("move", [-1, 1])
+def test_hcredit_cmp_refresh_and_fill_barrier(hc,move):
+    call,kite,repo=hc
+    cfg=dict(width=300,method=4,stop=70,cmp=True)
+    c=call('scan',settings=cfg)['candidates'][1]
+    assert c['eligible'],c['blocks']
+    key=call('review',settings=cfg,symbols=c['symbols'],expiry=c['expiry'])['review']
+    call('countdown',id=key,ack=True)
+    earlier=(NOW-timedelta(seconds=11)).isoformat()
+    repo.save(dict(repo.owned(key),reviewed_at=earlier,countdown=earlier))
+    buys={l['tradingsymbol']:l['ask'] for l in c['legs'] if l['transaction_type']=='BUY'}
+    for leg in kite.master:
+        if leg['tradingsymbol'] in buys:
+            leg['bid']+=move
+    if move>0:
+        with pytest.raises(ValueError):
+            call('enter',settings=cfg,id=key,ack=True)
+        assert not kite.sent
+        return
+    call('enter',settings=cfg,id=key,ack=True)
+    assert [o['transaction_type'] for o in kite.sent]==['BUY','BUY']
+    assert all(o['price']==buys[o['tradingsymbol']]-1 for o in kite.sent)
+    kite.fill(0,15)
+    kite.fill(1)
+    call('monitor')
+    assert len(kite.sent)==2
+    kite.fill(0)
+    for i in (2,3):
+        result=call('monitor')
+        assert len(kite.sent)==i+1,result['active'][0].get('reason')
+        assert kite.sent[i]['transaction_type']=='SELL'
+        assert kite.sent[i]['price']==180
+        kite.fill(i)
+
+
+def test_cmp_uses_fresh_depth_only_for_standard_entry(hc,monkeypatch):
+    call,kite,_=hc
+    original=kite.quote
+    def quotes(keys):
+        book=original(keys)
+        for symbol,q in book.items():
+            if symbol.endswith(('PE','CE')):
+                q['last_trade_time']=NOW-timedelta(minutes=3)
+        return book
+    monkeypatch.setattr(kite,'quote',quotes)
+    cfg=dict(width=300,method=4,stop=70)
+    fixed=call('scan',settings=cfg)['candidates'][1]
+    assert not fixed['eligible'] and 'Stale spot or option LTP. Refresh prices.' in fixed['blocks']
+    fresh=call('scan',settings=dict(cfg,cmp=True))['candidates'][1]
+    assert fresh['eligible'],fresh['blocks']
+    assert fresh['conservative']['readiness']['capacity']['remaining']>0
+    reviewed=call('review',settings=dict(cfg,cmp=True),symbols=fresh['symbols'],expiry=fresh['expiry'])
+    assert reviewed['review'],reviewed['selected']['blocks']
+    def stale(keys):
+        book=quotes(keys)
+        for symbol,q in book.items():
+            if symbol.endswith(('PE','CE')):
+                q['timestamp']=NOW-timedelta(minutes=3)
+        return book
+    monkeypatch.setattr(kite,'quote',stale)
+    assert not call('scan',settings=dict(cfg,cmp=True))['candidates'][1]['eligible']
+    assert not kite.sent
+
+
+def test_hcredit_shared_capacity_shortfall():
+    from banknifty.hcredit import explain_capacity,risk_summary
+    c=dict(stage_cap=14360,configured_stage_cap=50000,blocks=['Trend conflict or insufficient confirmation'],
+           budget=dict(basket_limit=10000,sides={k:dict(limit=14360) for k in ('PE','CE')}))
+    report=risk_summary(c,settings({}),8879.5,9120.5,37259,dict(PE=14587,CE=12500),14360,300000,live=True)
+    explain_capacity(report,dict(cap=60000,risk=45640,hc_monthly_left=100000,regime='UNSTABLE'),c,37259)
+    assert report['capacity']['remaining']==14360
+    assert '22,899.00' in report['guidance'][0]
+    assert '227.00' in report['excess'][1]
+    assert 'UNSTABLE' in report['guidance'][-1]
+
+
+def test_deep_otm_cmp_buy_without_trade(hc,monkeypatch):
+    call,kite,_=hc
+    original=kite.quote
+    cfg=dict(width=300,method=4,stop=70,cmp=True)
+    candidate=call('scan',settings=cfg)['candidates'][1]
+    symbol=candidate['legs'][0]['tradingsymbol']
+    def book(keys):
+        result=original(keys)
+        q=result.get('NFO:'+symbol)
+        if q:
+            q.pop('last_price',None)
+            q['depth']['sell'][0]['quantity']=1001
+        return result
+    monkeypatch.setattr(kite,'quote',book)
+    c=call('scan',settings=cfg)['candidates'][1]
+    assert c['eligible'],c['blocks']
+    assert c['legs'][0]['price']==c['legs'][0]['ask']
+    assert c['credit']==sum(l['quantity']*l['price']*(1 if l['transaction_type']=='SELL' else -1) for l in c['legs'])
+    reviewed=call('review',settings=cfg,symbols=c['symbols'],expiry=c['expiry'])
+    assert reviewed['review'],reviewed['selected']['blocks']
+    assert not kite.sent
+
+
+def test_safe_deep_book_freshness_and_side():
+    from banknifty.hcredit import hedge_quote_issue
+    leg=dict(age=1,bid=487.5,ask=495.3,bid_qty=5000,ask_qty=1001)
+    assert hedge_quote_issue(leg,True) is None
+    assert hedge_quote_issue(leg,False)
+    assert hedge_quote_issue(dict(leg,ask_qty=1000),True)
+    assert hedge_quote_issue(dict(leg,age=16),True)
+    assert hedge_quote_issue(dict(leg,bid=500),True)
+    assert hedge_quote_issue(dict(leg,ask_qty=0),True)
+
+
+def test_safe_refresh_only_expired_hedge(hc,monkeypatch):
+    call,kite,_=hc
+    symbol='BANKNIFTY27JAN48000PE'
+    key='NFO:'+symbol
+    kite.master.append(dict(kite.master[0],strike=48000,instrument_token=7123,
+                            tradingsymbol=symbol,instrument_type='PE'))
+    original=kite.quote
+    requests=[]
+    def quotes(keys):
+        result=original(keys)
+        if key in keys:
+            requests.append(keys)
+            if len(requests)==1:
+                result[key]['timestamp']=NOW-timedelta(seconds=20)
+        return result
+    monkeypatch.setattr(kite,'quote',quotes)
+    call('scan',settings=dict(method=5,cmp=True))
+    assert len(requests)==2 and requests[-1]==[key]
+    assert not kite.sent
+
+
+@pytest.mark.parametrize('delayed',[(0,), (2,), (0,2), (1,), (3,)])
+def test_safe_delayed_depth_estimates_only(hc,monkeypatch,delayed):
+    call,kite,_=hc
+    keys=[]
+    for i,(strike,kind) in enumerate([(48000,'PE'),(48500,'PE'),(52000,'CE'),(51500,'CE')]):
+        sym=f'BANKNIFTY27JAN{strike}{kind}'
+        keys.append('NFO:'+sym)
+        kite.master.append(dict(kite.master[0],strike=strike,instrument_token=7710+i,
+                                tradingsymbol=sym,instrument_type=kind,bid=40 if i%2==0 else 180))
+    original=kite.quote
+    def quotes(request):
+        result=original(request)
+        for i in delayed:
+            if keys[i] in result:
+                q=result[keys[i]]
+                q['depth']['sell'][0]['quantity']=1200
+                if i==2:
+                    q.pop('timestamp')
+                else:
+                    q['timestamp']=NOW-timedelta(seconds=90)
+        return result
+    monkeypatch.setattr(kite,'quote',quotes)
+    c=call('scan',settings=dict(method=5,cmp=True))['candidates'][5]
+    assert not c['eligible'] and not c.get('order_payloads') and not kite.sent
+    if delayed[0]%2:
+        assert not c.get('past')
+    else:
+        assert c.get('past'),c['blocks']
+        assert c['past']['prices']==[41,180,41,180]
+        assert c['past']['credit']==8340
+        assert len(c['past']['delayed'])==len(delayed)
+
+
+def test_live_safe_delayed_buy_opt_in(hc,monkeypatch):
+    call,kite,repo=hc
+    add_safe_contracts(kite)
+    for leg in kite.master:
+        if leg['strike'] in (48000,52000):
+            leg['bid']=50
+        if leg['strike'] in (48500,51500):
+            leg['bid']=230
+    original=kite.quote
+    qty=1200
+    def quotes(keys):
+        book=original(keys)
+        for key,q in book.items():
+            if key.endswith(('48000PE','52000CE')):
+                q['timestamp']=NOW-timedelta(seconds=90)
+                q['depth']['sell'][0]['quantity']=qty
+        return book
+    monkeypatch.setattr(kite,'quote',quotes)
+    cfg=dict(method=5,cmp=True)
+    assert not call('scan',settings=cfg)['candidates'][5]['eligible']
+    cfg['deep_buy']=True
+    def changed_ask(keys):
+        result=quotes(keys)
+        if len(keys)==2:
+            for q in result.values():
+                q['depth']['sell'][0]['price']+=.05
+        return result
+    monkeypatch.setattr(kite,'quote',changed_ask)
+    assert not call('scan',settings=cfg)['candidates'][5]['eligible']
+    monkeypatch.setattr(kite,'quote',quotes)
+    c=call('scan',settings=cfg)['candidates'][5]
+    assert c['eligible'],c['blocks']
+    assert [l['age'] for l in c['legs'][::2]]==[90,90]
+    def approve():
+        key=call('review',settings=cfg,symbols=c['symbols'],expiry=c['expiry'])['review']
+        call('countdown',id=key,ack=True)
+        earlier=(NOW-timedelta(seconds=11)).isoformat()
+        repo.save(dict(repo.owned(key),countdown=earlier,reviewed_at=earlier))
+        return key
+    key=approve()
+    qty=1000
+    with pytest.raises(ValueError):
+        call('enter',settings=cfg,id=key,ack=True)
+    assert not kite.sent
+    qty=1200
+    call('enter',settings=cfg,id=key,ack=True)
+    assert [(o['transaction_type'],o['price']) for o in kite.sent]==[('BUY',51),('BUY',51)]
+    kite.fill(0)
+    call('monitor')
+    assert len(kite.sent)==2
+    kite.fill(1)
+    for i in (2,3):
+        result=call('monitor')
+        assert len(kite.sent)==i+1,result['active'][0].get('reason')
+        assert kite.sent[i]['transaction_type']=='SELL'
+        kite.fill(i)
+
+
+def test_index_levels_calendar_and_completed_dma():
+    from banknifty.hcredit import index_levels
+    from banknifty.market import SPOT
+    bars=[dict(time=(NOW-timedelta(days=i)).timestamp(),close=50000-i,high=50000+i,low=50000-i)
+          for i in range(1,51)]
+    m=dict(spot=50000,spot_time=NOW.isoformat(),frames={'day':{'bars':bars}})
+    levels=index_levels(m,{SPOT:dict(ohlc=dict(high=50001,low=49998))})
+    assert levels['ranges']==dict(Day=dict(low=49998,high=50001),
+        Week=dict(low=49996,high=50004),Month=dict(low=49983,high=50017))
+    assert levels['dma']=={'10':49994.5,'20':49989.5,'50':49974.5}
+    m['frames']['day']['bars']=bars[:10]
+    assert index_levels(m,{})==dict(dma={'10':49994.5},ranges={})

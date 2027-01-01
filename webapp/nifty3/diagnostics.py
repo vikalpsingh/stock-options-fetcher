@@ -18,7 +18,7 @@ def request_failure(exc, action):
     elif kind in {'NetworkException', 'ConnectionError', 'Timeout', 'ReadTimeout', 'ConnectTimeout'}:
         advice = 'Kite connection failed. Check server connectivity and refresh market data.'
     else:
-        advice = 'NIFTY 3.0 request failed. Report the diagnostic below so the failing step can be corrected.'
+        advice = 'NIFTY-Research request failed. Report the diagnostic below so the failing step can be corrected.'
     # Submission errors may occur after a broker accepted an order. Never assert
     # that nothing was submitted when the outcome is uncertain.
     suffix = ('Reconcile the saved basket before retrying; an order may already exist.'

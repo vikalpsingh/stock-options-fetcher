@@ -746,6 +746,9 @@ function chart(){
   if(i%Math.ceil(bars.length/5)===0)out+=label(x(i),299,stamp(b.time*1000).replace(' IST',''));
  });
  keys.forEach((k,i)=>{out+=label(10+i*90,15,'EMA '+k.slice(1),colors[i]);});
+ // Keep distant watch levels in the legend without compressing the candles.
+ if(bounds)levels.filter(([p,t])=>Number.isFinite(p)&&/^(PE|CE) watch$/.test(t)&&(p<lo||p>hi))
+  .forEach(([p,t,c],i)=>{out+=label(300+i*205,15,t+' '+n(p,0)+(p<lo?' (below chart)':' (above chart)'),c);});
  if(bounds)out+='<svg width="920" height="235" y="33" viewBox="0 33 920 235" overflow="hidden">';
  keys.forEach((k,i)=>{out+=path(bars.map((b,j)=>[x(j),y(b[k])]).filter((_,j)=>Number.isFinite(bars[j][k])),colors[i]);});
  if(bounds)out+='</svg>';

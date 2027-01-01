@@ -52,8 +52,16 @@ def policy_from(body):
     return {k:raw[k] for k in ('holding','auto','basis','value','capital','stop','lots','manual_trend','risk','revision','configured','positional','serial','income_id') if k in raw}
 
 
+def entry_quote_current(candidate,leg,now,seconds,stamp='asof'):
+    if leg.get('deep_checked_at'):
+        from .hcredit import deep_buy_allowed
+        if deep_buy_allowed(leg,candidate['policy'].get('hcredit'),leg['transaction_type']=='BUY'):
+            return 0<=(now-timestamp(leg['deep_checked_at'])).total_seconds()<=5
+    return -1<=(now-timestamp(leg[stamp])).total_seconds()<=seconds
+
+
 def check_fresh(candidate,now):
-    if any(not -1<=(now-timestamp(l['asof'])).total_seconds()<=15 for l in candidate['legs']):
+    if any(not entry_quote_current(candidate,l,now,15) for l in candidate['legs']):
         if 'Refresh expired quotes' not in candidate['blocks']:
             candidate['blocks'].append('Refresh expired quotes')
         candidate.update(eligible=False,pop=None,pop_source=None)
@@ -61,7 +69,24 @@ def check_fresh(candidate,now):
 
 
 @traced
-def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=None,*,permit=None,owned=None,desk=BANK,hcredit=False,hc_tick=False):
+def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=None,*,permit=None,owned=None,desk=BANK,hcredit=False,hc_tick=False,nhc=False):
+    if nhc:
+        from . import nifty_hcredit as nh
+        from .index_spec import NHC
+        require(desk==PLUS and not hcredit and (not owned or owned.get('origin')==NHC.origin),'Invalid NIFTY-HCredit context')
+        nh.validate_request(action,body,internal=bool(owned))
+        body={k:body[k] for k in ('mode','id','settings','selection','ack','hc_authorize','interval','months','limits','action_confirm','proposal','selected','exits_only') if k in body}
+        if action=='test':
+            from .dry_broker import KiteReads
+            kite=KiteReads(kite)
+            require(hasattr(kite,'profile') and kite.profile().get('user_id'),'Kite session unavailable.')
+            action='preview'
+        if 'hc_authorize' in body and (body['mode']=='PAPER' or body['hc_authorize'].get('enabled') is False):
+            from .hcredit_monitor import authorize
+            from .live import LiveJournal
+            store=(Journal if body['mode']=='PAPER' else LiveJournal)(path,account,NHC)
+            authorize(store,body['hc_authorize'],clock(),body['mode'])
+            return dict(updated=True)
     if hcredit:
         require(desk==BANK and action in ('scan','preview','review','enter','countdown','cancel-countdown',
                 'monitor','close','history','modify','cancel-entry','mtm','test','chart-history'),'Invalid HCredit action.')
@@ -70,7 +95,7 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
             from .hcredit import simulate
             return simulate(path,account,body,kite,master,config,cache,clock)
         if action in ('scan','preview','review') and not owned:
-            body={k:body[k] for k in ('mode','expiry','symbols','settings','gap_settings','smart_grid','dynamic','selection','edge_archive','expectancy','expectancy_archive','expectancy_ai') if k in body}
+            body={k:body[k] for k in ('mode','expiry','symbols','settings','gap_settings','smart_grid','dynamic','selection','edge_archive','expectancy','expectancy_archive','expectancy_ai','ivx_reference','ivx_event') if k in body}
         if action in ('enter','countdown','cancel-countdown','close','modify','cancel-entry') or (action=='mtm' and body.get('id')):
             from .live import LiveJournal
             db=LiveJournal(path,account) if body.get('mode')=='LIVE' else Journal(path,account)
@@ -126,6 +151,9 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
     if action=='market-risk' and desk==BANK:
         from .market_risk import snapshot
         return snapshot(path,account,body,kite,master,config,cache,clock)
+    if action=='holdings' and desk==PLUS and not nhc:
+        from .status import holdings
+        return holdings(kite,master,clock,nifty=True)
     if action=='holdings' and desk==BANK:
         # Independent of expiry selection, entry permission and option scan availability.
         from .status import holdings
@@ -156,9 +184,9 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
     research=(action in ('scan','preview') and owned is None and
               get_nse_market_session(clock())['status']=='MARKET_CLOSED')
     live=mode=='LIVE' and not research
-    if desk==BANK and action in ('countdown','cancel-countdown'):
+    if (desk==BANK or nhc) and action in ('countdown','cancel-countdown'):
         from .live import LiveJournal
-        store=LiveJournal(path,account) if live else Journal(path,account,desk)
+        store=(LiveJournal if live else Journal)(path,account,NHC if nhc else desk)
         row=store.owned(body['id']) if live else store.get(store.owner,body['id'])
         require(row['mode']==mode and row['state']=='REVIEW' and row['preview'].get('quick')
                 and not row.get('basket_consent') and not row.get('withdrawn'),'Expired basket review.')
@@ -179,9 +207,11 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
             request=dict(mode='LIVE',symbols=c['symbols'],expiry=c['expiry'],policy=c['policy'])
             listing=master or cache('kite:instruments:NFO',lambda:kite.instruments('NFO'),300)
             return dispatch(path,account,'preview',request,kite,listing,config,cache,clock,
-                            permit=permit,owned=row,desk=desk,hcredit=bool(c.get('hcredit')))['selected']
-        coord=Coordinator(path,account,kite,clock,permit,reprice,desk)
-        if hcredit and action=='monitor' and 'hc_authorize' in body:
+                            permit=permit,owned=row,desk=desk,hcredit=not nhc and bool(c.get('hcredit')),nhc=nhc)['selected']
+        coord=Coordinator(path,account,kite,clock,permit,reprice,NHC if nhc else desk)
+        if nhc and action in ('review','enter'):
+            permit.background()
+        if (hcredit or nhc) and action=='monitor' and 'hc_authorize' in body:
             from .hcredit_monitor import authorize
             return dict(protection=authorize(coord.repo,body['hc_authorize'],clock(),'LIVE',coord))
         if desk==BANK and action in ('pair-review','pair-submit','pair-status'):
@@ -189,7 +219,7 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
             return manual_pair(path,account,action,body,kite,master,clock,coord)
         if action=='history':
             return history(coord.repo,clock())
-        if desk==BANK and action=='cancel-entry':
+        if (desk==BANK or nhc) and action=='cancel-entry':
             from .wing import cancel_entries
             from .reprice import PENDING
             from trade_protected_execution import reconcile_basket
@@ -233,7 +263,7 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
                     current=coord.advance(row['id'],action=='close',body.get('wing') if action=='close' else None,body.get('background_exit') is True,
                                           serial_id=body.get('serial_id') if action=='monitor' else None,
                                           hc_depth=hcredit and action=='close' and body.get('depth') is True,
-                                          hc_close=body if hcredit and action=='close' else None,
+                                          hc_close=body if (hcredit or nhc) and action=='close' else None,
                                           hc_tick=hc_tick)
                     output.append(coord.view(current))
                 except Exception as exc:
@@ -256,7 +286,7 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         require(action in ('preview','review','scan','advisor'),'Invalid LIVE action')
         if action=='review':
             permit(True)
-    repo=Journal(path,account,desk)
+    repo=Journal(path,account,NHC if nhc else desk)
     if action=='history':
         return history(repo,clock())
     if action=='mtm':
@@ -281,6 +311,38 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         require(body.get('ack') is True,'Approve the displayed PAPER basket.')
         original=repo.get(repo.owner,body['id'])['preview']
         expiry,symbols,policy=original['expiry'],original['symbols'],original['policy']
+    if nhc:
+        params=owned['preview']['policy']['nhc'] if owned else policy['nhc'] if action=='enter' else nh.settings(body.get('settings',{}))
+        profile=nh.risk_settings(repo)
+        if owned or action=='enter':
+            original_policy=owned['preview']['policy'] if owned else policy
+            require(original_policy.get('nhc_revision',0)==profile['revision'],
+                    'Risk settings changed after review. Reconcile any fills and review again.')
+            require(original_policy.get('plus_revision',profile['plus_revision'])==profile['plus_revision'],
+                    'NIFTY+ limits changed after review. Reconcile any fills and review again.')
+        elif profile['values']:
+            require(all(body.get('settings',{}).get(k,v)==v for k,v in profile['values'].items()),
+                    'Unsaved or changed risk settings. Save or reload before scanning.')
+        if owned and params.get('method')=='Condor':
+            # Continue reconciliation of a legacy basket using its original legs.
+            params=dict(params,method='AUTO')
+        params=nh.settings({**params,**profile['values']})
+        choices,expiry=nh.expiries(master,clock().date(),params)
+        # NHC stores its own preferences but cannot relax the account's saved NIFTY risk limits.
+        plus_settings=preferences(Journal(path,account,PLUS))
+        require(plus_settings['revision']==profile['plus_revision'],'NIFTY+ settings changed. Refresh baskets.')
+        limits=plus_settings['settings'].get('risk',{})
+        source='NIFTY+ account' if limits else 'NIFTY defaults'
+        if profile['revision'] and not limits:
+            # No separate NIFTY+ policy was saved. Only persisted NHC consent can
+            # replace the 10k fallback. A wing or stage may lose more than the
+            # final basket, subject to its own limit and the shared 25k ceiling.
+            source='Saved NIFTY-HCredit'
+            cap=min(25000,max(params[k] for k in ('loss','stage','pe','ce')))
+            limits=dict(per_lot=cap,pe=min(25000,params['pe']*params['lots']),
+                        ce=min(25000,params['ce']*params['lots']),basket=25000)
+        policy=dict(nhc=params,plus_revision=profile['plus_revision'],nhc_revision=profile['revision'],nhc_source=source,risk=limits,lots=params['lots'],holding='POSITIONAL',auto=False,
+                    basis='PCT_MAX_NET',value=params['target'])
     saved=preferences(repo)
     dynamic=None
     if hcredit and action in ('review','enter') and not owned:
@@ -290,10 +352,14 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
                     and dynamic.get('day')==clock().date().isoformat(),'Dynamic review requires today’s PAPER scan.')
     hc=None
     if hcredit or policy.get('hcredit'):
-        from .hcredit import settings,expiries
+        from .hcredit import settings,expiries,SAFE_CONDOR
         stored=owned['preview'] if owned else original if action=='enter' else None
         hc=settings(dynamic['settings'] if dynamic is not None and stored else
                     stored['hcredit'] if stored else body.get('settings',{}))
+        if stored and hc['method']==SAFE_CONDOR and stored.get('strategy_type','').startswith('Equilibrium Iron Condor'):
+            # Never reinterpret a pre-upgrade approval as a percentage basket.
+            require(owned and owned['state']!='REVIEW','Strategy replaced. Refresh and review SAFE strikes.')
+            hc=dict(hc,_legacy=True)
         options=expiries(master,clock().date(),hc)
         if not expiry and action=='scan' and isinstance(body.get('dynamic'),dict) and body['dynamic'].get('holding')=='POSITIONAL':
             options.sort(key=lambda e:not 21<=e['days']<=35)
@@ -362,7 +428,15 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         except Exception:
             history_data=None
     try:
-        m,positions,orders,book=market(kite,master,expiry,cache,clock,desk,config.get('nifty_weights'),include_long=action=='scan',**({'week_chart':True} if hc and (action=='scan' or dynamic) else {}))
+        options_market={}
+        if hc and (action=='scan' or dynamic):
+            options_market['week_chart']=True
+        if hc and hc.get('cmp') and not research and (action=='scan' or hc['method']==SAFE_CONDOR):
+            options_market['refresh_safe']=True
+            if live and hc.get('deep_buy') and hc['method']==SAFE_CONDOR and not hc.get('smart'):
+                options_market['deep_buy']=True
+        m,positions,orders,book=market(kite,master,expiry,cache,clock,desk,config.get('nifty_weights'),
+                                       include_long=action=='scan',**options_market)
         if research:
             require(m['session']['status']=='MARKET_CLOSED','Session changed. Refresh the basket.')
             prepare_research(m)
@@ -377,7 +451,8 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
     now=clock()
     from .chart import trading_analysis, highlight
     if action in ('scan','preview'):
-        m['intelligence']=trading_analysis(m,now)
+        if not nhc:
+            m['intelligence']=trading_analysis(m,now)
     snapshot=dict(m) if action=='scan' and not m.get('cached') and (research or m['quality']=='LIVE') else None
     saved_margins=m.pop('basket_estimates',{})
     def save_scan(rows):
@@ -393,6 +468,9 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
             c['margin']=indicative_margin(kite,c)
         c['target']=target_amount(policy,c['credit'],c['margin'],c['costs'])
     active=repo.active()
+    if nhc and not research:
+        from nifty3.capital import finite
+        m.update(quick=True,max_drop=0,partial_cap=25000,entry_seconds=75,hedge_seconds=60)
     if desk==BANK and not research and (hc or policy.get('serial') is not True) and (
             hc or income_search or (owned and owned['preview'].get('quick')) or
             (not owned and (action in ('review','enter') or action=='preview' and body.get('quick') is True))):
@@ -422,6 +500,8 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
     ledger=RiskLedger(path)
     ledger.ensure_schema()
     test_day=permit.test_day(desk) if live else None
+    if nhc and test_day:
+        raise ValueError('Disable NIFTY+ LIVE TEST before NIFTY-HCredit LIVE entry.')
     separate=bool(desk==BANK and test_day and permit.separate_positions()
                   and (not owned or owned['preview'].get('separate_positions') is True))
     m['separate_positions']=separate
@@ -445,7 +525,7 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
                 side.lower():wing['limit'] for side,wing in stored['budget']['sides'].items()}}
         if hc['smart'] and not live:
             m['entry_seconds']=hc['timeout']
-    if not hc and action in ('scan','preview','review') and not owned:
+    if not nhc and not hc and action in ('scan','preview','review') and not owned:
         from .weekend import snapshot as weekend_snapshot
         try:
             requested=set(symbols) if action=='review' and isinstance(symbols,list) else set(m['chain'])
@@ -469,12 +549,15 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         m['blocks'].append('Manage the existing basket before opening another')
     if not config['enabled']:
         m['blocks'].append('Index entries disabled')
+    monthly=None
     with repo.connect() as db:
         if db.execute("SELECT 1 FROM sqlite_master WHERE name='monthly_risk_ledger'").fetchone():
             monthly=db.execute('SELECT * FROM monthly_risk_ledger WHERE account_id=? AND month_key=?',
                                (account,month_key(now.date()))).fetchone()
             if monthly:
                 m['monthly']=monthly['risk_state']
+                if hc:
+                    m['hc_monthly_left']=monthly['remaining_loss_budget']
                 if monthly['hard_locked'] or monthly['remaining_loss_budget']<=0:
                     m['blocks'].append('Monthly risk lock')
                 if m['remaining'] is not None:
@@ -503,6 +586,18 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         test_day=None
     if test_day and coord.repo.test_used(test_day):
         m['blocks'].append(desk.title+' LIVE TEST already attempted today. Reconcile in '+('P&L' if desk==BANK else 'Positions')+'.')
+    if hc:
+        from . import hcredit_ivx
+        ivx=hcredit_ivx.assess(repo,m,clock(),hc['lots'],body.get('ivx_reference'))
+        flag=body.get('ivx_event') if action=='scan' and not owned else None
+        event=hcredit_ivx.event_veto(repo,clock().date().isoformat(),flag)
+        if event or (isinstance(body.get('dynamic'),dict) and body['dynamic'].get('event')=='MAJOR'):
+            m['blocks'].append('Major RBI or macro event flagged')
+        if m['regime']=='VOLATILITY_EXPANSION':
+            m['blocks'].append('Volatility expansion · fresh entry blocked')
+        block=hcredit_ivx.veto(ivx,automated=bool(live and policy.get('auto')))
+        if block and not research:
+            m['blocks'].append(block)
     margin_source=kite
     if hc and action=='scan' and body.get('dynamic') is not None:
         from .hcredit_dynamic import MarginSnapshot
@@ -569,11 +664,18 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         if m.get('quick'):
             try:
                 at=clock()
+                # BNF standard CMP uses only executable depth. A dormant last
+                # trade can predate a valid book. Depth, spread, spot and account
+                # checks still apply. Fixed LTP and other desks retain trade age.
+                plan=c['policy'].get('hcredit') or {}
+                depth_cmp=desk==BANK and hc and plan.get('cmp') and not plan.get('smart')
+                stamp='asof' if depth_cmp else 'last_trade'
                 require(-1<=(at-timestamp(m['spot_time'])).total_seconds()<=15 and
-                        all(-1<=(at-timestamp(l['last_trade'])).total_seconds()<=15 for l in c['legs']),
+                        all(entry_quote_current(c,l,at,15,stamp) for l in c['legs']),
                         'Expired quote')
             except (ValueError,KeyError,TypeError):
-                checked['blocks'].append('Stale spot or option LTP. Refresh prices.')
+                checked['blocks'].append('Stale BANKNIFTY spot or option depth. Refresh prices.' if depth_cmp
+                                         else 'Stale spot or option LTP. Refresh prices.')
                 checked['quick']['checks'].update(otm='UNAVAILABLE',profit='UNAVAILABLE')
                 checked['eligible']=False
         if (clock()-timestamp(m['asof'])).total_seconds()>15:
@@ -599,6 +701,28 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
                 continue
         check_fresh(c,clock())
         c['allowed_lots']=allowed if (clock()-timestamp(m['asof'])).total_seconds()<=15 else []
+    if nhc:
+        # Remaining capacity is derived. A desk preference can only reduce
+        # the shared account ceiling, never add back reservations or losses.
+        ceiling=min(profile['portfolio'],m['cap'])
+        m['nhc_capacity']=dict(desk=profile['portfolio'],account=m['cap'],used=m['risk'],
+                              monthly=monthly['remaining_loss_budget'] if monthly else None)
+        if m['remaining'] is not None and m['risk'] is not None:
+            m['remaining']=min(m['remaining'],max(0,ceiling-m['risk']))
+        else:
+            m['remaining']=None
+        listed=[l for l in master if l.get('name')=='NIFTY' and l.get('instrument_type')=='FUT'
+                and l.get('exchange')=='NFO' and str(l.get('expiry'))[:10]==m['expiry']]
+        if len(listed)==1:
+            m['expiry_future']=book.get('NFO:'+listed[0]['tradingsymbol'],{}).get('last_price')
+        from .strategy_action_recommendation_service import assess
+        info=assess(m,None,params,{'years':1},kite,book,cache,clock(),[],spot_key=PLUS.spot) if action=='scan' else {}
+        answer=nh.process(repo,action,body,m,choices,policy,price,research_margin,clock,info,owned,coord if live else None)
+        if action=='scan' and active:
+            from .strategy_action_recommendation_service import active_assessment
+            move=m['spot']*answer['p90']/100 if answer['p90'] else None
+            answer['open_risk']={row['id']:active_assessment(row,book,m,clock(),move,2) for row in active}
+        return answer
     if hc:
         from .hcredit import discover,PremiumBalanceStrikeEngine,qualify
         if action=='scan':
@@ -615,6 +739,7 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
                     comparison['commentary']=ai_review(comparison,advisor,clock)
                 return dict(expectancy=comparison)
             report=discover(m,hc,policy,price,book,master,options,margin_source)
+            report['ivx']=ivx
             try:
                 from .strategy_action_recommendation_service import assess
                 report['intelligence']=assess(m,report,hc,body.get('gap_settings'),kite,book,cache,clock(),active)
@@ -629,6 +754,8 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
                 if choice.get('eligible'):
                     choice['blocks'].extend(check_market(choice,m,report['intelligence']))
                     choice['eligible']=not choice['blocks']
+            for candidate in report['candidates']:
+                hcredit_ivx.approval(ivx,candidate)
             if body.get('smart_grid') is not None:
                 from .hcredit_optimizer import grid
                 report['optimizer']=grid(m,hc,policy,price,report['intelligence'],body['smart_grid'],clock)
@@ -707,11 +834,13 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
                 if c.get('future_fly') and not -1<=(at-timestamp(c['future_fly']['at'])).total_seconds()<=5:
                     c['eligible']=False
                     c['blocks'].append('Refresh same-expiry futures quote before entry.')
-                if any(not -1<=(at-timestamp(l['asof'])).total_seconds()<=5 for l in c['legs']):
+                if any(not entry_quote_current(c,l,at,5) for l in c['legs']):
                     c['eligible']=False
                     c['blocks'].append('Depth older than five seconds. Refresh before entry.')
         if research:
             research_margin(c)
+        if hc:
+            hcredit_ivx.approval(ivx,c)
         if 'income_id' in policy:
             from .income import attach
             attach(repo,c,m)
@@ -721,7 +850,7 @@ def dispatch(path,account,action,body,kite,master,config,cache,clock,advisor=Non
         lot_options(c)
         review=(coord.review(c) if live else repo.review(c)) if action=='review' and c['eligible'] else None
         if hc:
-            return dict(selected=c,review=review)
+            return dict(selected=c,review=review,ivx=ivx)
         return dict(selected=c,review=review,market=m)
     policy.pop('manual_trend',None)
     selection=body.get('side') if body.get('find') is True else None

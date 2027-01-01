@@ -135,7 +135,7 @@ def test_snapshot_allowlist_and_missing_evidence(tmp_path):
 
 def test_card_has_required_rows_and_no_ai_html_insertion():
     html=render({'mode':'PAPER','lots':'2'})
-    for label in ['Current NIFTY 2.0 decision','Intraday direction','Positional direction','PE spread to monitor',
+    for label in ['Current NIFTY-Positions decision','Intraday direction','Positional direction','PE spread to monitor',
                   'CE spread to monitor','Preferred expiry','Trade size now','Entry trigger']:
         assert label in html
     assert 'innerHTML' not in html and 'textContent' in html

@@ -3,10 +3,13 @@ from html import escape
 from pathlib import Path
 
 
-def render(navigation):
-    nav=''.join('<a href="/'+escape(key,quote=True)+'">'+escape(label)+'</a>' for key,label in navigation)
+from desk_theme import desk_header
+
+
+def render(navigation, account=""):
+    header = desk_header(account, navigation, "chart")
     return ('''<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Chart · Income Desk</title>
-'''+CHART_STYLE+'''</head><body><main><nav>'''+nav+'''</nav><h1>Chart</h1><p class="muted">Research only · No order execution · Prices and indicator periods follow the selected instrument and timeframe.</p>
+'''+CHART_STYLE+'''</head><body>'''+header+'''<h1>Chart</h1><p class="muted">Research only · No order execution · Prices and indicator periods follow the selected instrument and timeframe.</p>
 <div class="categories" role="tablist" id="categories"></div>
 <div class="toolbar"><input id="filter" placeholder="Filter this watchlist" aria-label="Filter watchlist"><select id="watchlist" aria-label="Instrument"></select><span id="venue"></span><button id="refresh">Refresh</button></div>
 <div class="toolbar"><strong>Apply indicators</strong><label><input type="checkbox" id="script-wheel">Wheel Strategy</label><label><input type="checkbox" id="script-hull">Hull Suite</label><label><input type="checkbox" id="script-harmonics">Harmonics</label></div><div class="toolbar"><input id="universal" placeholder="Search any stock, index or symbol..." aria-label="Universal instrument search"><button id="search">Search</button><button id="add" disabled>Add verified result</button></div><div id="results"></div>

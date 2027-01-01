@@ -222,7 +222,7 @@ def evaluate(m, symbols, policy):
         blocks.append('LIVE TEST contract already held. Select four unused contracts.')
     lots=policy.get('lots',1)
     desk=spec(m)
-    require(type(lots) is int and 1<=lots<=4,'Invalid lot count')
+    require(type(lots) is int and (1<=lots<=4 or m.get('research_size') and lots in (6,8,10)),'Invalid lot count')
     cfg=validate(policy.get('risk',{}),desk)
     research=m.get('research',False)
     if research:
@@ -248,14 +248,16 @@ def evaluate(m, symbols, policy):
             continue
         require(r.get('bid') and r.get('ask'),'No executable bid/ask on '+s)
         if r['age'] is None or not -1<=r['age']<=15:
-            blocks.append('Stale leg quotes')
+            from .hcredit import deep_buy_allowed
+            if not deep_buy_allowed(r,policy.get('hcredit'),buy):
+                blocks.append('Stale leg quotes')
         if r['ask_qty' if buy else 'bid_qty']<qty or (r['ask']/r['bid']-1)*100>m['spread_limit']:
             blocks.append('Depth or spread outside limits')
         if not r.get('iv'):
             blocks.append('Leg IV unavailable')
         legs.append(dict(r,quantity=int(qty),option_type=r['instrument_type'],transaction_type='BUY' if buy else 'SELL',
                          price=m.get('confirmed_prices',{}).get(s) or (limit(r,buy or m.get('hcredit')) if m.get('quick') and not
-                             (policy.get('hcredit') or {}).get('smart') else limit_price(r,buy)),product='NRML'))
+                             any((policy.get('hcredit') or {}).get(k) for k in ('smart','cmp')) else limit_price(r,buy)),product='NRML'))
     require(len({r['quantity'] for r in legs})==1,'Lots differ')
     kinds=[]
     widths=[]
@@ -263,7 +265,7 @@ def evaluate(m, symbols, policy):
         kind=short['option_type']
         sign=1 if kind=='CE' else -1
         width=sign*(hedge['strike']-short['strike'])
-        require(kind==hedge['option_type'] and kind not in kinds and width in (desk.gaps if desk==PLUS else WIDTHS+GAPS+((1000,1200) if m.get('hcredit') else ())), 'Invalid hedge direction or width')
+        require(kind==hedge['option_type'] and kind not in kinds and width in (m.get("nhc_widths",desk.gaps) if desk==PLUS else WIDTHS+GAPS+((1000,1200) if m.get('hcredit') else ())), 'Invalid hedge direction or width')
         # Only the dedicated server-validated far-month fly/condor permits ATM shorts.
         if not m.get('hcredit'):
             require(sign*(short['strike']-m['spot'])>0,'Short must be OTM')
@@ -297,7 +299,8 @@ def evaluate(m, symbols, policy):
             limits[name]=min(limits[name],prior)
     budget=budgets(m,legs,lots,cfg,loss,profit,hc_limits=limits)
     blocks.extend(budget['blocks'])
-    stage_cap=min(10000*lots,25000,cfg['per_lot']*lots,cfg['basket'])
+    nh=m.get('nhc_limits') if desk==PLUS and m.get('hcredit') else None
+    stage_cap=min((nh['stage'] if nh else 10000)*lots,25000,cfg['per_lot']*lots,cfg['basket'])
     if limits:
         stage_cap=min(limits['stage'],m.get('partial_cap',limits['stage']))
     if m.get('live_entry') and staged>min(stage_cap,m['remaining'] or 0,m.get('funds') or 0):
@@ -313,7 +316,7 @@ def evaluate(m, symbols, policy):
             blocks.append('TARGET NOT FEASIBLE at configured exit debit')
     if loss>25000:
         blocks.append('Basket risk exceeds INR 25,000')
-    if loss>10000*lots:
+    if not nh and loss>10000*lots:
         blocks.append('Per-lot loss exceeds ₹10,000')
     if m['remaining'] is None or loss>m['remaining']:
         blocks.append('Combined portfolio risk unverified or exceeded')
@@ -366,12 +369,20 @@ def margin_check(kite,m,c):
         pass
     gate=assess(c['margin'],c['loss'],m['margin'],m['funds'])
     c['blocks']+=gate['reasons']
-    if c['margin'] and c['margin']>(m['funds'] or 0):
+    if 'nhc_limits' in m:
+        from .quick import nhc_capacity
+        capacity=nhc_capacity(m['margin'],m.get('debits'))
+        c['account_margin']=capacity
+        if capacity['headroom'] is None:
+            c['blocks'].append('Kite account margin utilisation unavailable')
+        elif c['margin'] and c['margin']>capacity['headroom']:
+            c['blocks'].append('Used plus peak exceeds 50% of total Kite margin')
+    elif c['margin'] and c['margin']>(m['funds'] or 0):
         c['blocks'].append('Basket margin exceeds live funds')
     cfg=c['budget']['requested']
     cap=min(25000,cfg['basket'],m['remaining'] or 0)
     per_lot=max([c['loss']]+[w['loss'] for w in c['budget']['sides'].values()])/c['lots']
-    c['risk_lots']=max([0]+[i for i in range(1,5) if per_lot<=min(cfg['per_lot'],10000)
+    c['risk_lots']=max([0]+[i for i in range(1,5) if per_lot<=c['budget']['per_lot']
         and c['loss']*i/c['lots']<=cap and all(w['loss']*i/c['lots']<=min(cap,w['requested'])
         for w in c['budget']['sides'].values())])
     c['target']=target_amount(c['policy'],c['credit'],c['margin'],c['costs'])

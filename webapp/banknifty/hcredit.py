@@ -1,5 +1,6 @@
 """Far-month BANKNIFTY discovery. No broker writes. V6 owns execution."""
 from datetime import date
+from decimal import Decimal, ROUND_CEILING, ROUND_FLOOR
 from math import exp, isfinite
 from statistics import median
 from .market import universe, require, RATE
@@ -9,11 +10,11 @@ from .hcredit_limits import HC_EXECUTION_MAX
 
 METHODS=('ATM fast credit','Premium equilibrium iron fly','Premium balance iron condor','OTM high credit')
 FUTURE_FLY=4
-EQUILIBRIUM_CONDOR,SPOT_CONDOR,FUTURE_CONDOR=5,6,7
-OFFSET_CONDORS=(EQUILIBRIUM_CONDOR,SPOT_CONDOR,FUTURE_CONDOR)
-LIVE_METHODS=METHODS+('Futures ATM iron fly','Equilibrium Iron Condor','Strict Spot OTM Iron Condor','Futures Iron Condor')
+SAFE_CONDOR,SPOT_CONDOR,FUTURE_CONDOR=5,6,7
+OFFSET_CONDORS=(SAFE_CONDOR,SPOT_CONDOR,FUTURE_CONDOR)
+LIVE_METHODS=METHODS+('Futures ATM iron fly','SAFE iron condor','Strict Spot OTM Iron Condor','Futures Iron Condor')
 MAX_LOSS_PER_LOT = HC_EXECUTION_MAX
-DEFAULT=dict(method=FUTURE_CONDOR,smart=False,timeout=10,hourly=True,width=600,offset=300,lots=1,horizon=20,calendar=False,minimum=20,
+DEFAULT=dict(method=FUTURE_CONDOR,smart=False,cmp=False,deep_buy=False,timeout=10,hourly=True,width=600,offset=300,lots=1,horizon=20,calendar=False,minimum=20,
              target=25,stop=30,days=10,credit=7000,loss=MAX_LOSS_PER_LOT,stage=50000,pe=15000,ce=15000,
              allocation=50,ratio=.75,excellent=3,good=5,acceptable=10,tolerance=50,centre=0)
 
@@ -22,7 +23,7 @@ def settings(raw):
     require(isinstance(raw,dict) and set(raw)<=set(DEFAULT),'Check HCredit settings.')
     p={**DEFAULT,**raw}
     for k,v in p.items():
-        require(type(v) is bool if k in ('calendar','hourly','smart') else type(v) in (int,float) and isfinite(v) and v>=0,
+        require(type(v) is bool if k in ('calendar','hourly','smart','cmp','deep_buy') else type(v) in (int,float) and isfinite(v) and v>=0,
                 'Invalid setting '+k)
     for k,allowed in dict(method=range(len(LIVE_METHODS)),width=range(200,1001,100),offset=range(0,1201,100),timeout=range(5,11),
                           lots=range(1,5),target=(15,25,35,50,65),days=(5,7,10,15),horizon=(15,20,25,30)).items():
@@ -30,6 +31,8 @@ def settings(raw):
     if p['smart']:
         require(p['method']==FUTURE_CONDOR and not p['centre'] and p['offset'] in (300,600,900,1200)
                 and p['width'] in (300,400,500,600),'Select an optimizer combination.')
+    elif p['method']==SAFE_CONDOR:
+        require(not p['centre'],f'{LIVE_METHODS[SAFE_CONDOR]} uses the BANKNIFTY CMP only.')
     elif p['method'] in OFFSET_CONDORS:
         require(not p['centre'] and 100<=p['offset']<=600 and p['width']>=500,
                 'Offset condors require automatic centre, 100–600 offset and 500–1000 hedges.')
@@ -119,9 +122,46 @@ def usable(l):
                    l.get('age') is not None and -1<=l['age']<=15)
 
 
+def deep_buy_allowed(leg,p,buy):
+    return bool(buy and leg.get('deep_checked_at') and p and p.get('deep_buy')
+                and p.get('cmp') and p.get('method')==SAFE_CONDOR and not p.get('smart')
+                and leg.get('ask_qty',0)>1000)
+
+
+def hedge_quote_issue(leg,allow_depth=False,delayed=False):
+    age=leg.get('age')
+    if age is None or not isfinite(age) or age < -1 or (age>15 and not delayed):
+        return 'Quote timestamp missing or stale · refresh depth'
+    def positive(key):
+        v=leg.get(key)
+        return type(v) in (int,float) and isfinite(v) and v>0
+    if not all(positive(k) for k in ('bid','ask','bid_qty','ask_qty')) or leg['ask']<leg['bid']:
+        return 'Missing or crossed two-sided depth · refresh quotes'
+    # A deep OTM BUY in CMP mode is priced at the executable ask. Never
+    # manufacture an LTP, sum worse levels, or relax freshness or spread.
+    if not positive('last_price') and not (allow_depth and leg['ask_qty']>1000):
+        return ('LTP missing · best ask quantity '+str(leg['ask_qty'])+' must exceed 1,000 for depth-only BUY'
+                if allow_depth else 'Option LTP missing')
+    return None
+
+
 def wing_keys(pe,ce,width):
     # Shared by executable and indicative baskets: protective BUY, then SELL per wing.
     return [(pe-width,'PE'),(pe,'PE'),(ce+width,'CE'),(ce,'CE')]
+
+
+def safe_condor_keys(spot,step=100):
+    """Round each target away from spot. Never widen a wing to replace a missing listing."""
+    require(isfinite(spot) and spot>0,'Index CMP unavailable')
+    def strike(percent):
+        rounding=ROUND_FLOOR if percent<100 else ROUND_CEILING
+        units=Decimal(str(spot))*percent/(100*step)
+        return int(units.to_integral_value(rounding=rounding))*step
+    return [(strike(96),'PE'),(strike(97),'PE'),(strike(104),'CE'),(strike(103),'CE')]
+
+
+def wing_widths(legs):
+    return (legs[1]['strike']-legs[0]['strike'],legs[2]['strike']-legs[3]['strike'])
 
 
 class PremiumEquilibriumService:
@@ -169,11 +209,14 @@ class PremiumEquilibriumService:
 
     def legs(self,p,future=None):
         method=p['method']
+        if method==SAFE_CONDOR and not p.get('_legacy'):
+            require(not p['centre'],f'{LIVE_METHODS[SAFE_CONDOR]} uses BANKNIFTY CMP only.')
+            return self.listed(safe_condor_keys(self.spot),p)
         if method in OFFSET_CONDORS:
             smart=method==FUTURE_CONDOR and p.get('smart')
             require(not p['centre'] and (smart or p['offset'] in range(100,601,100) and p['width'] in range(500,1001,100)),
                     'Choose 100–600 offset and 500–1000 hedges.')
-        balanced=method in (1,2,EQUILIBRIUM_CONDOR)
+        balanced=method in (1,2,SAFE_CONDOR)
         if balanced and not p['centre']:
             require(self.best,'No reliable same-strike quotes.')
         k=p['centre'] or (self.best['strike'] if balanced else self.atm)
@@ -191,10 +234,18 @@ class PremiumEquilibriumService:
             pe=max((s for s,t in self.index if t=='PE' and s<=self.spot-off),default=None)
             ce=min((s for s,t in self.index if t=='CE' and s>=self.spot+off),default=None)
             require(pe and ce,'No listed strikes beyond both spot offsets.')
-        keys=wing_keys(pe,ce,w)
-        for key in keys:
+        return self.listed(wing_keys(pe,ce,w),p)
+
+    def listed(self,keys,p):
+        for i,key in enumerate(keys):
             require(key in self.index,'Missing listed contract '+str(key))
-            require(usable(self.index[key]),'Check depth, LTP and freshness for '+str(key))
+            strike,kind=key
+            otm=strike<self.spot if kind=='PE' else strike>self.spot
+            leg=self.index[key]
+            issue=hedge_quote_issue(leg,i in (0,2) and otm and p.get('cmp') and not p.get('smart'),
+                                    deep_buy_allowed(leg,p,otm and i in (0,2)))
+            if issue:
+                raise ValueError(f'{strike} {kind} · {issue}')
         return [self.index[key]['tradingsymbol'] for key in keys]
 
 
@@ -213,14 +264,21 @@ def basket_metrics(legs,values,costs,p,model):
             ('PE','BUY',k-width),('PE','SELL',k),('CE','BUY',k+width),('CE','SELL',k)]
             and qty>0 and all(l['quantity']==qty for l in legs)
             and len({l.get('expiry') for l in legs})==1,'Invalid iron fly structure')
-    if p['method'] in OFFSET_CONDORS:
+    if p['method']==SAFE_CONDOR and not p.get('_legacy'):
+        widths=wing_widths(legs)
+        require(min(widths)>0 and legs[1]['strike']<legs[3]['strike'] and qty>0
+                and all(l['quantity']==qty for l in legs) and len({l['expiry'] for l in legs})==1
+                and [(l['option_type'],l['transaction_type']) for l in legs]==
+                [('PE','BUY'),('PE','SELL'),('CE','BUY'),('CE','SELL')],'Invalid SAFE iron condor')
+        width=max(widths)
+    elif p['method'] in OFFSET_CONDORS:
         pe,ce=legs[1]['strike'],legs[3]['strike']
         require(pe<ce and qty>0 and all(l['quantity']==qty for l in legs)
                 and len({l['expiry'] for l in legs})==1 and
                 [(l['option_type'],l['transaction_type'],l['strike']) for l in legs]==[
                     ('PE','BUY',pe-width),('PE','SELL',pe),('CE','BUY',ce+width),('CE','SELL',ce)],
                 'Invalid offset condor structure.')
-        if p['method'] in (EQUILIBRIUM_CONDOR,FUTURE_CONDOR):
+        if p['method'] in (SAFE_CONDOR,FUTURE_CONDOR):
             require(ce-pe==2*p['offset'],'Short offset changed.')
     gross=sum(values)
     net=gross-costs
@@ -255,6 +313,12 @@ def qualify(c,m,p):
     from .summary import distribution
     model=distribution(m)
     metrics=basket_metrics(legs,values,c['costs'],p,model)
+    widths=wing_widths(legs)
+    safe=p['method']==SAFE_CONDOR and not p.get('_legacy')
+    if safe:
+        require([(l['strike'],l['option_type']) for l in legs]==safe_condor_keys(m['spot']),
+                f'BANKNIFTY CMP changed {LIVE_METHODS[SAFE_CONDOR]} strikes. Refresh and review.')
+        metrics.update(wing_widths=widths)
     net,risk,stop,target=(metrics[k] for k in ('net','risk','stop','target'))
     floor=max(p['credit']*p['lots'],stop*p['ratio']*100/p['target'])
     blocks=c['blocks']
@@ -267,7 +331,7 @@ def qualify(c,m,p):
             require(legs[1]['strike']<=m['spot']-p['offset'] and legs[3]['strike']>=m['spot']+p['offset'],
                     'Spot moved inside the required short offset.')
         if net<7000*p['lots']:
-            blocks.append('Offset condor requires ₹7,000 minimum net profit per lot.')
+            blocks.append(('SAFE iron condor' if safe else 'Offset condor')+' requires ₹7,000 minimum net profit per lot.')
         floor=max(floor,7000*p['lots'])
     if p['method']==FUTURE_FLY:
         c['future_fly']=m['future_fly']
@@ -287,7 +351,7 @@ def qualify(c,m,p):
     if net<floor or risk<=0 or c['loss']<=0:
         blocks.append('Conservative credit below required floor or inconsistent prices')
     stage=max(c['stage_loss'],sum(-v for v in values[::2])+c['costs']+
-              max(0,p['width']*qty-values[1],p['width']*qty-values[3]))
+              max(0,widths[0]*qty-values[1],widths[1]*qty-values[3]))
     if p.get('smart'):
         # Only the explicitly serial, fill-gated path can replace the parallel
         # both-hedges debit envelope. Same costs, wing limits and account caps.
@@ -301,13 +365,13 @@ def qualify(c,m,p):
         blocks.append('Conservative maximum loss exceeds allowance')
     sides={}
     for i,key in ((0,'PE'),(2,'CE')):
-        sides[key]=p['width']*qty-sum(values[i:i+2])+c['costs']/2
+        sides[key]=widths[i//2]*qty-sum(values[i:i+2])+c['costs']/2
         if sides[key]>min(p[key.lower()],c['budget']['sides'][key]['limit']):
             blocks.append(key+' conservative standalone risk exceeds allowance')
     if not c['margin'] or c['margin']>(m.get('funds') or 0)*p['allocation']/100:
         blocks.append('Peak funding exceeds available allocation or unavailable')
     if c.get('quick'):
-        c['quick'].update(pricing='HC_DEPTH' if p.get('smart') else 'HC_LTP',floor=max(floor,c['quick']['floor']))
+        c['quick'].update(pricing='HC_DEPTH' if p.get('smart') else 'HC_CMP' if p.get('cmp') else 'HC_LTP',floor=max(floor,c['quick']['floor']))
     greeks={}
     for key in ('delta','gamma','theta_per_day','vega_per_pp'):
         greeks[key]=sum(l[key]*qty*(1 if i%2==0 else -1) for i,l in enumerate(legs)) if all(
@@ -326,14 +390,41 @@ def qualify(c,m,p):
         blocks.append('OTM High Credit requires verified 70% joint no-touch')
     metrics['readiness']=risk_summary(c,p,net,risk,stage,sides,m.get('remaining'),m.get('funds'),
                                       live=m.get('live_entry',False))
+    if m.get('live_entry'):
+        explain_capacity(metrics['readiness'],m,c,stage)
     c.update(pop=metrics['pop'],joint=touch,be_coverage=coverage(10,metrics['lower'],metrics['upper']),
              pop_model=dict(forward=model[0],iv=m['iv'],days=m['dte']) if model else None)
     c.update(hcredit=p,strategy_type=LIVE_METHODS[p['method']],stop=c['loss']*p['stop']/100,
              eligible=not blocks,conservative=dict(**metrics,pe=values[0]+values[1],ce=values[2]+values[3],
              stage=stage,sides=sides,required=floor,ratio=target/stop if stop>0 else None,greeks=greeks))
-    if p['method'] in OFFSET_CONDORS:
+    if safe:
+        c['strategy_type']+=' · SELL 3% OTM · BUY 4% OTM'
+        c['hcredit']=dict(p,width=max(widths))
+    elif p.get('_legacy'):
+        c['strategy_type']=f"Equilibrium Iron Condor · {p['offset']} + {p['width']}"
+        c['hcredit']={k:v for k,v in p.items() if k!='_legacy'}
+    elif p['method'] in OFFSET_CONDORS:
         c['strategy_type']+=f" · {p['offset']} + {p['width']}"
     return c
+
+
+def explain_capacity(report,m,c,stage):
+    """Break down the existing combined limit without changing approval."""
+    cap,used=m.get('cap'),m.get('risk')
+    left=max(0,cap-used) if cap is not None and used is not None else None
+    monthly=m.get('hc_monthly_left')
+    report['capacity']=dict(portfolio=cap,used=used,remaining=left,monthly=monthly,funds=m.get('funds'))
+    notes=report['guidance']
+    if left is not None and stage>left:
+        notes.insert(0,f"Shared NIFTY + BANKNIFTY risk ₹{used:,.2f} of ₹{cap:,.2f} including reservations. "
+                     f"Stage needs ₹{stage-left:,.2f} more capacity. Check open positions and reservations or select a lower-stage basket.")
+    if monthly is not None and stage>monthly:
+        notes.insert(0,f"Monthly loss allowance left ₹{monthly:,.2f}. Stage shortfall ₹{stage-monthly:,.2f}.")
+    if m.get('funds') is not None and stage>m['funds']:
+        notes.insert(0,f"Usable Kite funds ₹{m['funds']:,.2f} below stage requirement.")
+    if 'Trend conflict or insufficient confirmation' in c['blocks']:
+        notes.append('Market regime '+str(m.get('regime') or 'unverified')+
+                     ' · refresh market after the next completed candle. Risk settings cannot resolve this check.')
 
 
 def risk_summary(c,p,net,loss,stage,sides,remaining=None,funds=None,*,live=False):
@@ -412,21 +503,97 @@ def historical_fly(m,p,policy,rows):
             return timestamp(str(value)).date().isoformat()==day
         except (ValueError,TypeError,OverflowError):
             return False
-    if not same_session(m['future_fly'].get('at')):
+    safe=p['method']==SAFE_CONDOR
+    if not same_session(m.get('spot_time') if safe else m['future_fly'].get('at')):
         return None
-    if not all(l.get('last_price') and same_session(l.get('last_trade')) for l in rows):
+    if not all(l.get('tradingsymbol') and l.get('last_price') and same_session(l.get('last_trade')) for l in rows):
         return None
     chain={l['tradingsymbol']:dict(l,mark=l['last_price'],source='LTP') for l in rows}
-    c=evaluate(dict(m,chain=chain),list(chain),dict(policy,hcredit=p))
+    return indicative_payoff(m,p,policy,chain)
+
+
+def deep_hedge_estimate(m,p,policy,rows,book):
+    # A stale ask is a display estimate only. Keep the exchange timestamp
+    # and the live chain untouched. Never relax the short-side checks.
+    chain={}
+    delayed=[]
+    for i,row in enumerate(rows):
+        symbol=row.get('tradingsymbol')
+        if not symbol:
+            return None
+        leg=dict(row)
+        age=row.get('age')
+        if age is None or age>15:
+            if i not in (0,2):
+                return None
+            raw=book.get('NFO:'+symbol) or {}
+            try:
+                ask=raw['depth']['sell'][0]
+                bid=raw['depth']['buy'][0]
+                if not (isfinite(ask['price']) and 0<bid['price']<=ask['price']
+                        and isfinite(ask['quantity']) and ask['quantity']>1000):
+                    return None
+            except (TypeError,KeyError,IndexError):
+                return None
+            leg.update(ask=ask['price'],bid=bid['price'])
+            delayed.append(symbol)
+        elif hedge_quote_issue(row,i in (0,2)):
+            return None
+        chain[symbol]=dict(leg,mark=leg['ask' if i%2==0 else 'bid'],source='Last depth')
+    if not delayed:
+        return None
+    result=indicative_payoff(m,p,policy,chain)
+    result.update(delayed=delayed)
+    return result
+
+
+def indicative_payoff(m,p,policy,chain):
+    c=evaluate(dict(m,chain=chain,research=True,live_entry=False,quick=False),list(chain),dict(policy,hcredit=p))
     sides={k:v['loss'] for k,v in c['budget']['sides'].items()}
+    widths=wing_widths(c['legs'])
     return dict(readiness=risk_summary(c,p,c['profit'],c['loss'],c['stage_loss'],sides),
-                units=c['legs'][0]['quantity'],width=p['width'],exposure=p['width']*c['legs'][0]['quantity'],
+                units=c['legs'][0]['quantity'],width=max(widths),wing_widths=widths,exposure=max(widths)*c['legs'][0]['quantity'],
                 credit=c['credit'],net=c['profit'],risk=c['loss'],costs=c['costs'],stage=c['stage_loss'],
                 target=c['profit']*p['target']/100,stop=c['loss']*p['stop']/100,
-                roots=c['roots'],sides=sides)
+                roots=c['roots'],sides=sides,prices=[l['price'] for l in c['legs']])
+
+
+def index_levels(m,book):
+    """Exchange-session ranges and simple averages of completed daily closes."""
+    from datetime import datetime,timedelta
+    from zoneinfo import ZoneInfo
+    from .market import SPOT
+    from nifty_options_engine.directional_trend import timestamp
+    result=dict(ranges={},dma={})
+    zone=ZoneInfo('Asia/Kolkata')
+    try:
+        day=timestamp(m.get('spot_time') or m['asof']).astimezone(zone).date()
+    except (KeyError,TypeError,ValueError,OverflowError):
+        return result
+    bars=m.get('frames',{}).get('day',{}).get('bars',[])
+    history={datetime.fromtimestamp(b['time'],zone).date():b for b in bars}
+    days=sorted(d for d in history if d<=day)
+    for size in (10,20,50):
+        if len(days)>=size:
+            result['dma'][str(size)]=sum(history[d]['close'] for d in days[-size:])/size
+    quote=(book.get(SPOT) or {}).get('ohlc') or {}
+    def valid(row):
+        return all(type(row.get(k)) in (int,float) and isfinite(row[k]) and row[k]>0 for k in ('low','high')) and row['low']<=row['high']
+    current=quote if valid(quote) else history.get(day,{})
+    if not valid(current):
+        return result
+    result['day']=day.isoformat()
+    for name,start in [('Day',day),('Week',day-timedelta(days=day.weekday())),('Month',day.replace(day=1))]:
+        if start<day and (not days or days[0]>start):
+            continue
+        rows=[history[d] for d in days if start<=d<day]+[current]
+        result['ranges'][name]=dict(low=min(m['spot'],min(b['low'] for b in rows)),
+                                    high=max(m['spot'],max(b['high'] for b in rows)))
+    return result
 
 
 def discover(m,p,policy,price,book,master,options,kite):
+    levels=index_levels(m,book)
     engine=PremiumBalanceStrikeEngine(m,p)
     from copy import deepcopy
     candidates=[]
@@ -456,10 +623,25 @@ def discover(m,p,policy,price,book,master,options,kite):
         cfg=dict(p,method=i,smart=p['smart'] and i==FUTURE_CONDOR,centre=0 if i in (FUTURE_FLY,*OFFSET_CONDORS) else p['centre'])
         try:
             c=priced(cfg)
-            c['curves']=curves(c,m)
+            c['curves']=curves(c,m,levels['dma'])
             candidates.append(c)
         except ValueError as exc:
             no_trade=dict(strategy_type=name,eligible=False,blocks=[str(exc)])
+            if i==SAFE_CONDOR:
+                no_trade['indicative']=[dict(engine.index.get(key,{}),strike=key[0],kind=key[1],
+                    side='BUY' if j%2==0 else 'SELL') for j,key in enumerate(safe_condor_keys(m['spot']))]
+                if cfg.get('cmp') and not m.get('research') and m.get('quality')=='LIVE':
+                    try:
+                        estimate=deep_hedge_estimate(m,cfg,policy,no_trade['indicative'],book)
+                        if estimate:
+                            no_trade.update(past=estimate,blocks=['Indicative BUY depth · refresh before LIVE entry: '+', '.join(estimate['delayed'])])
+                    except ValueError as problem:
+                        no_trade['blocks'].append(str(problem))
+                if m.get('research'):
+                    try:
+                        no_trade['past']=historical_fly(m,cfg,policy,no_trade['indicative'])
+                    except ValueError as problem:
+                        no_trade['blocks'].append(str(problem))
             if i in (FUTURE_FLY,FUTURE_CONDOR):
                 ref=condor_future(engine.future) if i==FUTURE_CONDOR else engine.future
                 no_trade['future_fly']=ref
@@ -487,7 +669,7 @@ def discover(m,p,policy,price,book,master,options,kite):
         except ValueError as exc:
             alternatives[key]=dict(eligible=False,blocks=[str(exc)])
     widths=[]
-    for width in ((300,400,500,600) if p['smart'] else range(500,1001,100)):
+    for width in (() if p['method']==SAFE_CONDOR else (300,400,500,600) if p['smart'] else range(500,1001,100)):
         try:
             c=priced(dict(p,method=p['method'] if p['method'] in (FUTURE_FLY,*OFFSET_CONDORS) else 1,width=width),comparison=True)
             widths.append(dict(width=width,financial=c['conservative'],pop=c.get('pop'),margin=c['margin'],
@@ -505,7 +687,7 @@ def discover(m,p,policy,price,book,master,options,kite):
         engine.report['basis_gap']=future-engine.best['strike']
         if engine.report['implied'] and abs(engine.report['implied']-future)>p['tolerance']:
             engine.report['warning']=True
-    return dict(alternatives=alternatives,widths=widths,frames=frames,vwap=(m.get('futures_metrics') or {}).get('vwap'),candidates=candidates,options=options,balance=engine.report,spot=m['spot'],expiry=m['expiry'],
+    return dict(levels=levels,alternatives=alternatives,widths=widths,frames=frames,vwap=(m.get('futures_metrics') or {}).get('vwap'),candidates=candidates,options=options,balance=engine.report,spot=m['spot'],expiry=m['expiry'],
                 future_fly=engine.future,future=future,asof=m['asof'],quality=m['quality'],iv=m['iv'],vix=m.get('vix'),bars=bars,
                 pcr=puts/calls if calls and puts else None,regime=m['regime'])
 
@@ -513,14 +695,26 @@ def discover(m,p,policy,price,book,master,options,kite):
 
 
 def simulate(path,account,body,kite,master,config,cache,clock):
-    import logging
-    from uuid import uuid4
     from .service import dispatch
-    from .dry_broker import DryRunAdapter,KiteReads
+    from .dry_broker import KiteReads
     reads=KiteReads(kite)
     require(reads.profile().get('user_id'),'Kite session unavailable.')
     data=dispatch(path,account,'preview',dict(body,mode='PAPER'),reads,master,config,cache,clock,hcredit=True)
-    c=data['selected']
+    if body.get('ivx_sized') is True:
+        lots=data['ivx']['reference_lots']
+        require(lots>0,'No whole TEST lots under the iVX reference. No orders submitted.')
+        if lots!=data['selected']['lots']:
+            reduced=dict(body['settings'],lots=lots)
+            data=dispatch(path,account,'preview',dict(body,mode='PAPER',settings=reduced),reads,master,config,cache,clock,hcredit=True)
+            require(int(data['ivx']['size']*body['settings']['lots']/100)==lots,'iVX band changed. Refresh the basket.')
+        require(data['selected']['eligible'],'TEST blocked · '+' · '.join(data['selected']['blocks']))
+    return rehearse(data['selected'])
+
+
+def rehearse(c):
+    import logging
+    from uuid import uuid4
+    from .dry_broker import DryRunAdapter
     logs=[]
     def log(event,payload,**extra):
         logs.append(dict(event=event,payload=payload,**extra))
@@ -574,8 +768,9 @@ def position(row,book,now,entry,complete,net,spot,prices):
     loss_trigger=loss*p["stop"]/100 if loss and loss>0 else None
     consumed=100*max(0,-net)/loss if loss and loss>0 and net is not None else None
     opened=date.fromisoformat((row.get('basket_consent') or row['reviewed_at'])[:10])
-    held=sessions(opened,now.date().isoformat(),True)
-    remaining=sessions(now.date(),c['expiry'],True)
+    bank=c.get('underlying')!='NIFTY'
+    held=sessions(opened,now.date().isoformat(),bank)
+    remaining=sessions(now.date(),c['expiry'],bank)
     shorts={l['option_type']:l['strike'] for l in c['legs'] if l['transaction_type']=='SELL'}
     offset=profit/c['legs'][0]['quantity'] if profit else 0
     distance=min((spot-k if side=='PE' else k-spot)+offset for side,k in shorts.items()) if spot and complete else None
@@ -616,9 +811,9 @@ def position(row,book,now,entry,complete,net,spot,prices):
 
 
 def render(navigation,account,desk,**kwargs):
-    from html import escape
     from pathlib import Path
-    from .ui import navigation_links, refresh_script, candle_script
+    from .ui import refresh_script, candle_script
+    from desk_theme import render_hcredit_page
     page = Path(__file__).with_suffix('.html').read_text(encoding='utf8')
     page = page.replace('@LOSS_MAX@', str(MAX_LOSS_PER_LOT))
     page = page.replace('/* candle range */', candle_script())
@@ -626,18 +821,22 @@ def render(navigation,account,desk,**kwargs):
     from .hcredit_expectancy import DEFAULT as comparison_defaults
     comparison = Path(__file__).with_name('hcredit_expectancy.js').read_text(encoding='utf8')
     page = page.replace('/* expectancy */', comparison.replace('/* comparison defaults */null', json.dumps(comparison_defaults)))
-    return page.replace('/* session refresh */', refresh_script()).replace('@NAV@', navigation_links(navigation, 'bnf-hcredit')).replace('@ACCOUNT@', escape(account)).encode()
+    page = page.replace('/* session refresh */', refresh_script())
+    return render_hcredit_page(page, account, navigation, 'bnf-hcredit')
 
 
 
 
-def curves(c,m):
+def curves(c,m,dma=None):
     """Sticky leg IVs, same time to expiry and constant proportional basis."""
     from nifty3.options_analytics import price
     legs=c['legs']
     w=c['hcredit']['width']
     start=min(l['strike'] for l in legs)-w/2
     end=max(l['strike'] for l in legs)+w/2
+    if dma:
+        start=min(start,min(dma.values())-w*.1)
+        end=max(end,max(dma.values())+w*.1)
     t=m['dte']/365
     basis=(m.get('forward') or {}).get('price')
     ready=basis and all(l.get('iv') for l in legs)

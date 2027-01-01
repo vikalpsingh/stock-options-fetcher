@@ -210,6 +210,7 @@ from pnl_service import (
 )
 from monthly_risk_control import MonthlyRiskConfig, MonthlyRiskRepository, pre_order_risk_check
 from trade_progress_ui import TRADE_PROGRESS_MARKUP, TRADE_PROGRESS_SCRIPT
+from income.progress import SCRIPT as INCOME_PROGRESS_SCRIPT, send_loading as send_income_loading
 from trade_terminal import TradeTerminalRepository, has_blocks as trade_has_blocks, score_validations as score_trade_validations, validation as trade_validation
 from trade_workflow import TradeWorkflowRepository, score_discipline
 from trade_opportunity_engine import (
@@ -1552,10 +1553,11 @@ PROFILE_TAB_OPTIONS: tuple[tuple[str, str, str], ...] = (
     ("income-growth", "Income Growth", "Strategy"),
     ("income", "INCOME", "Strategy"),
     ("nifty-income", "Nifty Income Legacy", "Strategy"),
-    ("nifty-2", "NIFTY", "Strategy"),
+    ("nifty-2", "NIFTY-Positions", "Strategy"),
     ("banknifty", "BANKNIFTY", "Strategy"),
     ("bnf-hcredit", "BNF-HCredit", "Strategy"),
-    ("nifty3", "NIFTY 3.0", "Strategy"),
+    ("nifty-hcredit", "NIFTY-HCredit", "Strategy"),
+    ("nifty3", "NIFTY-Research", "Strategy"),
     ("agentic-dhan", "AgenticDhan", "Strategy"),
     ("nifty-grow", "NIFTY+", "Strategy"),
     ("commodity", "Commodity", "Strategy"),
@@ -1574,6 +1576,7 @@ DEFAULT_PROFILE_VISIBLE_TABS: tuple[str, ...] = (
     "order-management",
     "banknifty",
     "bnf-hcredit",
+    "nifty-hcredit",
     "nifty3",
 )
 ALWAYS_VISIBLE_PROFILE_TABS: tuple[str, ...] = ("home", "kite-setup")
@@ -1591,6 +1594,10 @@ def profile_navigation(account, visible):
     order = PROFILE_TAB_IDS
     if account == "Shanti" and "ce-income" in visible:
         order = SHANTI_STOCK_TABS + tuple(key for key in order if key not in SHANTI_STOCK_TABS)
+    adjacent = ("nifty-2", "nifty3", "nifty-grow", "nifty-hcredit", "banknifty", "bnf-hcredit")
+    order = [key for key in order if key not in adjacent]
+    after_positions = order.index("positions") + 1
+    order[after_positions:after_positions] = adjacent
     return [(key, labels[key]) for key in order if key in visible]
 
 
@@ -20593,8 +20600,8 @@ def banknifty_profile_settings(account):
 
 
 def recover_banknifty_profile(account, exits_only=False):
-    from banknifty.index_spec import BANK, PLUS
-    for desk in (BANK, PLUS):
+    from banknifty.index_spec import BANK, PLUS, NHC
+    for desk in (BANK, PLUS, NHC):
         try:
             _recover_index_profile(account, exits_only, desk)
         except Exception as exc:
@@ -20620,7 +20627,12 @@ def _recover_index_profile(account, exits_only, desk):
         return result
     permit = authorization(account, client, settings, cfg, clock,
                             load_app_settings().get("TRADE_ENVIRONMENT", os.getenv("TRADE_ENVIRONMENT", "NORMAL")))
-    dispatch(APP_DB_PATH, account, "monitor", {"mode": "LIVE", "exits_only": exits_only}, client, [], cfg, cached_value, clock, permit=permit, desk=desk, hc_tick=True)
+    from banknifty.index_spec import NHC, PLUS
+    if desk == NHC:
+        from banknifty import nse_reference
+        cfg = dict(cfg, nifty_weights=nse_reference.current(clock()))
+    dispatch(APP_DB_PATH, account, "monitor", {"mode": "LIVE", "exits_only": exits_only}, client, [], cfg, cached_value, clock,
+             permit=permit, desk=PLUS if desk == NHC else desk, hc_tick=True, nhc=desk == NHC)
 
 
 def banknifty_alert_loop(stop_event: threading.Event) -> None:
@@ -20691,6 +20703,11 @@ def position_close_scheduler_loop(stop_event: threading.Event) -> None:
             if not scheduler_master_state().get("enabled", True):
                 stop_event.wait(30)
                 continue
+            try:
+                from income.monthly import schedule
+                schedule(APP_DB_PATH,datetime.now(INDIA_TIME_ZONE),income_monthly_research)
+            except Exception as exc:
+                logger.warning("INCOME_MONTHLY_TICK_FAILED type=%s",type(exc).__name__)
             try:
                 run_agentic_dhan_monitors()
             except Exception as exc:
@@ -33791,6 +33808,18 @@ def income_cash_client(profile):
     return client,saved
 
 
+def income_monthly_research(profile,action):
+    from income.monthly import research
+    client,_=income_cash_client(profile)
+    def put_model(bid,spot,strike,years,rate):
+        iv=implied_volatility(bid,spot,strike,years,rate,'PE')
+        if not iv:
+            raise ValueError('Put implied volatility unavailable')
+        return iv,bs_greeks(spot,strike,years,rate,iv,'PE')['delta']
+    return research(client,profile,APP_DB_PATH,cached_kite_instruments(client,'NFO'),
+                    cached_kite_instruments(client,'NSE'),action,lambda:datetime.now(INDIA_TIME_ZONE),put_model)
+
+
 def income_cash_evaluate(profile,with_ai=False):
     from income_cash_service import evaluate
     client,_=income_cash_client(profile)
@@ -33820,7 +33849,12 @@ def render_income_panel(state: PageState) -> str:
     repo=Repository(APP_DB_PATH)
     config,watch,sources=repo.settings(profile)
     data=getattr(state,'income_cash_data',None) or repo.snapshot(profile)
-    content=render(profile,load_kite_profiles(),config,watch,sources,data)
+    from income.monthly_ui import render as render_monthly
+    from income.monthly_store import latest as latest_monthly
+    monthly=latest_monthly(APP_DB_PATH,profile)
+    content=render_monthly(APP_DB_PATH,profile,watch,config,snapshot=monthly)
+    investments={r['symbol']:r for r in monthly.get('rows',[]) if not data or data.get('broker_identity')==monthly.get('account')}
+    content+=render(profile,load_kite_profiles(),config,watch,sources,data,investments=investments)
     content+='<details class="panel"><summary>Discover official NIFTY 100 F&amp;O stocks</summary><button formaction="/income/cash/discover">Load dated official constituents</button><p>Watch only. Use Add Stock and explicitly approve ownership; nothing is auto-added.</p>'
     for item in getattr(state,'income_discoveries',[]):
         content+='<p>'+html.escape(item['symbol']+' · '+item['sector']+' · '+item['asof']+' · WATCH ONLY')+'</p>'
@@ -36431,15 +36465,18 @@ def render_page(state: PageState) -> bytes:
         for name in KITE_PROFILE_NAMES
     )
 
-    def tab_button(tab_id: str, label: str, css_class: str, extra_class: str = "utility-action") -> str:
+    from desk_theme import STYLE as DESK_STYLE, masthead
+
+    def tab_button(tab_id: str, label: str, css_class: str, extra_class: str = "utility-action") -> tuple[str, str] | None:
         if tab_id not in profile_visible_tabs:
-            return ""
-        return (
+            return None
+        current = ' aria-current="page"' if css_class == "active" else ""
+        return tab_id, (
             f'<button class="tab-button {extra_class} {css_class}" type="button" '
-            f'data-tab="{html.escape(tab_id, quote=True)}">{label}</button>'
+            f'data-tab="{html.escape(tab_id, quote=True)}"{current}>{label}</button>'
         )
 
-    tab_buttons_html = "\n      ".join(
+    tab_buttons = dict(
         button
         for button in (
             tab_button("home", "Home", home_tab_class, "utility-action home-tab"),
@@ -36448,7 +36485,8 @@ def render_page(state: PageState) -> bytes:
             tab_button("chart", "Chart", ""),
             tab_button("banknifty", "BANKNIFTY", ""),
             tab_button("bnf-hcredit", "BNF-HCredit", ""),
-            tab_button("nifty3", "NIFTY 3.0", ""),
+            tab_button("nifty-hcredit", "NIFTY-HCredit", ""),
+            tab_button("nifty3", "NIFTY-Research", ""),
             tab_button("trade", "TRADE", trade_tab_class, "primary-action"),
             tab_button("agentic-dhan", "AgenticDhan", ""),
             tab_button("ce-income", "OPT-NCOME", "", "primary-action"),
@@ -36465,7 +36503,7 @@ def render_page(state: PageState) -> bytes:
             tab_button("pnl", "P&amp;L", pnl_tab_class),
             tab_button("income-growth", "Income Growth", income_growth_tab_class),
             tab_button("income", "INCOME", income_tab_class),
-            tab_button("nifty-2", "NIFTY", "") if nifty_income_enabled else "",
+            tab_button("nifty-2", "NIFTY-Positions", "") if nifty_income_enabled else "",
             tab_button("nifty-income", "Nifty Income Legacy", nifty_income_tab_class)
             if nifty_income_enabled
             else "",
@@ -36478,6 +36516,10 @@ def render_page(state: PageState) -> bytes:
             tab_button("kite-setup", "Kite Setup", kite_setup_tab_class),
         )
         if button
+    )
+    tab_buttons_html = "\n      ".join(
+        tab_buttons[key] for key, _ in profile_navigation(active_kite_profile, profile_visible_tabs)
+        if key in tab_buttons
     )
     active_login_url = kite_login_url(active_kite_values.get("KITE_API_KEY"))
     if state.auto_open_kite_login:
@@ -36529,7 +36571,7 @@ def render_page(state: PageState) -> bytes:
             <div class="actions compact-actions">
               <button type="submit" formaction="/kite-token/save">Save Access Token</button>
             </div>
-            <p class="status">NIFTY, Nifty Income Legacy and NIFTY+ are controlled by Profile Tab Configuration below. Select the required tabs and save this profile.</p>
+            <p class="status">NIFTY-Positions, Nifty Income Legacy and NIFTY+ are controlled by Profile Tab Configuration below. Select the required tabs and save this profile.</p>
             {render_checkbox("show_credentials", "Show credential values", False, "Reveals KITE_API_SECRET, KITE_ACCESS_TOKEN, and OPENAI_API_KEY in this local browser page.")}
           </section>
           <section class="panel kite-setup-card token-card">
@@ -36645,96 +36687,6 @@ def render_page(state: PageState) -> bytes:
       --shadow: 0 14px 34px rgba(15, 23, 42, 0.08);
     }}
     * {{ box-sizing: border-box; }}
-    body {{
-      margin: 0;
-      font-family: Arial, Helvetica, sans-serif;
-      background:
-        linear-gradient(135deg, #eef7f6 0%, #f7fbff 42%, #f2fbf4 100%);
-      color: var(--ink);
-    }}
-    header {{
-      background:
-        radial-gradient(circle at 16% 12%, rgba(45, 212, 191, 0.20), transparent 26%),
-        linear-gradient(120deg, #0b1220 0%, #123b52 48%, #0f766e 100%);
-      border-bottom: 1px solid rgba(153, 246, 228, 0.34);
-      padding: 7px 18px;
-      color: #ffffff;
-      box-shadow: 0 10px 26px rgba(15, 23, 42, 0.16);
-    }}
-    .header-inner {{
-      width: min(1180px, calc(100vw - 32px));
-      margin: 0 auto;
-      display: grid;
-      grid-template-columns: minmax(220px, 0.85fr) minmax(300px, 1fr) minmax(280px, 0.95fr);
-      align-items: center;
-      gap: 14px;
-    }}
-    .brand-block {{
-      display: flex;
-      align-items: center;
-      gap: 10px;
-    }}
-    .brand-mark {{
-      display: grid;
-      place-items: center;
-      width: 92px;
-      height: 38px;
-      border-radius: 12px;
-      background: linear-gradient(135deg, #38bdf8, #14b8a6);
-      color: #ecfeff;
-      font-size: 21px;
-      font-weight: 950;
-      box-shadow: 0 12px 24px rgba(20, 184, 166, 0.24);
-    }}
-    header h1 {{ margin: 0 0 2px; font-size: 22px; letter-spacing: 0; }}
-    header p {{ margin: 0; color: #d5eef3; font-size: 11.5px; }}
-    .naval-quote {{
-      margin: 0;
-      color: #e0f2fe;
-      font-size: 12px;
-      font-weight: 800;
-      text-align: right;
-      line-height: 1.25;
-      padding: 8px 10px;
-      border: 1px solid rgba(186, 230, 253, 0.2);
-      border-radius: 12px;
-      background: rgba(255, 255, 255, 0.08);
-    }}
-    .blessing {{
-      color: #fef3c7;
-      font-size: 15px;
-      font-weight: 900;
-      text-align: center;
-      white-space: nowrap;
-      padding: 8px 12px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.08);
-      border: 1px solid rgba(254, 243, 199, 0.18);
-    }}
-    .profile-header-pill {{
-      display: inline-flex;
-      align-items: center;
-      gap: 8px;
-      margin-top: 6px;
-      padding: 5px 9px;
-      border-radius: 999px;
-      border: 1px solid rgba(153, 246, 228, 0.32);
-      background: rgba(236, 254, 255, 0.12);
-      color: #e0f2fe;
-      font-size: 11px;
-      font-weight: 900;
-      line-height: 1;
-    }}
-    .profile-header-pill.ready strong {{ color: #bbf7d0; }}
-    .profile-header-pill.needs-setup strong {{ color: #fecaca; }}
-    .profile-header-pill span {{
-      color: #cbd5e1;
-      font-weight: 800;
-    }}
-    main {{
-      width: min(1480px, calc(100vw - 28px));
-      margin: 22px auto 40px;
-    }}
     .market-shell {{
       margin-bottom: 18px;
       padding: 16px;
@@ -37162,31 +37114,6 @@ def render_page(state: PageState) -> bytes:
       color: #991b1b;
       font-size: 11px;
       font-weight: 800;
-    }}
-    header {{
-      padding: 7px 18px;
-      box-shadow: 0 10px 26px rgba(15, 23, 42, 0.16);
-    }}
-    .brand-mark {{
-      width: 38px;
-      height: 38px;
-      border-radius: 11px;
-      font-size: 17px;
-      letter-spacing: 0.02em;
-    }}
-    header h1 {{ font-size: 22px; margin-bottom: 2px; }}
-    header p {{ font-size: 11.5px; }}
-    .naval-quote {{
-      font-size: 11.5px;
-      padding: 6px 10px;
-      border-color: rgba(186, 230, 253, 0.28);
-    }}
-    .blessing {{
-      font-size: 14px;
-      padding: 7px 12px;
-    }}
-    main {{
-      margin-top: 16px;
     }}
     .top-command-center {{
       padding: 14px;
@@ -39245,199 +39172,6 @@ def render_page(state: PageState) -> bytes:
       margin-bottom: 14px;
       font-size: 16px;
       color: #0f3b65;
-    }}
-    .tabs {{
-      display: flex;
-      gap: 8px;
-      margin-bottom: 16px;
-      padding: 10px;
-      border: 1px solid #bde8e3;
-      border-radius: 16px;
-      background:
-        linear-gradient(135deg, rgba(255, 255, 255, 0.9), rgba(236, 254, 255, 0.84)),
-        #ffffff;
-      box-shadow: 0 16px 38px rgba(15, 23, 42, 0.08);
-      overflow-x: auto;
-    }}
-    .tab-button {{
-      --tab-a: #e2e8f0;
-      --tab-b: #f8fafc;
-      --tab-ink: #0f172a;
-      --tab-shadow: rgba(15, 23, 42, 0.08);
-      border: 1px solid rgba(148, 163, 184, 0.34);
-      border-radius: 12px;
-      background: linear-gradient(135deg, var(--tab-a), var(--tab-b));
-      color: var(--ink);
-      padding: 10px 14px;
-      box-shadow: 0 8px 18px var(--tab-shadow);
-      transition: transform 120ms ease, box-shadow 120ms ease, filter 120ms ease;
-    }}
-    .tab-button:hover {{
-      transform: translateY(-1px);
-      filter: saturate(1.08);
-    }}
-    .tab-button[data-tab="place"] {{
-      --tab-a: #dbeafe;
-      --tab-b: #ecfeff;
-      --tab-ink: #075985;
-      --tab-shadow: rgba(14, 165, 233, 0.14);
-    }}
-    .tab-button[data-tab="home"] {{
-      --tab-a: #ccfbf1;
-      --tab-b: #ecfeff;
-      --tab-ink: #0f766e;
-      --tab-shadow: rgba(20, 184, 166, 0.14);
-    }}
-    .tab-button[data-tab="positions"] {{
-      --tab-a: #dcfce7;
-      --tab-b: #f0fdf4;
-      --tab-ink: #166534;
-      --tab-shadow: rgba(34, 197, 94, 0.14);
-    }}
-    .tab-button[data-tab="analytics"] {{
-      --tab-a: #ede9fe;
-      --tab-b: #eff6ff;
-      --tab-ink: #4338ca;
-      --tab-shadow: rgba(99, 102, 241, 0.14);
-    }}
-    .tab-button[data-tab="research"] {{
-      --tab-a: #e0f2fe;
-      --tab-b: #f0f9ff;
-      --tab-ink: #0369a1;
-      --tab-shadow: rgba(2, 132, 199, 0.14);
-    }}
-    .tab-button[data-tab="income"] {{
-      --tab-a: #bbf7d0;
-      --tab-b: #fef9c3;
-      --tab-ink: #047857;
-      --tab-shadow: rgba(22, 163, 74, 0.16);
-    }}
-    .tab-button[data-tab="income-growth"] {{
-      --tab-a: #ccfbf1;
-      --tab-b: #dcfce7;
-      --tab-ink: #0f766e;
-      --tab-shadow: rgba(20, 184, 166, 0.16);
-    }}
-    .tab-button[data-tab="equity"] {{
-      --tab-a: #dbeafe;
-      --tab-b: #dcfce7;
-      --tab-ink: #075985;
-      --tab-shadow: rgba(14, 116, 144, 0.16);
-    }}
-    .tab-button[data-tab="ipo"] {{
-      --tab-a: #d1fae5;
-      --tab-b: #fef3c7;
-      --tab-ink: #047857;
-      --tab-shadow: rgba(16, 185, 129, 0.16);
-    }}
-    .tab-button[data-tab="investing"] {{
-      --tab-a: #dbeafe;
-      --tab-b: #ecfdf5;
-      --tab-ink: #0f766e;
-      --tab-shadow: rgba(14, 165, 233, 0.14);
-    }}
-    .tab-button[data-tab="commodity"] {{
-      --tab-a: #fed7aa;
-      --tab-b: #fef3c7;
-      --tab-ink: #92400e;
-      --tab-shadow: rgba(245, 158, 11, 0.18);
-    }}
-    .tab-button[data-tab="order-management"] {{
-      --tab-a: #fee2e2;
-      --tab-b: #fff1f2;
-      --tab-ink: #991b1b;
-      --tab-shadow: rgba(239, 68, 68, 0.16);
-    }}
-    .tab-button[data-tab="gpt"] {{
-      --tab-a: #ccfbf1;
-      --tab-b: #e0f2fe;
-      --tab-ink: #0f766e;
-      --tab-shadow: rgba(20, 184, 166, 0.16);
-    }}
-    .tab-button[data-tab="kite-setup"] {{
-      --tab-a: #cffafe;
-      --tab-b: #ecfeff;
-      --tab-ink: #155e75;
-      --tab-shadow: rgba(6, 182, 212, 0.16);
-    }}
-    .tab-button.primary-action {{
-      padding: 14px 24px;
-      font-size: 16px;
-      font-weight: 900;
-      color: var(--tab-ink);
-    }}
-    .tab-button.utility-action {{
-      padding: 10px 14px;
-      font-size: 13px;
-    }}
-    .tab-button.active {{
-      color: var(--tab-ink);
-      border-color: rgba(15, 23, 42, 0.12);
-      box-shadow:
-        inset 0 0 0 2px rgba(255, 255, 255, 0.58),
-        inset 0 -4px 0 rgba(15, 23, 42, 0.12),
-        0 12px 26px var(--tab-shadow);
-      transform: translateY(-1px);
-    }}
-    .tab-button.active::after {{
-      content: "";
-      display: block;
-      height: 3px;
-      margin-top: 7px;
-      border-radius: 999px;
-      background: currentColor;
-      opacity: 0.72;
-    }}
-    .tabs {{
-      display: grid;
-      grid-template-columns: repeat(10, minmax(0, 1fr));
-      gap: 6px;
-      padding: 7px;
-      align-items: stretch;
-    }}
-    .tab-button,
-    .tab-button.primary-action,
-    .tab-button.utility-action {{
-      --tab-a: #e0f2fe;
-      --tab-b: #ecfeff;
-      --tab-ink: #0f3b65;
-      --tab-shadow: rgba(6, 182, 212, 0.12);
-      width: 100%;
-      min-height: 38px;
-      padding: 7px 5px;
-      color: var(--tab-ink);
-      font-size: 12px;
-      font-weight: 800;
-      text-align: center;
-      white-space: nowrap;
-      display: inline-flex;
-      align-items: center;
-      justify-content: center;
-    }}
-    .tab-button.primary-action {{
-      font-size: 12px;
-      font-weight: 800;
-    }}
-    .tabs .tab-button {{ min-width: 0; white-space: normal; overflow-wrap: anywhere; line-height: 1.3; }}
-    .tabs .tab-button:focus-visible {{ outline: 3px solid #0f766e; outline-offset: 2px; }}
-    @media (max-width: 1100px) {{ .tabs {{ grid-template-columns: repeat(5, minmax(0, 1fr)); }} }}
-
-    .tab-button.active {{
-      transform: none;
-      background: linear-gradient(135deg, #0f4c5c 0%, #0f766e 100%);
-      color: #ffffff;
-      border-color: #083f49;
-      filter: saturate(1.12);
-      box-shadow:
-        inset 0 0 0 1px rgba(255, 255, 255, 0.22),
-        inset 0 -3px 0 rgba(0, 0, 0, 0.2),
-        0 7px 16px rgba(15, 76, 92, 0.28);
-      font-weight: 900;
-    }}
-    .tab-button.active::after {{
-      margin-top: 5px;
-      background: #a7f3d0;
-      opacity: 1;
     }}
     #place-panel,
     #positions-panel,
@@ -43921,43 +43655,18 @@ def render_page(state: PageState) -> bytes:
       }}
       .compact-rules {{ grid-template-columns: 1fr; }}
       .decision-tile {{ min-height: auto; }}
-      .tab-button[data-tab="home"] {{ display: inline-flex; }}
-      .tabs {{ grid-template-columns: repeat(3, minmax(0, 1fr)); }}
-      .tab-button,
-      .tab-button.primary-action,
-      .tab-button.utility-action {{ white-space: normal; }}
       .calm-hero-panel {{ align-items: flex-start; flex-direction: column; }}
       .calm-hero-panel .actions {{ flex-wrap: wrap; justify-content: flex-start; }}
-      header {{ padding: 10px 12px; }}
-      .header-inner {{ width: 100%; grid-template-columns: 1fr; align-items: flex-start; }}
-      .blessing {{ text-align: left; white-space: normal; }}
-      .naval-quote {{ text-align: left; max-width: none; }}
-      main {{ width: calc(100vw - 20px); }}
     }}
   </style>
+  {DESK_STYLE}
 </head>
 <body class="tab-{html.escape(state.active_tab, quote=True)}">
-  <header>
-    <div class="header-inner">
-    <div class="brand-block">
-      <div class="brand-mark">विकल्प</div>
-      <div>
-        <h1>Income Desk</h1>
-        <p>Wheel income, positions, ETF actions, and calm execution.</p>
-        <div class="profile-header-pill {active_profile_class}">
-          Kite profile: <strong>{html.escape(active_kite_profile)}</strong>
-          <span>{html.escape(active_profile_hint)}</span>
-        </div>
-      </div>
-    </div>
-    <div class="blessing">&#2384; | Jai Sri Ram | Jai Laxmi Mata</div>
-    <p class="naval-quote">"Trade money for time, not time for money. You're going to run out of time first." <strong>- Naval</strong></p>
-    </div>
-  </header>
-  <main>
+  {masthead(active_kite_profile, active_profile_class, active_profile_hint)}
+  <main id="desk-content">
     {alert}
     {render_kite_response_modal(state)}
-    <div class="tabs">
+    <div class="tabs" id="desk-navigation" role="navigation" aria-label="Income Desk tabs">
       {tab_buttons_html}
     </div>
     {home_market_html}
@@ -44118,6 +43827,7 @@ def render_page(state: PageState) -> bytes:
     <div class="global-work-card">
       <span class="global-work-spinner" aria-hidden="true"></span>
       <strong id="global-work-title">Working securely...</strong>
+      <progress id="income-work-progress" hidden aria-labelledby="global-work-title" style="width:100%;height:14px;accent-color:#0f766e"></progress>
       <span id="global-work-detail">Refreshing Kite data and validating the action. Please wait.</span>
       {TRADE_PROGRESS_MARKUP}
     </div>
@@ -44523,6 +44233,8 @@ def render_page(state: PageState) -> bytes:
       document.getElementById('commodity-panel').style.display = active === 'commodity' ? '' : 'none';
       for (const item of document.querySelectorAll('.tab-button')) {{
         item.classList.toggle('active', item.dataset.tab === active);
+        if (item.dataset.tab === active) item.setAttribute('aria-current', 'page');
+        else item.removeAttribute('aria-current');
       }}
     }}
     for (const button of document.querySelectorAll('.local-tab-link')) {{
@@ -44549,6 +44261,7 @@ def render_page(state: PageState) -> bytes:
           'chart': '/chart',
           'banknifty': '/banknifty',
           'bnf-hcredit': '/bnf-hcredit',
+          'nifty-hcredit': '/nifty-hcredit',
           'nifty3': '/nifty3',
           'nifty-grow': '/nifty-plus',
           investing: '/investing',
@@ -44645,6 +44358,7 @@ def render_page(state: PageState) -> bytes:
       document.body.classList.remove('global-work-active');
     }}
     {TRADE_PROGRESS_SCRIPT}
+    {INCOME_PROGRESS_SCRIPT}
     const heavyActionLabels = {{
       '/load': 'Loading and validating today\\'s CSV...',
       '/research/load': 'Researching CSV option symbols...',
@@ -44652,7 +44366,6 @@ def render_page(state: PageState) -> bytes:
       '/positions-research/load': 'Calculating position analytics...',
       '/orders/refresh': 'Loading current Kite orders...',
       '/analytics/load': 'Calculating option analytics...',
-      '/income/load': 'Calculating income candidates...',
       '/nifty-grow/load': 'Optimizing NIFTY expiries and tactical spreads...',
       '/income-growth/load': 'Refreshing income-growth analysis...',
       '/investing/load': 'Refreshing investing portfolio...',
@@ -44676,6 +44389,10 @@ def render_page(state: PageState) -> bytes:
         const actionUrl = submitter && submitter.formAction
           ? new URL(submitter.formAction, window.location.href)
           : new URL(event.target.action || window.location.href, window.location.href);
+        if (incomeWork[actionUrl.pathname]) {{
+          startIncomeProgress(incomeWork[actionUrl.pathname]);
+          return;
+        }}
         const label = heavyActionLabels[actionUrl.pathname];
         if (label) beginGlobalWork(label, 'The page is locked until the backend action completes.');
       }}, 0);
@@ -47601,9 +47318,13 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             from income_cash_repository import Repository
             profile=selected_kite_profile_name(state.kite_profile)
             saved=Repository(APP_DB_PATH).snapshot(profile)
+            from income_cash_service import recent_review
+            cached_review=recent_review(saved,datetime.now(INDIA_TIME_ZONE))
+            if not cached_review and parse_qs(parsed_url.query).get('income_loading')!=['1']:
+                send_income_loading(self)
+                return
             try:
-                from income_cash_service import recent_review
-                if recent_review(saved,datetime.now(INDIA_TIME_ZONE)):
+                if cached_review:
                     state.income_cash_data=saved
                     state.message='Loaded recent INCOME candidates and OpenAI review. Orders always require fresh checks.'
                 else:
@@ -47613,6 +47334,9 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 state.income_cash_data=saved
                 state.message='INCOME refresh unavailable ('+type(exc).__name__+'). Any displayed results are saved, not a fresh execution approval.'
             self.send_page(state)
+            return
+        if parsed_url.path == "/nifty-hcredit":
+            self.send_banknifty(plus=True, hcredit=True)
             return
         if parsed_url.path == "/bnf-hcredit":
             self.send_banknifty(hcredit=True)
@@ -48020,6 +47744,9 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             return
         if request_path.startswith("/nifty-plus/"):
             self.send_banknifty(request_path.rsplit("/", 1)[-1], form, plus=True)
+            return
+        if request_path.startswith("/nifty-hcredit/"):
+            self.send_banknifty(request_path.rsplit("/", 1)[-1], form, plus=True, hcredit=True)
             return
         if request_path.startswith("/bnf-hcredit/"):
             self.send_banknifty(request_path.rsplit("/", 1)[-1], form, hcredit=True)
@@ -51612,6 +51339,10 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             elif request_path == "/income/load":
                 state.income_cash_data=income_cash_evaluate(selected_kite_profile_name(state.kite_profile),first(form,'income_ai')=='yes')
                 state.message='Cash-secured PE evaluation complete. No orders submitted.'
+            elif request_path.startswith('/income/cash/monthly-'):
+                from income.monthly import handle
+                state.message=handle(APP_DB_PATH,selected_kite_profile_name(state.kite_profile),
+                    request_path.split('/income/cash/monthly-',1)[1],form,datetime.now(INDIA_TIME_ZONE),income_monthly_research)
             elif request_path.startswith('/income/cash/'):
                 from income_cash_repository import Repository
                 from income_cash_policy import DEFAULTS,stock_master
@@ -52074,18 +51805,21 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         from banknifty.ui import render
         account = selected_kite_profile_name()
         visible = kite_profile_visible_tabs(account)
-        tab = "bnf-hcredit" if hcredit else "banknifty"
-        if not (kite_profile_nifty_grow_enabled(account) if plus else tab in visible):
-            title = "BNF-HCredit" if hcredit else desk.title
+        nhc = plus and hcredit
+        tab = "nifty-hcredit" if nhc else "bnf-hcredit" if hcredit else "banknifty"
+        if not (kite_profile_nifty_grow_enabled(account) if plus and not nhc else tab in visible):
+            title = "NIFTY-HCredit" if nhc else "BNF-HCredit" if hcredit else desk.title
             self.send_json({"error": f"Enable {title} in Kite Setup for this profile."})
             return
         if action is None:
             from banknifty import nse_reference
             nse_reference.refresh(datetime.now(INDIA_TIME_ZONE), calendar_only=not plus)
-            if hcredit:
+            if nhc:
+                from banknifty.nifty_hcredit import render
+            elif hcredit:
                 from banknifty.hcredit import render
             content = render(profile_navigation(account, visible), account,desk,
-                             setup_test=plus and settings(account).get("NIFTY_CONDOR_TEST") is True)
+                             setup_test=plus and not nhc and settings(account).get("NIFTY_CONDOR_TEST") is True)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -52101,8 +51835,21 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             body = json.loads(first(form, "payload") or "{}")
             if body.get("account") != account:
                 raise PermissionError("Profile changed. Reload the selected index page.")
-            if hcredit and action not in ("scan","preview","review","enter","countdown","cancel-countdown","monitor","close","history","modify","cancel-entry","mtm","test","chart-history","replay"):
+            if nhc:
+                from banknifty.nifty_hcredit import validate_request
+                validate_request(action, body)
+                if action=="risk-settings":
+                    from banknifty.nifty_hcredit import risk_settings
+                    from banknifty.index_spec import NHC
+                    from banknifty.journal import Journal
+                    self.send_json(risk_settings(Journal(APP_DB_PATH,account,NHC),body if body.get("save") is True else None))
+                    return
+            if hcredit and not (nhc and action=="activation") and action not in ("scan","preview","review","enter","countdown","cancel-countdown","monitor","close","history","modify","cancel-entry","mtm","test","chart-history","replay"):
                 raise ValueError("Invalid HCredit request")
+            if nhc and action=="replay":
+                from banknifty.nifty_hcredit import research
+                self.send_json(research(body.get("archive"), body.get("settings"), datetime.now(INDIA_TIME_ZONE)))
+                return
             if hcredit and action=="replay":
                 from banknifty.hcredit_replay import replay as hc_replay
                 self.send_json({"report":hc_replay(body.get("samples"),body.get("settings",{}))})
@@ -52156,7 +51903,10 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 self.send_json({"report": replay(body["samples"])})
                 return
             if action == "activation":
-                from banknifty.live import activation_report
+                if nhc:
+                    from banknifty.nifty_hcredit import approval_report as activation_report
+                else:
+                    from banknifty.live import activation_report
                 saved = settings(account)
                 try:
                     client = income_cash_client(account)[0]
@@ -52168,7 +51918,9 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                     scheduler_master_state().get("enabled", True)))
                 return
             live = body.get("mode") == "LIVE"
-            if hcredit and action=="monitor" and (body.get("hc_status") is True or isinstance(body.get("hc_authorize"),dict)):
+            if nhc and (body.get("hc_authorize", {}).get("enabled") or live and action in ("review","enter","countdown")) and not scheduler_master_state().get("enabled", True):
+                raise ValueError("Enable the scheduler before arming automatic exits.")
+            if hcredit and not nhc and action=="monitor" and (body.get("hc_status") is True or isinstance(body.get("hc_authorize"),dict)):
                 request=body.get("hc_authorize") or {}
                 if body.get("hc_status") is True or request.get("enabled") is False:
                     # Withdrawing future consent must still work during a Kite outage.
@@ -52179,7 +51931,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                     raise ValueError("AUTO EXIT DEGRADED · scheduler paused.")
             client = None
             try:
-                client, saved = income_cash_client(account) if live or action != "history" else (None, {})
+                client, saved = income_cash_client(account) if (live or action != "history") and not (nhc and body.get("hc_authorize") and (not live or body["hc_authorize"].get("enabled") is False)) else (None, {})
                 master = cached_kite_instruments(client,"NFO") if action not in ("monitor","close","history","mtm","chart-history","long-frames") else []
             except Exception:
                 from nifty_options_engine.market_session import get_nse_market_session
@@ -52212,7 +51964,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                         raise ValueError("Enable the scheduler for automatic exits.")
                     permit.background=unavailable
             answer = dispatch(APP_DB_PATH,account,action,body,client,master,index_config,
-                              cached_value,lambda: datetime.now(INDIA_TIME_ZONE),advisor,permit=permit if live else None,desk=desk,**({"hcredit":True} if hcredit else {}))
+                              cached_value,lambda: datetime.now(INDIA_TIME_ZONE),advisor,permit=permit if live else None,desk=desk,**({"nhc":True} if nhc else {"hcredit":True} if hcredit else {}))
             if action == "scan" and body.get("scheduled_id"):
                 from banknifty.alerts import verify_match
                 verify_match(answer, desk, body["scheduled_id"])
@@ -52230,10 +51982,10 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         account = selected_kite_profile_name()
         visible = set(kite_profile_visible_tabs(account))
         if "nifty3" not in visible:
-            self.send_json({"error":"Enable NIFTY 3.0 in Kite Setup / Profile Tab Configuration."})
+            self.send_json({"error":"Enable NIFTY-Research in Kite Setup / Profile Tab Configuration."})
             return
         if path == "/nifty3":
-            content = render(profile_navigation(account, visible))
+            content = render(profile_navigation(account, visible), account)
             self.send_response(200)
             self.send_header("Content-Type","text/html; charset=utf-8")
             self.send_header("Cache-Control","no-store")
@@ -52265,8 +52017,9 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 testing = test_environment_active(
                     load_app_settings().get("TRADE_ENVIRONMENT", os.getenv("TRADE_ENVIRONMENT", "NORMAL")),
                     self.headers.get("Host", ""), self.client_address[0])
+                exit_only = path in {"/nifty3/close-review", "/nifty3/close"}
                 gate = None
-                if selection.get("mode") == "LIVE":
+                if not exit_only and selection.get("mode") == "LIVE":
                     from nifty_options_engine.service import live_snapshot_gate
                     pe, ce = selection.get("include_pe"), selection.get("include_ce")
                     gate = live_snapshot_gate(nifty_income_snapshot(force=True, bound_kite=kite_factory()),
@@ -52275,7 +52028,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 context = load_market_context(kite_factory(),account,APP_DB_PATH,selection,config,
                     datetime.now(INDIA_TIME_ZONE),master,
                     live_ack_enabled=not testing and profile.get("KITE_CONFIRM_LIVE_ORDER") == "YES",
-                    cache=cached_value, quote_clock=lambda: datetime.now(INDIA_TIME_ZONE))
+                    cache=cached_value, exit_only=exit_only, nifty3_entry=not exit_only, quote_clock=lambda: datetime.now(INDIA_TIME_ZONE))
                 if gate is not None:
                     context["live_risk_gate"] = gate
                 return context
@@ -52302,7 +52055,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
         if path == "/chart":
             visible = set(kite_profile_visible_tabs(account)) | {"chart"}
             navigation = profile_navigation(account, visible)
-            content = render_chart(navigation)
+            content = render_chart(navigation, account)
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Cache-Control", "no-store")
@@ -52355,7 +52108,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             if "mode" not in form:
                 form = {**form, "mode": [saved_mode(load_app_settings(), account, datetime.now(INDIA_TIME_ZONE))]}
             if not kite_profile_nifty_income_enabled(account):
-                raise PermissionError("Enable Nifty Income for this profile in Kite Setup first.")
+                raise PermissionError("Enable NIFTY-Positions for this profile in Kite Setup first.")
             if action == "/nifty-2/preview" and "payoff_selection" in form:
                 from nifty_options_engine.payoff_selection import selected_view
                 try:
@@ -52399,7 +52152,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
             from kiteconnect import KiteConnect
             profile = load_kite_profiles()[account]
             if not profile.get("KITE_API_KEY") or not profile.get("KITE_ACCESS_TOKEN"):
-                raise PermissionError("Connect this profile in Kite Setup before loading Nifty 2.0.")
+                raise PermissionError("Connect this profile in Kite Setup before loading NIFTY-Positions.")
             kite = KiteConnect(api_key=profile["KITE_API_KEY"])
             kite.set_access_token(profile["KITE_ACCESS_TOKEN"])
             stage = "NIFTY configuration"
@@ -52473,7 +52226,7 @@ class KiteWebHandler(BaseHTTPRequestHandler):
                 save_nifty_income_config({"nifty_income_v2": income_v2_config(updated)})
                 config = updated
                 action = None
-                message = "Nifty Income LIVE permission saved. Each order still requires review and confirmation."
+                message = "NIFTY-Positions LIVE permission saved. Each order still requires review and confirmation."
             if action == "/nifty-2/review" and first(form, "quick_pair") in {"PE", "CE"}:
                 open_ticket = True
             directional_cache = cached_value
@@ -52602,12 +52355,17 @@ class KiteWebHandler(BaseHTTPRequestHandler):
 
     def send_json(self, payload: dict[str, Any]) -> None:
         content = json.dumps(payload, default=json_safe_default).encode("utf-8")
-        self.send_response(200)
-        self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
-        self.send_header("Content-Length", str(len(content)))
-        self.end_headers()
-        self.wfile.write(content)
+        try:
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json; charset=utf-8")
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Content-Length", str(len(content)))
+            self.end_headers()
+            self.wfile.write(content)
+        except (BrokenPipeError, ConnectionResetError, ConnectionAbortedError):
+            # The client disconnected during delivery. Do not let the route
+            # attempt another JSON response or the HTML fallback on this socket.
+            self.close_connection = True
 
     def log_message(self, format: str, *args: Any) -> None:
         print(f"{self.address_string()} - {format % args}")

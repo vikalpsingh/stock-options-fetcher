@@ -36,7 +36,19 @@ class Repository:
 
     def submissions(self,account):
         with self.connect() as c:
-            return [dict(r) for r in c.execute('SELECT preview_id,execution_id FROM nifty3_submissions WHERE account=? ORDER BY rowid DESC LIMIT 30',(account,))]
+            if not c.execute("SELECT 1 FROM sqlite_master WHERE name='trade_protected_execution'").fetchone():
+                return []
+            # Keep durable submission links for duplicate prevention and history.
+            # Do not let recent closed attempts hide an older unresolved entry.
+            return [dict(r) for r in c.execute('''
+                SELECT s.preview_id, s.execution_id, json_extract(t.data,'$.state') AS state,
+                       json_extract(t.data,'$.entry_stopped_at') IS NOT NULL AS stopped,
+                       json_array_length(t.data,'$.exit_legs')>0 AS exiting
+                FROM nifty3_submissions s JOIN trade_protected_execution t
+                  ON t.id=s.execution_id AND t.account_id=s.account
+                WHERE s.account=? AND json_extract(t.data,'$.origin')='NIFTY3'
+                  AND json_extract(t.data,'$.state')!='CLOSED'
+                ORDER BY stopped, s.rowid DESC''',(account,))]
 
     def submission(self,account,preview_id):
         with self.connect() as c:
@@ -73,5 +85,8 @@ class Repository:
 
     def update_preview(self,account,data):
         with self.connect() as c:
-            c.execute('UPDATE nifty3_previews SET expires_at=?,payload=? WHERE account=? AND id=?',
-                      (data['expires_at'],json.dumps(data,allow_nan=False),account,data['preview_id']))
+            saved=c.execute('''UPDATE nifty3_previews SET expires_at=?,payload=? WHERE account=? AND id=?
+                             AND json_extract(payload,'$.entry_stopped_at') IS NULL''',
+                            (data['expires_at'],json.dumps(data,allow_nan=False),account,data['preview_id']))
+            if saved.rowcount!=1:
+                raise PermissionError('Review stopped or unavailable. Generate a new basket.')

@@ -12,7 +12,7 @@ from trade_protected_execution import ProtectedExecutionRepository, basket_remai
 
 @tracked("nifty_options_engine.service:load_market_context", boundary="load_market_context")
 def load_market_context(kite, account, db_path, selection, config, now, instruments,
-                        live_ack_enabled=False, cache=None, mmi=None, quote_clock=None):
+                        live_ack_enabled=False, cache=None, mmi=None, quote_clock=None, *, exit_only=False, nifty3_entry=False):
     """Read broker data using the existing session; never submits orders."""
     from collections import defaultdict
     from datetime import datetime
@@ -45,6 +45,23 @@ def load_market_context(kite, account, db_path, selection, config, now, instrume
             'lot_size':instrument.get('lot_size'), 'instrument_token':instrument.get('instrument_token')})
     broker_orders = [{**row, 'account_id':account} for row in kite.orders()
                      if str(row.get('tradingsymbol') or '').startswith('NIFTY')]
+    if nifty3_entry:
+        # Exclude similarly named cash instruments (e.g. NIFTY ETFs).
+        # Keep other NFO exposure in the portfolio risk calculation.
+        broker_orders = [o for o in broker_orders if o.get('exchange') in (None, '', 'NFO')]
+    if exit_only:
+        # NIFTY 3.0 manual exit. No entry optimizer, directional scan or entry margin preview.
+        if mode != "LIVE" or not live_ack_enabled or not session_fingerprint:
+            raise PermissionError("Kite LIVE exit permission and verified identity required.")
+        from .market_session import get_nse_market_session
+        symbols = {selection.get(k) for k in ("short_pe", "hedge_pe", "short_ce", "hedge_ce") if selection.get(k)}
+        if not symbols or not symbols.issubset(master):
+            raise PermissionError("Verify the basket against the current NIFTY instrument master.")
+        quotes = kite.quote(["NFO:" + s for s in sorted(symbols)])
+        at = quote_clock() if quote_clock else now
+        return dict(now=at, instruments=instruments, quotes=quotes, positions=broker_positions,
+                    orders=broker_orders, allocations=allocations, session_fingerprint=session_fingerprint,
+                    live_ack_enabled=True, market_open=get_nse_market_session(at)["regular_session_open"])
     if mode == 'PAPER':
         totals = defaultdict(int)
         for row in allocations:
@@ -74,7 +91,10 @@ def load_market_context(kite, account, db_path, selection, config, now, instrume
         now = quote_clock()
         selected = ['NSE:NIFTY 50'] + ['NFO:'+selection[k] for k in
             ('short_pe','hedge_pe','short_ce','hedge_ce') if selection.get(k)]
-        if get_nse_market_session(now).get('regular_session_open') and any(
+        if nifty3_entry:
+            from nifty3.spot import receipt_time
+            now = receipt_time(quotes, selected, quote_clock)
+        elif get_nse_market_session(now).get('regular_session_open') and any(
                 not is_quote_fresh(quotes.get(key) or {},15,now) for key in selected):
             latest = kite.quote(selected)
             now = quote_clock()
@@ -114,6 +134,15 @@ def load_market_context(kite, account, db_path, selection, config, now, instrume
                    live_ack_enabled=live_ack_enabled, session_fingerprint=session_fingerprint)
     from .directional_market import load_directional_context
     context["dtv"] = load_directional_context(kite, account, now, instruments, spot_quote, config, cache, mmi, market_session=market_session)
+    if nifty3_entry and quote_clock and market_open:
+        # Refresh just the reviewed contracts after slow history and ledger reads.
+        latest = kite.quote(selected)
+        now = receipt_time(latest, selected, quote_clock)
+        quotes.update({key: latest.get(key) or {} for key in selected})
+        spot_quote = quotes['NSE:NIFTY 50']
+        session = get_nse_market_session(now)
+        context.update(now=now, spot=spot_quote.get('last_price'), spot_timestamp=str(spot_quote.get('timestamp') or ''),
+                       market_session=session, market_open=session['regular_session_open'])
     draft = build_ticket(selection, context, config)
     payloads = draft["order_payloads"]
     if payloads and all(row["price"] > 0 and row["quantity"] > 0 for row in payloads):
@@ -199,10 +228,14 @@ def approve_entry(record, context, config):
         price = (execution["average"] * filled + payload["price"] * (quantity - filled)) / quantity
         # Reviewed LTP limits may rest away from the current bid/ask; this is
         # intentional. Never silently reprice a reviewed order or assume it filled.
+        # NIFTY3 accepts resting LIMITs. A worse book delays fills but cannot
+        # worsen a fixed LIMIT fill. Keep actual fills and all fresh ticket checks.
+        fixed = (record.get('origin')=='NIFTY3' and record.get('fixed_entry_limits') is True
+                 and payload.get('order_type')=='LIMIT' and execution['payload']==payload)
         if payload['transaction_type']=='BUY':
-            row['ask'] = price if filled==quantity else max(price,row['ask'])
+            row['ask'] = price if fixed or filled==quantity else max(price,row['ask'])
         else:
-            row['bid'] = price if filled==quantity else min(price,row['bid'])
+            row['bid'] = price if fixed or filled==quantity else min(price,row['bid'])
     risk = calculate_nifty_portfolio_risk(
         context["positions"], {"legs": worst}, config={**config, "estimated_execution_costs_inr": fresh["estimated_fees"]},
         strategy_allocations=context["allocations"], pending_orders=context["orders"])
@@ -274,20 +307,26 @@ def live_snapshot_gate(snapshot, lots=2, maximum_lots=2, strategy_type=None):
     quality = snapshot.get('data_quality') or {}
     confidence = snapshot.get('confidence_score') or {}
     reasons = []
+    # Operator-facing categories only. Never echo provider errors or account data.
+    issues = []
     if snapshot.get('error'):
+        issues.append('Risk calculation failed. Refresh NIFTY market data')
         reasons.append('Existing NIFTY risk evaluation failed')
     if no_trade.get('allowed') is not True or no_trade.get('no_trade') is not False:
+        issues.append('Check the NIFTY no-trade decision for events, regime or monthly loss limits')
         reasons.extend(no_trade.get('reasons') or ['Regime/event/monthly evaluation unavailable or blocked'])
     if quality.get('status') != 'GOOD' or quality.get('live_order_enabled') is not True:
         reasons.append('Existing NIFTY data quality is not GOOD')
     if confidence.get('action') not in {'FULL_SIZE', 'HALF_SIZE'} or confidence.get('hard_blocks'):
+        issues.append('Check NIFTY confidence and its hard blocks')
         reasons.extend(confidence.get('hard_blocks') or ['Existing NIFTY confidence gate blocked'])
     multiplier = number(confidence.get('position_size_multiplier'))
     if multiplier is None or lots > int(maximum_lots * min(1, max(0, multiplier))):
         reasons.append('Requested lots exceed the existing confidence sizing allowance')
     suggestion = snapshot.get('suggestion') or {}
     if suggestion.get('allowed') is not True:
+        issues.append('Check NIFTY allocation and strategy eligibility')
         reasons.append(str(suggestion.get('skip_reason') or 'Existing NIFTY allocation/layer/strategy gate blocked'))
     if strategy_type and suggestion.get('selected_strategy') != strategy_type:
         reasons.append('Selected structure differs from the existing NIFTY strategy approval')
-    return {'allowed': not reasons, 'reason': '; '.join(str(x) for x in reasons) or 'Existing NIFTY live risk checks passed.'}
+    return {'allowed': not reasons, 'review_issues': issues, 'reason': '; '.join(str(x) for x in reasons) or 'Existing NIFTY live risk checks passed.'}

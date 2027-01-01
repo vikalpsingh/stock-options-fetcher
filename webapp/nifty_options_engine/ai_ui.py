@@ -10,7 +10,7 @@ def render(selection):
         ('pe','PE spread to monitor'),('ce','CE spread to monitor'),('preferred_expiry','Preferred expiry'),
         ('size','Trade size now'),('entry_trigger','Entry trigger')))
     return '''<section id="nifty-ai" style="background:#203044;color:#f5f7fa;border-radius:12px;padding:18px">
-<header><h2 style="color:white">Current NIFTY 2.0 decision</h2><strong data-ai="status" style="color:#ffbd69">WAIT</strong></header>'''+rows+'''
+<header><h2 style="color:white">Current NIFTY-Positions decision</h2><strong data-ai="status" style="color:#ffbd69">WAIT</strong></header>'''+rows+'''
 <p data-ai="stamp">Data as of: unavailable</p><small data-ai="approval">Execution approval: BLOCKED</small><p data-ai="error" role="status"></p>
 <form id="nifty-ai-form">'''+hidden+'''<button type="submit">Refresh &amp; Analyze</button>
 <button type="submit" formaction="/nifty-2/preview" formmethod="post" name="refresh_market" value="yes" id="ai-market-refresh">Refresh Kite Only</button></form>

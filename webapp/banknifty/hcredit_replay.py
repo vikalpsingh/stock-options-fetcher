@@ -4,7 +4,7 @@ from statistics import mean
 from nifty_options_engine.directional_trend import timestamp
 from nifty3.performance import summary
 from .engine import liquidation
-from .hcredit import PremiumBalanceStrikeEngine,settings,METHODS,LIVE_METHODS,OFFSET_CONDORS,EQUILIBRIUM_CONDOR,SPOT_CONDOR,require
+from .hcredit import PremiumBalanceStrikeEngine,settings,METHODS,LIVE_METHODS,OFFSET_CONDORS,SAFE_CONDOR,SPOT_CONDOR,require,wing_widths
 
 
 def frozen(sample,p):
@@ -34,20 +34,27 @@ def outcome(sample,p,engine):
     entry=[-q*l['ask' if q>0 else 'bid'] for l,q in zip(legs,signed)]
     fees=sample['charges']+sample['slippage']
     margins=sample['margin']
-    margin=margins[str(p['method'])] if isinstance(margins,dict) else margins[p['method']]
+    if p['method']==SAFE_CONDOR:
+        # Historical slot 5 was priced for different contracts.
+        require(isinstance(margins,dict) and 'Safe' in margins and sample.get('safe_symbols')==symbols,
+                'Provide SAFE margin and matching historical contracts.')
+        margin=margins['Safe']
+    else:
+        margin=margins[str(p['method'])] if isinstance(margins,dict) else margins[p['method']]
     if p['method'] in OFFSET_CONDORS:
         require(sum(entry)-fees>=7000*p['lots'],'Minimum credit failed.')
     require(sample['charges']>0 and sample['slippage']>=0 and 0<margin<=sample['funds']*p['allocation']/100,
             'Costs or margin unavailable.')
     net=sum(entry)-fees
-    width=p['width']*qty
+    widths=[w*qty for w in wing_widths(legs)]
+    width=max(widths)
     loss=width-net
     from .hcredit_limits import hcredit_limits
     limits=hcredit_limits(p,p['lots'])
     cap=min(sample['remaining'],p['loss']*p['lots'],25000)
-    peak=-entry[0]-entry[2]+fees+max(0,width-entry[1],width-entry[3])
+    peak=-entry[0]-entry[2]+fees+max(0,widths[0]-entry[1],widths[1]-entry[3])
     require(0<loss<=cap and peak<=min(sample['remaining'],limits['stage']) and net>=max(p['credit']*p['lots'],loss*p['stop']*p['ratio']/p['target'])
-            and all(width-sum(entry[i:i+2])+fees/2<=min(sample['remaining'],limits[k]) for i,k in ((0,'pe'),(2,'ce'))),
+            and all(widths[i//2]-sum(entry[i:i+2])+fees/2<=min(sample['remaining'],limits[k]) for i,k in ((0,'pe'),(2,'ce'))),
             'Risk or target failed.')
     if p['method']==3:
         require(sample.get('prior_joint',0)>=70 and timestamp(sample['prior_asof'])<=timestamp(sample['decision']),
@@ -120,8 +127,9 @@ def stress_pass(sample,p,engine):
             qty=l['lot_size']*p['lots']
             net+=qty*(l['bid'] if i%2 else -l['ask'])
             legs.append(dict(l,option_type=l['instrument_type'],transaction_type='SELL' if i%2 else 'BUY',quantity=qty))
-        risk=p['width']*qty-net
-        a=dict(net=net,risk=risk,width=p['width'],stop=risk*p['stop']/100,
+        width=max(wing_widths(legs))
+        risk=width*qty-net
+        a=dict(net=net,risk=risk,width=width,stop=risk*p['stop']/100,
                lower=legs[1]['strike']-net/qty,upper=legs[3]['strike']+net/qty)
         m=dict(spot=sample['spot'],forward=dict(price=sample['forward']),expiry=sample['expiry'],
                dte=(date.fromisoformat(sample['expiry'])-timestamp(sample['decision']).date()).days,
@@ -136,7 +144,7 @@ def stress_pass(sample,p,engine):
 
 def matched(samples,p,cutoff):
     # Only common executable dates, identical quantities and non-overlapping holds.
-    methods=(1,EQUILIBRIUM_CONDOR,SPOT_CONDOR)
+    methods=(1,SAFE_CONDOR,SPOT_CONDOR)
     prepared=[]
     for sample in samples:
         try:

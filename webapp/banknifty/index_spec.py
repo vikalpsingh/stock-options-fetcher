@@ -21,6 +21,9 @@ BANK=IndexDesk('BANKNIFTY','NSE:NIFTY BANK','BANKNIFTY','BANKNIFTY','banknifty',
 PLUS=IndexDesk('NIFTY','NSE:NIFTY 50','NIFTY_PLUS','NIFTY+','nifty-plus',(100,150,200,250,300,400,500),200)
 
 
+NHC=IndexDesk("NIFTY",PLUS.spot,"NIFTY_HCREDIT","NIFTY-HCredit","nifty-hcredit",PLUS.gaps+(600,),300)
+
+
 def spec(market):
     return PLUS if market.get('underlying')=='NIFTY' else BANK
 

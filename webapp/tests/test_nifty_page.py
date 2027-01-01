@@ -105,6 +105,23 @@ def test_market_adapter_uses_read_only_kite_and_temporary_database(tmp_path, mar
     assert delayed.calls == 3 and result['now'] == received
     assert result['quotes']['NSE:NIFTY 50']['timestamp'] == received
 
+    # Even if the first book looks fresh, refresh the exact selection after history.
+    class UpdatedBook(KiteReadOnly):
+        calls = 0
+        def quote(self, keys):
+            self.calls += 1
+            quotes = super().quote(keys)
+            if self.calls == 3:
+                assert set(keys) == {'NSE:NIFTY 50', *context['quotes']}
+                quotes['NSE:NIFTY 50']['last_price'] = 23005
+                quotes.pop('NFO:'+selection['hedge_pe'])
+            return quotes
+    refreshed = load_market_context(UpdatedBook(), 'A', tmp_path/'book.db', selection, config,
+        context['now'], context['instruments'], quote_clock=lambda: received, nifty3_entry=True)
+    assert refreshed['spot'] == 23005
+    assert refreshed['quotes']['NFO:'+selection['hedge_pe']] == {}
+    assert refreshed['margin'] is None
+
     loaded = load_market_context(KiteReadOnly(), 'A', tmp_path/'context.db', selection, config,
                                   context['now'], context['instruments'])
     assert loaded['margin']==50000 and loaded['market_open']

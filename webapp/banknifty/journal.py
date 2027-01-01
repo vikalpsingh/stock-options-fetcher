@@ -13,7 +13,7 @@ from trade_protected_execution import (ProtectedExecutionRepository, submit_bask
 from .engine import liquidation,require,expiry_payoff
 from .market import quotes
 
-from .index_spec import BANK, PLUS
+from .index_spec import BANK, PLUS, NHC
 from .sequence import serial, check_plan, send_next
 PREFIX='BANKNIFTY/PAPER/'
 LOG=logging.getLogger(__name__)
@@ -401,7 +401,7 @@ def run_once(path,client_factory,clock):
         if not db.execute("SELECT 1 FROM sqlite_master WHERE type='table' AND name='banknifty_audit'").fetchone():
             return
         accounts=set()
-        for desk in (BANK,PLUS):
+        for desk in (BANK,PLUS,NHC):
             owners=db.execute("SELECT account_id,data FROM trade_protected_execution WHERE account_id LIKE ?",(desk.paper+'%',))
             accounts.update((desk,owner[len(desk.paper):]) for owner,data in owners
                             if owner.startswith(desk.paper) and json.loads(data)['state'] not in ('REVIEW','CLOSED'))

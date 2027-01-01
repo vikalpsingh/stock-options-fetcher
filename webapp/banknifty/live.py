@@ -15,7 +15,7 @@ from .journal import Journal, mark
 from .market import require, quotes
 
 LOG=logging.getLogger(__name__)
-from .index_spec import BANK, PLUS
+from .index_spec import BANK, PLUS, NHC
 from .sequence import serial, check_plan, send_next
 ORIGIN='BANKNIFTY'
 TERMINAL={'COMPLETE','REJECTED','CANCELLED'}
@@ -53,7 +53,7 @@ def checks(account,kite,settings,config,now,environment,*,diagnostic=False):
     for key,value in [('exchanges','NFO'),('products','NRML')]:
         add(value+' access',value in (profile.get(key) or []),'Verify derivatives permissions with Kite.','access')
     add('Deployment switch',deployment.get('enabled') is True,setup_hint)
-    add('Shared index LIVE permission',config.get('live_enabled') is True,'Review the shared LIVE setting on NIFTY 2.0.')
+    add('Shared index LIVE permission',config.get('live_enabled') is True,'Review the shared LIVE setting on NIFTY-Positions.')
     add('Daily operator approval',deployment.get('approval')==today,
         'Kite Setup → BANKNIFTY → Approve today after verifying permissions, IP, events and risk for '+today+' IST.')
     return rows,expected
@@ -216,6 +216,8 @@ class Coordinator:
                 require(not any(o['tradingsymbol'] in symbols for o in trigger['orders']),
                         'Reconcile conflicting GTT in Kite.')
         if entry:
+            if self.repo.desk==NHC:
+                require(not self.permit.test_day(PLUS),'NIFTY+ LIVE TEST is active.')
             if stage=='ENTRY' and self.repo.desk in (BANK,PLUS):
                 day=self.permit.test_day(self.repo.desk)
                 require(row['preview'].get('live_test_day')==day,'LIVE TEST setting changed. Review again.')
@@ -234,6 +236,8 @@ class Coordinator:
                 require(fresh.get('separate_reserve',0)<=c.get('separate_reserve',0),
                         'Existing position risk increased. Refresh and review again.')
             approval=row.get('approval_v6')
+            cmp_entry=(self.repo.desk==BANK and approval and approval.get('pricing')=='HC_CMP'
+                       and (c.get('hcredit') or {}).get('cmp') is True and not serial(c))
             if approval:
                 from .quick import expired
                 require(not row.get('entry_stop') and not expired(row,self.clock()),'ENTRY INCOMPLETE — ACTION REQUIRED')
@@ -241,7 +245,13 @@ class Coordinator:
                         'PRICE QUALITY BLOCKED · MINIMUM CREDIT NOT ACHIEVABLE')
                 require(fresh['stage_loss']<=approval['partial_cap'] and fresh['loss']<=approval['loss']+1e-7 and fresh['margin'] and fresh['margin']<=approval['peak'],
                         'Approved maximum loss or peak funding exceeded.')
-                if stage=='ENTRY':
+                if cmp_entry:
+                    # Only the LIMIT price may improve. Keep the original approval immutable.
+                    require(fresh['quick'].get('pricing')=='HC_CMP' and fresh['costs']==c['costs']
+                            and [dict(p,price=None) for p in fresh['order_payloads']]==
+                                [dict(p,price=None) for p in row['approved_orders']],
+                            'Basket terms changed. Review again.')
+                elif stage=='ENTRY':
                     require(fresh['order_payloads']==row['approved_orders'] and fresh['costs']==c['costs']
                             and fresh['target']==c['target'],'LIMIT or target changed. Review again.')
             if serial(c):
@@ -267,12 +277,15 @@ class Coordinator:
                 # Weighted fills may have a sub-paise floating point residual.
                 require(new['price']<=old['price']+1e-8 if old['transaction_type']=='BUY' else new['price']>=old['price']-1e-8,
                         'Reviewed LIMIT no longer executable.')
-            if approval and stage=='SELL' and not serial(c):
+            if approval and (stage=='SELL' or (cmp_entry and stage=='ENTRY')) and not serial(c):
                 limits={p['tradingsymbol']:p['price'] for p in fresh['order_payloads']}
                 for leg in row['legs']:
                     p=leg['payload']
-                    if leg['status']=='NOT_SUBMITTED' and p['transaction_type']=='SELL':
+                    if leg['status']=='NOT_SUBMITTED' and (stage=='ENTRY' or p['transaction_type']=='SELL'):
                         p['price']=limits[p['tradingsymbol']]
+                if cmp_entry:
+                    LOG.info('HC_CMP_LIMITS_VERIFIED basket=%s stage=%s delayed_buy_count=%d',row['id'],stage,
+                             sum(bool(l.get('deep_checked_at')) for l in fresh['legs'] if l['transaction_type']=='BUY'))
         elif stage=='EXIT_HEDGES':
             require(all(basket_remaining(row,l)==0 for l in row['legs'] if l['payload']['transaction_type']=='SELL'),
                     'Short exposure remains.')
@@ -446,12 +459,27 @@ class Coordinator:
                     # Price after order/position reconciliation and GTT checks, for each exit stage.
                     prices={}
                     def validate(current,stage):
+                        if self.repo.desk==NHC:
+                            require(current.get('exit_reason') and current['exit_reason']==row.get('exit_reason')
+                                    and current.get('hc_trigger_version')==row.get('hc_trigger_version')
+                                    and current.get('trigger_at')==row.get('trigger_at'),
+                                    'Exit approval changed. Refresh the basket.')
                         self.check(current,stage)
                         view=self.view(current)
                         if current.get('hc_trigger_version'):
                             require(view['asof'] and view['covered'] and len(view['prices'])==len(view['strikes']),
                                     'Reconcile remaining quantities and executable prices.')
                         fast=current.get('hc_depth')
+                        if self.repo.desk==NHC and current.get('hc_trigger_version'):
+                            fast=True
+                            if current['exit_reason']=='PROFIT_TARGET' and not current.get('exit_legs'):
+                                # The versioned save races safely against another worker's exit claim.
+                                if view.get('net') is None or view['net']<view['target_inr']:
+                                    for field in ('exit_reason','trigger_net','trigger_at','hc_trigger_version',
+                                                  'background_exit','hc_auto_cmp'):
+                                        current.pop(field,None)
+                                    repo.save(current)
+                                    raise ValueError('Profit target moved. Monitoring resumed.')
                         prices.update(view['fast'][str(current['hc_ticks'])] if fast and 'hc_ticks' in current
                                       else view['prices'] if fast else view['hc_limits'])
                         expected=current.get('hc_approved')
@@ -521,6 +549,12 @@ class Coordinator:
                 result['reason']='Automatic exit waiting for a verified regular session.'
         result['serial']=serial(row['preview'])
         result['entry_stop']=row.get('entry_stop')
+        if self.repo.desk==NHC and row.get('hc_trigger_version') and row['state']!='CLOSED':
+            elapsed=(self.clock()-datetime.fromisoformat(row['trigger_at'])).total_seconds()
+            if elapsed>=row['hc_auth']['timing']['timeout'] or any(
+                    x['status'] in ('REJECTED','CANCELLED','SUBMISSION_UNKNOWN','UNKNOWN')
+                    for x in row.get('exit_legs',[])):
+                result['protection']['warning']='EXIT REQUIRES INTERVENTION · Reconcile remaining orders in Kite.'
         result['approval']=row.get('approval_v6')
         result['funding_update']=row.get('funding_update')
         if result['automatic'] and row.get('exit_reason') and row['state']!='CLOSED':

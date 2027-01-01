@@ -115,14 +115,20 @@ def exposure(rows, baskets):
     return reports
 
 
-def holdings(kite, master, clock):
-    contracts={i['tradingsymbol']:i for i in master if i.get('exchange')=='NFO' and i.get('name')=='BANKNIFTY'}
+def holdings(kite, master, clock, *, nifty=False):
+    name='NIFTY' if nifty else 'BANKNIFTY'
+    contracts={i['tradingsymbol']:i for i in master if i.get('exchange')=='NFO' and i.get('name')==name}
     rows=[]
     for p in kite.positions()['net']:
         symbol=p['tradingsymbol']
         if p.get('exchange')!='NFO' or not p['quantity']:
             continue
         contract=contracts.get(symbol)
+        if nifty:
+            if not contract and not (symbol.startswith('NIFTY') and symbol[5:6].isdigit() and symbol.endswith(('CE','PE'))):
+                continue
+            if contract and contract.get('instrument_type')=='FUT':
+                continue
         if not contract and not symbol.startswith('BANKNIFTY'):
             continue
         contract=contract or {}
@@ -135,6 +141,19 @@ def holdings(kite, master, clock):
     now=clock()
     result=dict(rows=sorted(rows,key=lambda r:(r['expiry'],r['symbol'])),asof=now.isoformat(),
                 session=get_nse_market_session(now)['status'])
+    if nifty:
+        from .market import quotes
+        from .position_display import add_payoffs
+        try:
+            quote=quotes(kite,[PLUS.spot]).get(PLUS.spot,{})
+            age=get_quote_age_seconds(quote,clock())
+            price=finite(quote.get('last_price'))
+            if price and price>0 and age is not None and -1<=age<=15:
+                result['spot']=price
+        except Exception:
+            LOG.warning('NIFTY position CMP unavailable')
+        add_payoffs(result,nifty=True)
+        return result
     if rows:
         try:
             orders=kite.orders()

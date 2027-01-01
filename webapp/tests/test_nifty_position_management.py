@@ -83,7 +83,7 @@ def test_management_table_and_single_ticket():
     assert html.count('>Manage</button>')==3
     assert 'Suggested Hedge Match' in html and 'Qty -195' in html
     assert 'independent hedge disposal are blocked' in html
-    assert 'No NIFTY 2.0 execution record' in html
+    assert 'No NIFTY-Positions execution record' in html
 
 
 def test_live_positions_display_does_not_change_paper_execution(market, tmp_path):
@@ -116,7 +116,7 @@ def test_page_prioritizes_positions_and_collapses_secondary_sections(market,tmp_
     data=page_data('A',tmp_path/'layout.db',config,lambda _:context,form)
     html=render_page(data).decode("utf-8")
     assert html.index('<section id="market-risk"') < html.index('<section id="active-positions"') < html.index('<section id="nifty-ai"')
-    assert '<details class="nifty-page-section"><summary>Current NIFTY 2.0 decision' in html
+    assert '<details class="nifty-page-section"><summary>Current NIFTY-Positions decision' in html
     class Layout(HTMLParser):
         def __init__(self):super().__init__();self.sections=[];self.depth=0
         def handle_starttag(self,tag,attrs):

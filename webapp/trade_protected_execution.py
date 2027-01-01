@@ -137,7 +137,7 @@ class ProtectedExecutionRepository:
                 other_symbols = {leg["tradingsymbol"] for leg in other["preview"]["order_payloads"]}
                 # BANKNIFTY and NIFTY must not concurrently spend the same account
                 # budget. Restrict new index shorts only, never protective BUYs or exits.
-                if (record["mode"] == "LIVE" and {"BANKNIFTY","NIFTY_PLUS"}.intersection((record.get("origin"), other.get("origin")))
+                if (record["mode"] == "LIVE" and {"BANKNIFTY","NIFTY_PLUS","NIFTY_HCREDIT"}.intersection((record.get("origin"), other.get("origin")))
                         and any(l["payload"]["transaction_type"] == "SELL" for l in record["legs"])):
                     indexes = ("BANKNIFTY", "NIFTY", "FINNIFTY", "MIDCPNIFTY")
                     if any(s.startswith(indexes) for s in symbols) and any(s.startswith(indexes) for s in other_symbols):
@@ -419,9 +419,16 @@ def _basket_order(record, leg, broker):
         leg["order_id"] = ("PAPER-" + leg["tag"] if record["mode"] == "PAPER"
                            and result.get("order_id") else str(result.get("order_id") or ""))
         leg["status"] = "PENDING" if leg["order_id"] else "SUBMISSION_UNKNOWN"
-    except Exception:
+    except Exception as exc:
         leg["status"] = "SUBMISSION_UNKNOWN"
         record["note"] = "Submission outcome unknown. Reconcile; do not retry the order."
+        if record.get("origin") == "NIFTY3" and record["mode"] == "LIVE" and not record.get("exit_legs"):
+            from nifty3.entry_stop import submission_failure
+            rejected, note = submission_failure(exc)
+            leg["submission_note"] = note
+            if rejected:
+                leg.update(status="REJECTED", declined_before_receipt=True)
+            logging.getLogger(__name__).warning("NIFTY3 entry %s %s %s", leg["payload"]["transaction_type"], leg["status"], note)
 
 
 @tracked("trade_protected_execution:submit_basket_hedges", boundary="submit_basket_hedges")
@@ -430,6 +437,8 @@ def submit_basket_hedges(repo, account, eid, broker, validator, acknowledged=Fal
     _check_mode(record, broker)
     if not acknowledged or record.get("kind") != "BASKET" or record["state"] != "REVIEW":
         raise PermissionError("A saved review and explicit GO acknowledgement are required.")
+    if record.get("entry_stopped_at"):
+        raise PermissionError("Entry stopped")
     age = ((now or datetime.now(timezone.utc)) - datetime.fromisoformat(record["reviewed_at"])).total_seconds()
     if age < 10 or age > 300:
         raise PermissionError("Wait the full 10 seconds; reviews expire after five minutes.")
@@ -444,7 +453,7 @@ def submit_basket_hedges(repo, account, eid, broker, validator, acknowledged=Fal
         record = repo.save(record)
         _basket_order(record, record["legs"][index], broker)
         record = repo.save(record)
-        if record["legs"][index]["status"] == "SUBMISSION_UNKNOWN":
+        if record["legs"][index]["status"] in {"SUBMISSION_UNKNOWN","REJECTED"}:
             break
     return record
 
@@ -461,12 +470,15 @@ def reconcile_basket(repo, account, eid, broker):
     _check_mode(record, broker)
     if record.get("kind") not in {"BASKET", "TRADE_PAIR"}:
         raise PermissionError("Not a basket execution.")
-    if record["state"] == "REVIEW":
+    if record["state"] == "REVIEW" or (record.get("entry_stopped_at") and record["state"] == "CLOSED"):
         return record
     try:
         orders = [] if record["mode"] == "PAPER" else broker.get_orders()
         for leg in record["legs"] + record.get("exit_legs", []):
             if leg["status"] == "NOT_SUBMITTED":
+                continue
+            if (record.get("origin")=="NIFTY3" and leg.get("declined_before_receipt")
+                    and leg["status"]=="REJECTED" and not leg["order_id"] and not leg["filled"]):
                 continue
             if leg["status"] == "COMPLETE" and "trades" in leg:
                 continue  # durable fills survive the broker's day-only order book
@@ -500,6 +512,9 @@ def reconcile_basket(repo, account, eid, broker):
             record["state"] = "RECOVERY_READY" if any(leg["filled"] for leg in record["legs"]) else "CLOSED"
         elif full(buys) and full(sells):
             record["state"] = "OPEN"
+        elif record.get("entry_stopped_at") and all(
+                leg["status"] in {"COMPLETE", "NOT_SUBMITTED"} for leg in record["legs"]):
+            record["state"] = "RECOVERY_READY" if any(leg["filled"] for leg in record["legs"]) else "CLOSED"
         elif full(buys):
             record["state"] = ("HEDGE_FILLED" if all(leg["status"] == "NOT_SUBMITTED" for leg in sells)
                                else "SHORT_PARTIAL" if any(leg["filled"] for leg in sells) else "SHORT_PENDING")
@@ -518,6 +533,8 @@ def confirm_basket_shorts(repo, account, eid, broker, validator, acknowledged=Fa
     if not acknowledged:
         raise PermissionError("Renewed risk acceptance is required before SELL.")
     record = reconcile_basket(repo, account, eid, broker)
+    if record.get("entry_stopped_at") or any(l.get("declined_before_receipt") for l in record["legs"]):
+        return record
     if record["state"] not in {"HEDGE_FILLED", "SHORT_PENDING", "SHORT_PARTIAL"}:
         raise PermissionError("Every hedge must be fully filled before any short submission.")
     # Resume only untouched legs after a previous approval interruption. Unknown
@@ -548,7 +565,7 @@ def confirm_basket_shorts(repo, account, eid, broker, validator, acknowledged=Fa
         _basket_order(record, record["legs"][index], broker)
         record = repo.save(record)
         # BANKNIFTY reconciles each SELL before it prices the next one.
-        if one_at_a_time or record["legs"][index]["status"] == "SUBMISSION_UNKNOWN":
+        if one_at_a_time or record["legs"][index]["status"] in {"SUBMISSION_UNKNOWN","REJECTED"}:
             break
     return record
 

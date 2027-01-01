@@ -244,5 +244,7 @@ def entry_checks(selection, context, config):
         if status not in {'ALLOW','CAUTION','BLOCK'}:
             status = 'BLOCK'
         reason = (data.get('reasons') or {}).get(side, 'Directional evidence unavailable.') if fresh else 'Directional evidence expired; refresh preview.'
+        if not fresh and config.get('nifty3_entry_age'):
+            status = 'WARNING'
         checks.append(dict(name='Directional Trend Veto '+side, status='PASS' if status=='ALLOW' else status, reason=reason))
     return checks
